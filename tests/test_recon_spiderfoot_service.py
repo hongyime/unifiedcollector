@@ -34,6 +34,12 @@ def test_format_report_omits_target_value_from_default_logs():
     assert "person@example.com" not in line
 
 
+def test_format_report_omits_target_type_when_idle():
+    line = format_report({"status": "idle", "target": None, "observations": 0})
+
+    assert line == "spiderfoot status=idle observations=0"
+
+
 def test_format_report_includes_bounded_error():
     line = format_report({
         "status": "failed",

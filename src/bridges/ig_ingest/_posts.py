@@ -27,10 +27,9 @@ logger = logging.getLogger("social_ingest")
 # ---------------------------------------------------------------------------
 async def _save_posts(pool, platform, posts, collection_surface: str = "unknown") -> int:
     """Upsert post metadata (caption, engagement, hashtags, mentions) into the
-    platform's posts table. instagram_posts has the richest schema; threads_posts
-    and facebook_posts mirror the essentials. tiktok/lemon8 posts are owned by
-    their headless collectors, so we don't double-write them here."""
-    if platform not in ("instagram", "threads", "facebook", "x"):
+    platform's posts table. TikTok browser rows are first-party embedded state,
+    used when its raw extractor is challenge-blocked."""
+    if platform not in ("instagram", "threads", "facebook", "x", "tiktok"):
         return 0
     n = 0
     default_surface = normalize_collection_surface(collection_surface)
@@ -56,7 +55,54 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                 _md["shortcode"] = vurl.rstrip("/").rsplit("/", 1)[-1]
                 p["metadata"] = _md
             try:
-                if platform == "instagram":
+                if platform == "tiktok":
+                    author = (p.get("author_username") or "").strip().lstrip("@")
+                    if not author:
+                        continue
+                    profile_id = await conn.fetchval(
+                        """
+                        INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
+                        VALUES ($1,$2,now(),now())
+                        ON CONFLICT (platform_user_id) DO UPDATE SET
+                           username=EXCLUDED.username, updated_at=now()
+                        RETURNING id
+                        """,
+                        str(p.get("author_platform_id") or author), author,
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO tiktok_posts
+                          (platform_post_id, profile_id, video_url, cover_image_url, title, description,
+                           hashtags, mentions, challenges, music_id, music_title, music_author, music_duration,
+                           duet_enabled, stitch_enabled, view_count, like_count, comment_count, share_count,
+                           duration, create_time, collected_at, metadata)
+                        VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
+                                to_timestamp($20),now(),$21::jsonb)
+                        ON CONFLICT (platform_post_id) DO UPDATE SET
+                           profile_id=COALESCE(tiktok_posts.profile_id, EXCLUDED.profile_id),
+                           video_url=COALESCE(EXCLUDED.video_url, tiktok_posts.video_url),
+                           cover_image_url=COALESCE(EXCLUDED.cover_image_url, tiktok_posts.cover_image_url),
+                           title=EXCLUDED.title, description=EXCLUDED.description, hashtags=EXCLUDED.hashtags,
+                           mentions=EXCLUDED.mentions, challenges=EXCLUDED.challenges,
+                           music_id=COALESCE(EXCLUDED.music_id, tiktok_posts.music_id),
+                           music_title=COALESCE(EXCLUDED.music_title, tiktok_posts.music_title),
+                           music_author=COALESCE(EXCLUDED.music_author, tiktok_posts.music_author),
+                           music_duration=COALESCE(EXCLUDED.music_duration, tiktok_posts.music_duration),
+                           duet_enabled=EXCLUDED.duet_enabled, stitch_enabled=EXCLUDED.stitch_enabled,
+                           view_count=EXCLUDED.view_count, like_count=EXCLUDED.like_count,
+                           comment_count=EXCLUDED.comment_count, share_count=EXCLUDED.share_count,
+                           duration=COALESCE(EXCLUDED.duration, tiktok_posts.duration),
+                           create_time=COALESCE(EXCLUDED.create_time, tiktok_posts.create_time),
+                           collected_at=now(), metadata=tiktok_posts.metadata || EXCLUDED.metadata
+                        """,
+                        ppid, profile_id, p.get("video_url"), p.get("cover_image_url"), p.get("caption"),
+                        p.get("hashtags") or [], p.get("mentions") or [], p.get("challenges") or [],
+                        p.get("music_id"), p.get("music_title"), p.get("music_author"), _int(p.get("music_duration")),
+                        bool(p.get("duet_enabled")), bool(p.get("stitch_enabled")), _int(p.get("view_count")),
+                        _int(p.get("likes_count")), _int(p.get("comments_count")), _int(p.get("share_count")),
+                        _int(p.get("duration")), _num(p.get("taken_at")), json.dumps(p.get("metadata") or {}),
+                    )
+                elif platform == "instagram":
                     # Root-cause fix (NULL-FK bug): resolve/create the author
                     # profile and attach profile_id at insert time so the post is
                     # never orphaned. COALESCE on UPDATE so a later collection that
@@ -162,8 +208,8 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
 
 
 async def _save_comments(pool, platform, post_pid, comments) -> int:
-    """Upsert comment threads into instagram_comments, linked to their post."""
-    if platform != "instagram":
+    """Upsert browser-visible comment threads, linked to their post."""
+    if platform not in ("instagram", "tiktok"):
         return 0
     n = 0
     async with pool.acquire() as conn:
@@ -172,9 +218,26 @@ async def _save_comments(pool, platform, post_pid, comments) -> int:
             if not cpid:
                 continue
             try:
-                await conn.execute(
-                    """
-                    INSERT INTO instagram_comments
+                if platform == "tiktok":
+                    await conn.execute(
+                        """
+                        INSERT INTO tiktok_comments
+                          (platform_comment_id, post_id, author_username, author_nickname, author_avatar_url,
+                           text, like_count, reply_count, parent_comment_id, platform_created_at, collected_at)
+                        VALUES ($1, (SELECT id FROM tiktok_posts WHERE platform_post_id=$2),
+                                $3,$4,$5,$6,$7,$8,$9,to_timestamp($10),now())
+                        ON CONFLICT (platform_comment_id) DO UPDATE SET
+                           text=EXCLUDED.text, like_count=EXCLUDED.like_count,
+                           reply_count=EXCLUDED.reply_count, collected_at=now()
+                        """,
+                        cpid, str(post_pid or ""), c.get("author_username"), c.get("author_nickname"),
+                        c.get("author_avatar_url"), c.get("text"), _int(c.get("like_count")),
+                        _int(c.get("reply_count")), c.get("parent_comment_id"), _num(c.get("created_at")),
+                    )
+                else:
+                    await conn.execute(
+                        """
+                        INSERT INTO instagram_comments
                       (id, platform_comment_id, post_id, author_username, author_platform_id,
                        text, like_count, parent_comment_id, is_reply, platform_created_at, collected_at)
                     VALUES (gen_random_uuid(),$1,
@@ -182,11 +245,11 @@ async def _save_comments(pool, platform, post_pid, comments) -> int:
                        $3,$4,$5,$6,$7,$8,to_timestamp($9),now())
                     ON CONFLICT (platform_comment_id) DO UPDATE SET
                        text = EXCLUDED.text, like_count = EXCLUDED.like_count, collected_at = now()
-                    """,
-                    cpid, str(post_pid or ""), c.get("author_username"), c.get("author_platform_id"),
-                    c.get("text"), _int(c.get("like_count")), c.get("parent_comment_id"),
-                    bool(c.get("is_reply")), _num(c.get("created_at")),
-                )
+                        """,
+                        cpid, str(post_pid or ""), c.get("author_username"), c.get("author_platform_id"),
+                        c.get("text"), _int(c.get("like_count")), c.get("parent_comment_id"),
+                        bool(c.get("is_reply")), _num(c.get("created_at")),
+                    )
                 n += 1
             except Exception:
                 logger.debug("save comment failed %s", cpid, exc_info=True)

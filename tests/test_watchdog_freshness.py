@@ -189,8 +189,11 @@ async def test_watchdog_bypasses_cooldown_and_restarts_realtime_source(monkeypat
 
     class FakeDB:
         async def fetchval(self, query: str):
-            assert query == "SELECT 20000"
-            return 20000  # ~5.5h stale, well over 1h telegram threshold
+            if query == "SELECT 20000":
+                return 20000  # ~5.5h stale, well over 1h telegram threshold
+            if "media_items" in query:
+                return None
+            raise AssertionError(query)
 
         async def fetchrow(self, query: str, *args):
             # Simulate an active FloodWait cooldown record — must be ignored.
@@ -207,6 +210,55 @@ async def test_watchdog_bypasses_cooldown_and_restarts_realtime_source(monkeypat
     assert len(degraded) == 1
     _src, _age, restarted_any, _detail = degraded[0]
     assert restarted_any is True
+
+
+@pytest.mark.asyncio
+async def test_watchdog_does_not_restart_telegram_while_media_is_fresh(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://collector:collector@localhost/unifiedcollector")
+    import src.watchdog.freshness as freshness
+
+    freshness = importlib.reload(freshness)
+    monkeypatch.setattr(
+        freshness,
+        "CHECKS",
+        {"telegram": ("SELECT 20000", 3600, ["unifiedcollector_collector_telegram"])},
+    )
+    monkeypatch.setattr(freshness, "_last_restart", {})
+    monkeypatch.setattr(freshness, "_last_telegram_media_live_alert", {})
+
+    restarted: list[str] = []
+    degraded: list[tuple[str, float, bool, str | None]] = []
+    notified: list[str] = []
+
+    async def fake_restart(container: str) -> None:
+        restarted.append(container)
+
+    async def fake_mark_degraded(db, source: str, age: float, restarted_any: bool, detail: str | None = None, **kwargs) -> None:
+        degraded.append((source, age, restarted_any, detail))
+
+    async def fake_notify(text: str) -> None:
+        notified.append(text)
+
+    monkeypatch.setattr(freshness, "_restart", fake_restart)
+    monkeypatch.setattr(freshness, "_mark_degraded", fake_mark_degraded)
+    monkeypatch.setattr(freshness, "_notify", fake_notify)
+
+    class FakeDB:
+        async def fetchval(self, query: str):
+            if query == "SELECT 20000":
+                return 20000
+            if "media_items" in query:
+                return 60
+            raise AssertionError(query)
+
+    await freshness._tick(FakeDB())
+
+    assert restarted == []
+    assert len(degraded) == 1
+    _src, _age, restarted_any, detail = degraded[0]
+    assert restarted_any is False
+    assert "telegram media fresh" in detail
+    assert notified and "No restart" in notified[0]
 
 
 @pytest.mark.asyncio

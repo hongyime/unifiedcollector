@@ -200,6 +200,7 @@ _YOUTUBE_EXPECTED_YTDLP_STATES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:pass|exporting)\s+youtube\s+cookies\b", re.IGNORECASE), "restricted"),
     (re.compile(r"\bhow\s+to\s+manually\s+pass\s+cookies\b", re.IGNORECASE), "restricted"),
     (re.compile(r"\bhttp error 403:\s*forbidden\b", re.IGNORECASE), "restricted"),
+    (re.compile(r"\bthe page needs to be reloaded\b", re.IGNORECASE), "transient_network"),
 )
 
 
@@ -222,6 +223,8 @@ def _classify_ytdlp_media_failure(summary: str, *, timed_out: bool = False) -> t
                 return status, "info", 6
             if status == "live_offline":
                 return status, "info", 24
+            if status == "transient_network":
+                return status, "warning", 2
             return status, "info", 168
     if re.search(
         r"\b(?:curl:\s*\((?:28|35|52|55|56|92)\)|"
@@ -3195,6 +3198,7 @@ class YoutubeCollector(BaseCollector):
                   ON mi.source = 'youtube'
                  AND mi.content_id = 'video_' || v.platform_video_id
                 WHERE mi.id IS NULL
+                  AND (v.next_attempt_at IS NULL OR v.next_attempt_at <= NOW())
                   AND NOT (
                     v.media_status = 'failed'
                     AND v.last_media_attempt_at IS NOT NULL

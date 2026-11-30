@@ -82,21 +82,21 @@ class MediaMixin:
 
         from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument
         if isinstance(message.media, MessageMediaPhoto):
-            await self._handle_photo(worker, message, chat_id_str, chat_name, chat_username)
-            return True
+            return bool(await self._handle_photo(worker, message, chat_id_str, chat_name, chat_username))
         if isinstance(message.media, MessageMediaDocument):
             doc = message.media.document
             mime = getattr(doc, "mime_type", "") or ""
-            await self._handle_document(worker, message, chat_id_str, chat_name, mime, chat_username)
-            return True
+            return bool(await self._handle_document(worker, message, chat_id_str, chat_name, mime, chat_username))
 
         # Unknown media type — fall through to a generic Telethon download.
         try:
-            data = await client.download_media(message.media, bytes)
+            data = await self._bounded_telethon_download(
+                client.download_media, message.media, bytes
+            )
             if not data:
                 return None
             _, _, ext = self._extract_file_info(message)
-            await self.download_media({
+            return bool(await self.download_media({
                 "entity_id": chat_id_str,
                 "entity_name": chat_name,
                 "content_type": "media",
@@ -106,8 +106,7 @@ class MediaMixin:
                 "raw": message.to_dict(),
                 "chat_username": chat_username,
                 "message_id": message.id,
-            }, worker=worker)
-            return True
+            }, worker=worker))
         except Exception as exc:
             logger.error("download_message_media generic path failed: %s", exc)
             return None

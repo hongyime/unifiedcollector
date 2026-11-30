@@ -1327,6 +1327,11 @@ def test_classify_ytdlp_media_failure_expected_states():
         "info",
         168,
     )
+    assert _classify_ytdlp_media_failure("ERROR: [youtube] abc: The page needs to be reloaded.") == (
+        "transient_network",
+        "warning",
+        2,
+    )
     assert _classify_ytdlp_media_failure("curl: (28) Connection timed out after 30001 milliseconds") == (
         "transient_network",
         "warning",
@@ -1701,6 +1706,7 @@ async def test_video_backfill_groups_are_bounded_and_duration_filtered(monkeypat
         ("UC_b", "Channel B"): ["short_2"],
     }
     sql = coll.pool._conn.fetch.await_args.args[0]
+    assert "v.next_attempt_at IS NULL OR v.next_attempt_at <= NOW()" in sql
     assert "(v.last_media_attempt_at IS NULL) DESC" in sql
     assert "COALESCE(v.platform_published_at, v.collected_at) ASC" in sql
 

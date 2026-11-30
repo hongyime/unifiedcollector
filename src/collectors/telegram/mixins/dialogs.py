@@ -8,7 +8,9 @@ Cherry-picked from ``telegramtoolkit/src/core/scan_targets.py`` (iter_dialogs).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 
 
 logger = logging.getLogger("src.collectors.telegram")
@@ -17,8 +19,8 @@ logger = logging.getLogger("src.collectors.telegram")
 class DialogsMixin:
     """Enumerate joined dialogs and upsert them into ``telegram_chats``."""
 
-    async def collect_dialogs(self) -> list[dict]:
-        """Enumerate joined dialogs across all workers and upsert telegram_chats.
+    async def collect_dialogs(self, workers=None, *, exclude_chat_ids=()) -> list[dict]:
+        """Enumerate joined dialogs and upsert ``telegram_chats``.
 
         Returns a deduplicated list of {platform_chat_id, title, type} dicts.
         Workers running in parallel will see the same shared chats; we
@@ -30,17 +32,30 @@ class DialogsMixin:
             logger.error("collect_dialogs: no Telegram workers — bailing")
             return []
 
+        excluded = {str(chat_id) for chat_id in exclude_chat_ids}
         seen: dict[str, dict] = {}
-        for worker in self._workers:
+        for worker in (self._workers if workers is None else workers):
             if self._stop.is_set():
                 break
             try:
-                async for dialog in worker.client.iter_dialogs():
+                iterator = worker.client.iter_dialogs().__aiter__()
+                while not self._stop.is_set():
+                    try:
+                        async with asyncio.timeout(float(os.getenv("TELEGRAM_DIALOG_TIMEOUT", "60"))):
+                            dialog = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                    except TimeoutError:
+                        logger.warning(
+                            "[worker=%d account=%s] collect_dialogs timed out",
+                            worker.worker_id, worker.account.name,
+                        )
+                        break
                     entity = getattr(dialog, "entity", None)
                     if entity is None:
                         continue
                     cid = str(getattr(entity, "id", ""))
-                    if not cid or cid in seen:
+                    if not cid or cid in seen or cid in excluded:
                         continue
                     # Upsert into telegram_chats.
                     try:

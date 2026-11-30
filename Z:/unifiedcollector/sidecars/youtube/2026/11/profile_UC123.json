@@ -4,7 +4,7 @@
   "collection_priority": null,
   "content": {
     "caption": null,
-    "filename": "youtube_uc123_some_channel_profile_photo_profile_uc123_20261106_105817.jpg",
+    "filename": "youtube_uc123_some_channel_profile_photo_profile_uc123_20261123_232412.jpg",
     "id": "profile_UC123",
     "kind": "post",
     "source_url": "https://www.youtube.com/channel/UC123",
@@ -27,7 +27,7 @@
   },
   "ingest_path": "headless",
   "metadata": {
-    "collected_at": "2026-11-06T10:58:19.943583+00:00",
+    "collected_at": "2026-11-23T23:24:14.443107+00:00",
     "content_id": "profile_UC123",
     "content_type": "profile_photo",
     "entity_id": "UC123",
@@ -92,7 +92,7 @@
   "schema_version": 1,
   "source": "youtube",
   "timestamps": {
-    "collected_at": "2026-11-06T10:58:19.981819+00:00",
+    "collected_at": "2026-11-23T23:24:14.593284+00:00",
     "discovered_at": null,
     "posted_at": null
   }

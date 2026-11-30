@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -174,6 +174,15 @@ def test_adaptive_history_runs_before_regular_target_dispatch():
 
     assert source.index("Claim the initial bounded history window") < source.index(
         "# Dispatch targets to workers"
+    )
+
+
+def test_initial_spider_claim_starts_before_priority_dialog_enumeration():
+    source = inspect.getsource(TelegramCollector.collect)
+
+    assert source.index("spider_tasks =") < source.index("self._priority_backfill_task =")
+    assert source.index("spider_tasks =") < source.index(
+        "prioritizing pending channel targets after initial history claims"
     )
 
 
@@ -555,6 +564,28 @@ async def test_collect_bails_when_no_workers_connect(monkeypatch, caplog):
         await coll.collect(["@a"])
     assert any("No Telegram workers" in r.getMessage() for r in caplog.records)
     sleep.assert_awaited_once_with(30)
+
+
+@pytest.mark.asyncio
+async def test_priority_backfills_promote_both_accounts_without_resetting_queue(monkeypatch):
+    coll = _make_collector(monkeypatch)
+    bryan = _make_worker(coll, name="bryanseah234")
+    xinyi = _make_worker(coll, name="xinyi")
+    coll._workers = [bryan, xinyi]
+    coll.collect_dialogs = AsyncMock(return_value=[{"platform_chat_id": "42", "title": "Group"}])
+    coll._spider_enqueue = AsyncMock(return_value=1)
+    monkeypatch.setenv("TELEGRAM_PRIORITY_ACCOUNTS", "bryanseah234,xinyi")
+
+    await coll._queue_priority_account_backfills()
+
+    assert coll.collect_dialogs.await_args_list == [
+        call(workers=(bryan,), exclude_chat_ids={"777000"}),
+        call(workers=(xinyi,), exclude_chat_ids={"777000"}),
+    ]
+    assert coll._spider_enqueue.await_args_list == [
+        call([{"platform_chat_id": "42", "title": "Group"}], "priority:bryanseah234", priority=-1000),
+        call([{"platform_chat_id": "42", "title": "Group"}], "priority:xinyi", priority=-1000),
+    ]
 
 
 # ── _handle_flood_wait ────────────────────────────────────────────────────
@@ -1225,6 +1256,7 @@ async def test_process_spider_queue_claims_and_marks_completed(monkeypatch):
     coll._collect_chat.assert_awaited_once_with(worker, "123")
     claim_query = coll.pool.conn.fetchrow.await_args_list[0].args[0]
     assert "telegram_user_accounts a" in claim_query
+    assert claim_query.index("q.priority ASC") < claim_query.index("owned_chat DESC")
     assert "owned_chat DESC" in claim_query
     assert "telegram_chats c" in claim_query
     assert "known_chat DESC" in claim_query
@@ -1566,6 +1598,22 @@ async def test_collect_dialogs_dedupes_across_workers(monkeypatch):
     types = {d["platform_chat_id"]: d["type"] for d in out}
     assert types["1"] == "channel"
     assert types["2"] == "supergroup"
+
+
+@pytest.mark.asyncio
+async def test_collect_dialogs_skips_frozen_dialog_without_upserting(monkeypatch):
+    coll = _make_collector(monkeypatch)
+    worker = _make_worker(coll)
+    coll._workers = [worker]
+    coll._upsert_chat = AsyncMock()
+    frozen = SimpleNamespace(id=777000, title="Telegram", username=None, broadcast=False, megagroup=False)
+    allowed = SimpleNamespace(id=8, title="Group", username=None, broadcast=False, megagroup=False)
+    worker.client.iter_dialogs = lambda: _aiter([SimpleNamespace(entity=frozen), SimpleNamespace(entity=allowed)])
+
+    out = await coll.collect_dialogs(exclude_chat_ids={"777000"})
+
+    assert [dialog["platform_chat_id"] for dialog in out] == ["8"]
+    coll._upsert_chat.assert_awaited_once_with(allowed)
 
 
 @pytest.mark.asyncio
@@ -2131,6 +2179,45 @@ async def test_download_media_refreshes_expired_file_reference(monkeypatch, tmp_
     kwargs = coll.insert_media_item.await_args.kwargs
     assert Path(kwargs["file_path"]).read_bytes() == b"fresh bytes"
     assert kwargs["metadata"]["raw"] == {"id": 99, "refreshed": True}
+    coll.send_to_dlq.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_media_downloads_respect_configured_concurrency(monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_MEDIA_CONCURRENCY", "1")
+    monkeypatch.setattr(tg_mod, "VAULT_ROOT", tmp_path / "vault")
+    coll = _make_collector(monkeypatch)
+    coll.insert_media_item = AsyncMock(return_value=True)
+    coll.send_to_dlq = AsyncMock()
+    worker = _make_worker(coll)
+
+    active = 0
+    max_active = 0
+
+    async def controlled_download(*_args):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return b"throttled bytes"
+
+    worker.client.download_media = AsyncMock(side_effect=controlled_download)
+
+    await asyncio.gather(*[
+        coll.download_media({
+            "entity_id": "12345",
+            "entity_name": "Test Chat",
+            "content_type": "photo",
+            "content_id": f"concurrent-{idx}",
+            "media": object(),
+            "extension": "jpg",
+        }, worker=worker)
+        for idx in range(3)
+    ])
+
+    assert worker.client.download_media.await_count == 3
+    assert max_active == 1
     coll.send_to_dlq.assert_not_awaited()
 
 

@@ -19,7 +19,7 @@ instaloader>=4.15.3
 ddgs>=9.14.4
 
 # Video downloading (YouTube, TikTok)
-yt-dlp>=2026.7.4
+yt-dlp>=2026.11.23
 curl_cffi>=0.16.0,<0.17
 
 # Image/video downloading (TikTok primary tier)

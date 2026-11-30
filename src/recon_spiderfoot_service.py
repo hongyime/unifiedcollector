@@ -39,7 +39,7 @@ def _load_recon_spiderfoot():
 def format_report(report: dict) -> str:
     status = str(report.get("status") or "unknown")
     target = report.get("target") if isinstance(report.get("target"), dict) else {}
-    target_type = target.get("target_type") or "none"
+    target_type = target.get("target_type")
     observations = int(report.get("observations") or 0)
     dry_run = " dry_run" if report.get("dry_run") else ""
     modules = report.get("modules")
@@ -47,7 +47,8 @@ def format_report(report: dict) -> str:
     if isinstance(modules, list) and modules:
         module_text = " modules=" + ",".join(str(item) for item in modules[:8])
     error_text = " error=present" if report.get("error") else ""
-    return f"spiderfoot status={status} target_type={target_type} observations={observations}{module_text}{dry_run}{error_text}"
+    target_text = f" target_type={target_type}" if target_type else ""
+    return f"spiderfoot status={status}{target_text} observations={observations}{module_text}{dry_run}{error_text}"
 
 
 def _redact_report(report: dict) -> dict:

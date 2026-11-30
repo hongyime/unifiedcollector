@@ -113,7 +113,9 @@ class ProfileMixin:
         try:
             cid = f"profile_user_{uid}"
             if not self.is_known(cid):
-                photo_bytes = await client.download_profile_photo(user, bytes)
+                photo_bytes = await self._bounded_telethon_download(
+                    client.download_profile_photo, user, bytes
+                )
                 if photo_bytes:
                     await self.download_media({
                         "entity_id": uid,
@@ -148,7 +150,9 @@ class ProfileMixin:
                 if self.is_known(cid_p):
                     continue
                 try:
-                    photo_bytes = await client.download_media(photo, bytes)
+                    photo_bytes = await self._bounded_telethon_download(
+                        client.download_media, photo, bytes
+                    )
                     if photo_bytes:
                         await self.download_media({
                             "entity_id": uid,

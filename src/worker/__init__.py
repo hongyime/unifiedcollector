@@ -454,7 +454,14 @@ class WorkerService:
         if os.getenv("DLQ_CONSUMER_ENABLED", "true").lower() == "true":
             try:
                 from src.core.dlq_consumer import DLQConsumer
-                self._dlq = DLQConsumer(self.pool, max_retries=10, scan_interval_seconds=120.0)
+                self._dlq = DLQConsumer(
+                    self.pool,
+                    max_retries=10,
+                    scan_interval_seconds=120.0,
+                    batch_size=max(1, int(os.getenv("DLQ_CONSUMER_BATCH_SIZE", "16"))),
+                    base_backoff_seconds=max(1.0, float(os.getenv("DLQ_CONSUMER_BASE_BACKOFF_SECONDS", "30"))),
+                    max_backoff_seconds=max(1.0, float(os.getenv("DLQ_CONSUMER_MAX_BACKOFF_SECONDS", "3600"))),
+                )
                 for source in sources:
                     self._dlq.register(source, self._make_dlq_handler(source))
                 dlq_task = asyncio.create_task(self._dlq.run_forever())

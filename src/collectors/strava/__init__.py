@@ -438,6 +438,9 @@ class StravaCollector(BaseCollector):
         self._photo_tracker = ProfilePhotoTracker()
         self._gps_enabled = os.getenv("STRAVA_GPS_ENABLED", "true").lower() == "true"
         self._follow_scrape_enabled = os.getenv("STRAVA_FOLLOW_SCRAPE_ENABLED", "true").lower() == "true"
+        self._target_limit_per_cycle = max(
+            0, int(os.getenv("STRAVA_TARGETS_PER_CYCLE", "20") or "0")
+        )
         # Auto-seed roster expansion from the authenticated athlete (Bryan: spider
         # out from my own following/followers). Set after we fetch /athlete.
         self._my_athlete_id: str | None = None
@@ -760,6 +763,20 @@ class StravaCollector(BaseCollector):
             return m.group(1)
         return None
 
+    def _cycle_configured_targets(self, targets: list[str]) -> list[str]:
+        """Return the next bounded target slice, continuing after the checkpoint."""
+        if not targets or not self._target_limit_per_cycle:
+            return targets
+        limit = min(self._target_limit_per_cycle, len(targets))
+        last_id = (self.checkpoint.last_processed_id or "").strip()
+        if not last_id:
+            return targets[:limit]
+        try:
+            start = (targets.index(last_id) + 1) % len(targets)
+        except ValueError:
+            return targets[:limit]
+        return [targets[(start + index) % len(targets)] for index in range(limit)]
+
     async def _mark_invalid_collection_target(self, target: str, reason: str) -> None:
         if not self.pool:
             return
@@ -907,7 +924,13 @@ class StravaCollector(BaseCollector):
             except Exception as e:
                 logger.warning("strava: early photo media backfill failed: %s", e)
 
-        for target in targets:
+        cycle_targets = self._cycle_configured_targets(targets)
+        if self._target_limit_per_cycle and len(cycle_targets) < len(targets):
+            logger.info(
+                "strava: processing %d/%d configured targets this cycle",
+                len(cycle_targets), len(targets),
+            )
+        for target in cycle_targets:
             if self._stop.is_set(): break
             raw_target = target
             target = self._normalize_collection_target(raw_target)
@@ -2243,6 +2266,21 @@ class StravaCollector(BaseCollector):
             logger.info("strava: repaired %d existing GPS stream route row(s)", repaired)
         return repaired
 
+    async def _mark_gps_stream_unavailable(self, activity_id: str | int) -> None:
+        """Stop retrying a stream Strava has confirmed no longer exists."""
+        if not self.pool:
+            return
+        try:
+            activity_id = int(activity_id)
+        except (TypeError, ValueError):
+            return
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE strava_activities SET stream_status='unavailable' "
+                "WHERE platform_activity_id=$1 AND stream_status IS NULL",
+                activity_id,
+            )
+
     async def _fetch_streams(self, client: httpx.AsyncClient, activity_id: str):
         """Return (latlng, time, altitude) arrays for an activity, or (None,None,None) on failure.
 
@@ -2315,6 +2353,9 @@ class StravaCollector(BaseCollector):
                         saw_200_empty = True
                     elif resp.status_code == 429:
                         await self._set_gps_stream_cooldown(activity_id, f"web:{name}")
+                        return None, None, None
+                    elif resp.status_code == 404:
+                        await self._mark_gps_stream_unavailable(activity_id)
                         return None, None, None
                     else:
                         logger.debug("web streams %s (%s) -> HTTP %s", activity_id, name, resp.status_code)

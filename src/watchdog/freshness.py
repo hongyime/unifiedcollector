@@ -91,6 +91,15 @@ from src.core.source_states import SourceState, set_source_state
 # a restart there would just probe the same blocked endpoint again.
 REALTIME_SOURCES = {"telegram", "whatsapp", "beeper"}
 
+# Telegram's live message stream and the historical media backfill are separate
+# paths. A collector can be persisting media while telegram_messages goes quiet;
+# restarting that collector cannot fix message freshness and drops active work.
+TELEGRAM_MEDIA_PROGRESS_QUERY = """
+SELECT extract(epoch FROM now()-max(collected_at))
+FROM media_items
+WHERE source='telegram'
+"""
+
 # source -> (freshness_query, stale_threshold_seconds, [containers that own the connection])
 # Thresholds are generous: an account with many active chats will always have SOME
 # activity inside the window, so exceeding it ≈ a dead connection, not a quiet spell.
@@ -194,6 +203,7 @@ if os.getenv("WATCHDOG_HEADLESS_ENABLED", "1") == "1":
 
 _last_restart: dict[str, float] = {}
 _last_cooldown_stale_alert: dict[str, float] = {}
+_last_telegram_media_live_alert: dict[str, float] = {}
 
 # Decision-card grace tracking for the notify-with-buttons path (see _tick).
 # Maps a stall key ("<source>|<comma-containers>") -> {token, decided_after, message_id}.
@@ -660,6 +670,14 @@ async def _whatsapp_pairing_needed() -> str | None:
     return None
 
 
+async def _telegram_media_age(db: asyncpg.Connection) -> float | None:
+    try:
+        return await db.fetchval(TELEGRAM_MEDIA_PROGRESS_QUERY)
+    except Exception as e:
+        log.debug("telegram media freshness query failed: %s", e)
+        return None
+
+
 async def _tick(db: asyncpg.Connection) -> None:
     now = time.time()
     for src, (query, thresh, containers) in CHECKS.items():
@@ -682,6 +700,25 @@ async def _tick(db: asyncpg.Connection) -> None:
                         db, src, age, False, pairing_detail,
                         state=SourceState.AUTH_FAILED,
                     )
+                    continue
+
+            if src == "telegram":
+                media_age = await _telegram_media_age(db)
+                if media_age is not None and media_age <= thresh:
+                    detail = (
+                        f"messages stale {age:.0f}s but telegram media fresh "
+                        f"{media_age:.0f}s — not restarting"
+                    )
+                    log.warning("telegram STALE (%0.fs > %ds) — %s", age, thresh, detail)
+                    await _mark_degraded(db, src, age, False, detail)
+                    _pending_decision_cards.pop(f"{src}|{','.join(containers)}", None)
+                    if now - _last_telegram_media_live_alert.get(src, 0) >= max(COOLDOWN, 3600):
+                        _last_telegram_media_live_alert[src] = now
+                        await _notify(
+                            f"⚠️ <b>watchdog: telegram messages stale</b>\n"
+                            f"newest message {age:.0f}s ago (&gt; {thresh}s), but media "
+                            f"is fresh ({media_age:.0f}s ago). No restart — backfill is active."
+                        )
                     continue
 
             cooldown = await _active_source_cooldown(db, src, now)

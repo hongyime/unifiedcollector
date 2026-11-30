@@ -600,6 +600,8 @@ class SnapchatCollector(ProfileOnlyCollector):
                                 raise RuntimeError("public_page_too_large")
                         return bytes(chunks).decode(response.encoding or "utf-8", "replace")
                 raise RuntimeError("public_redirect_limit")
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("public_request_timeout") from exc
         except httpx.HTTPError as exc:
             raise RuntimeError("public_request_failed") from exc
 
@@ -664,7 +666,6 @@ class SnapchatCollector(ProfileOnlyCollector):
                 )
                 summary["excluded_verified"] = 1
                 return summary
-            is_empty = str(exc) == "empty_public_page"
             attempts = int(target.get("attempts") or 1)
             exponential_retry = min(24 * 60 * 60, 15 * 60 * (2 ** min(max(attempts - 1, 0), 6)))
             retry_after_seconds = getattr(exc, "retry_after_seconds", None)
@@ -673,13 +674,9 @@ class SnapchatCollector(ProfileOnlyCollector):
                     exponential_retry,
                     int(retry_after_seconds or 0),
                 )
-            elif retry_after_seconds is None and not is_empty:
+            elif retry_after_seconds is None:
                 retry_after_seconds = max(exponential_retry, 2 * 60 * 60)
-            elif is_empty:
-                retry_after_seconds = 24 * 60 * 60
-            error = str(exc) if str(exc).startswith("public_http_") else (
-                "empty_public_page" if is_empty else type(exc).__name__.lower()
-            )
+            error = str(exc) if str(exc).startswith("public_") else type(exc).__name__.lower()
             await finish_native_target(
                 self.pool, self.SOURCE_NAME, int(target["id"]),
                 claim_token=target["claim_token"], success=False,
@@ -721,9 +718,10 @@ class SnapchatCollector(ProfileOnlyCollector):
                 return url, items
             if index + 1 < len(urls):
                 continue
-            raise RuntimeError("empty_public_page")
+            if index + 1 == len(urls):
+                return url, []
 
-        raise RuntimeError("empty_public_page")
+        return target_url, []
 
 
 __all__ = ["SnapchatCollector"]

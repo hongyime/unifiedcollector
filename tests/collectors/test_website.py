@@ -95,6 +95,29 @@ async def test_collect_crawls_targets_before_broad_discovery(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_collect_limits_target_workers_to_active_domains(monkeypatch):
+    c = WebsiteCollector()
+    c.checkpoint.save_progress = AsyncMock()
+    active = 0
+    peak = 0
+
+    async def _spider(_seed, **_kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return {"pages": 1, "images": 0, "pdfs": 0, "docs": 0, "videos": 0, "errors": 0}
+
+    monkeypatch.setattr(c, "spider_domain", _spider)
+    monkeypatch.setattr(c, "_promote_discovered_sg_domains", AsyncMock())
+
+    await c.collect([f"https://example{i}.com" for i in range(8)])
+
+    assert peak == c._domain_pacing.max_active_domains
+
+
+@pytest.mark.asyncio
 async def test_collect_marks_successful_target_completed(monkeypatch):
     c = WebsiteCollector()
     c.pool = _make_pool()
@@ -151,6 +174,7 @@ async def test_collect_demotes_timed_out_target(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_collect_retries_previously_timed_out_target_without_backoff(monkeypatch):
+    monkeypatch.setenv("WEBSITE_TARGET_RETRY_BACKOFF_SECONDS", "0")
     c = WebsiteCollector()
     c.pool = _make_pool()
     c.pool._conn.fetchrow.return_value = {
@@ -171,7 +195,7 @@ async def test_collect_retries_previously_timed_out_target_without_backoff(monke
 
 
 @pytest.mark.asyncio
-async def test_collect_ignores_configured_timeout_backoff(monkeypatch):
+async def test_collect_honors_configured_timeout_backoff(monkeypatch):
     monkeypatch.setenv("WEBSITE_TARGET_RETRY_BACKOFF_SECONDS", "10")
     monkeypatch.setenv("WEBSITE_TARGET_RETRY_BACKOFF_MAX_SECONDS", "80")
     c = WebsiteCollector()
@@ -189,8 +213,50 @@ async def test_collect_ignores_configured_timeout_backoff(monkeypatch):
 
     await c.collect(["https://example.com"])
 
-    spider.assert_awaited_once()
+    spider.assert_not_awaited()
     c.checkpoint.save_progress.assert_awaited_once_with("https://example.com")
+
+
+@pytest.mark.asyncio
+async def test_target_backoff_uses_durable_retry_ledger():
+    c = WebsiteCollector()
+    c.pool = _make_pool()
+    c.pool._conn.fetchrow = AsyncMock(return_value={
+        "next_retry_at": datetime.now(timezone.utc) + timedelta(seconds=60),
+    })
+
+    remaining = await c._target_backoff_left("https://example.com", "https://example.com")
+
+    assert 55 < remaining <= 60
+
+
+@pytest.mark.asyncio
+async def test_target_backoff_caps_durable_retry_ledger():
+    c = WebsiteCollector()
+    c.pool = _make_pool()
+    c.pool._conn.fetchrow = AsyncMock(return_value={
+        "next_retry_at": datetime.now(timezone.utc) + timedelta(days=7),
+    })
+
+    remaining = await c._target_backoff_left("https://example.com", "https://example.com")
+
+    assert remaining == c._target_retry_backoff_max
+
+
+@pytest.mark.asyncio
+async def test_collect_records_http_429_as_rate_limited(monkeypatch):
+    c = WebsiteCollector()
+    c.checkpoint.save_progress = AsyncMock()
+    c._record_target_attempt = AsyncMock()
+    monkeypatch.setattr(c, "spider_domain", AsyncMock(return_value={
+        "pages": 0, "images": 0, "pdfs": 0, "docs": 0, "videos": 0,
+        "errors": 1, "http_403": 0, "http_429": 1,
+    }))
+    monkeypatch.setattr(c, "_promote_discovered_sg_domains", AsyncMock())
+
+    await c.collect(["https://example.com"])
+
+    assert c._record_target_attempt.await_args.kwargs["failure_class"] == "429"
 
 
 @pytest.mark.asyncio
@@ -925,6 +991,32 @@ async def test_spider_get_failure_records_limiter_backoff(monkeypatch):
         before * c.rate_limiter.backoff_factor, c.rate_limiter.max_delay
     )
     fake_client.aclose.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spider_http_429_records_limiter_backoff(monkeypatch):
+    c = WebsiteCollector()
+    c._respect_robots = False
+    c._url_filter = MagicMock()
+    c._url_filter.is_allowed = MagicMock(return_value=(True, ""))
+
+    response = MagicMock(status_code=429)
+    fake_client = MagicMock()
+    fake_client.get = AsyncMock(return_value=response)
+    fake_client.aclose = AsyncMock()
+    monkeypatch.setattr(c, "_build_client", lambda domain: fake_client)
+    monkeypatch.setattr(c, "_ingest_sitemap", AsyncMock())
+    monkeypatch.setattr(c, "wait_rate_limit", AsyncMock())
+    monkeypatch.setattr(c, "_record_domain_pacing_event", AsyncMock())
+
+    domain = "example.com"
+    before = c.rate_limiter.get_delay(domain)
+    stats = await c.spider_domain("https://example.com", max_depth=1, max_pages=1)
+
+    assert stats["http_429"] == 1
+    assert c.rate_limiter.get_delay(domain) == min(
+        before * c.rate_limiter.backoff_factor, c.rate_limiter.max_delay
+    )
 
 
 @pytest.mark.asyncio

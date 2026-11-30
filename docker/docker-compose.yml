@@ -522,6 +522,7 @@ services:
       COLLECTOR_HANG_TIMEOUT_SECONDS: "7200"
       STRAVA_COLLECTOR_ENABLED: "true"
       STRAVA_PAGE_SCRAPE_BATCH: "20"
+      STRAVA_TARGETS_PER_CYCLE: "20"
       STRAVA_SPIDER_ENABLED: "true"
       STRAVA_FOLLOW_SCRAPE_ENABLED: "true"
       STRAVA_SPIDER_MAX_PER_CYCLE: "3"
@@ -632,9 +633,9 @@ services:
       COLLECTOR_HANG_TIMEOUT_SECONDS: "7200"
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
-      WEBSITE_TARGET_TIMEOUT_SECONDS: "240"
-      WEBSITE_TARGET_RETRY_BACKOFF_SECONDS: "0"
-      WEBSITE_TARGET_RETRY_BACKOFF_MAX_SECONDS: "0"
+      WEBSITE_TARGET_TIMEOUT_SECONDS: "3600"
+      WEBSITE_TARGET_RETRY_BACKOFF_SECONDS: "900"
+      WEBSITE_TARGET_RETRY_BACKOFF_MAX_SECONDS: "21600"
       WEBSITE_RESPECT_ROBOTS: "0"
       WEBSITE_ROBOTS_POLICY: "disabled"
       WEBSITE_URL_ALLOW: "${WEBSITE_URL_ALLOW:-https://*.sg,http://*.sg,https://*.com.sg,http://*.com.sg,https://*.edu.sg,http://*.edu.sg,https://*.gov.sg,http://*.gov.sg,https://*.org.sg,http://*.org.sg,https://*.net.sg,http://*.net.sg,https://*.com,http://*.com}"
@@ -648,6 +649,10 @@ services:
       # the host OOM, dialled 10 -> 6 to lower website's memory peak — a real RSS
       # cut (unlike a mem_limit cap), minor throughput cost across 421 sites.
       WEBSITE_MAX_CONCURRENT_TASKS: "16"
+      WEBSITE_MAX_ACTIVE_DOMAINS: "4"
+      WEBSITE_MAX_REQUESTS_PER_DOMAIN: "2"
+      WEBSITE_DOMAIN_DELAY_SECONDS: "1.5"
+      WEBSITE_DOMAIN_JITTER_SECONDS: "2.0"
       # CPU hygiene (A#4): website crawls are multi-hour; idle longer between cycles.
       COLLECTOR_CYCLE_SLEEP_WEBSITE: "600"
       # Conn-budget hygiene (P2 review §5): default 10 -> 6. Kept above lowrisk/main
@@ -895,6 +900,14 @@ services:
       # Optional spider/join account allowlist. Empty (the env-file default)
       # permits all configured accounts; join work remains capped at 5/hour.
       TELEGRAM_SPIDER_ACCOUNTS: "${TELEGRAM_SPIDER_ACCOUNTS:-}"
+      # Explicit operator-run account backfill, after the existing priority queue starts.
+      TELEGRAM_PRIORITY_ACCOUNTS: "${TELEGRAM_PRIORITY_ACCOUNTS:-bryanseah234,xinyi}"
+      TELEGRAM_DOWNLOAD_ALL_MEDIA: "${TELEGRAM_DOWNLOAD_ALL_MEDIA:-false}"
+      TELEGRAM_GROUP_JOIN_ENABLED: "${TELEGRAM_GROUP_JOIN_ENABLED:-true}"
+      TELEGRAM_MEDIA_CONCURRENCY: "1"
+      DLQ_CONSUMER_BATCH_SIZE: "1"
+      DLQ_CONSUMER_BASE_BACKOFF_SECONDS: "120"
+      DLQ_CONSUMER_MAX_BACKOFF_SECONDS: "7200"
       # Keep each linked-discussion visit bounded; member collection still
       # enumerates the full roster when Telegram allows participant access.
       TELEGRAM_DISCUSSION_MESSAGE_LIMIT: "200"

@@ -1054,6 +1054,68 @@ function deepCollectUsers(obj, users, depth = 0, platform = "") {
   for (const k in obj) { const v = obj[k]; if (v && typeof v === "object") deepCollectUsers(v, users, depth + 1, platform); }
 }
 
+function tiktokStructuredState(state, defaultAuthor) {
+  const posts = [];
+  const commentsByPost = new Map();
+  const seenPosts = new Set();
+  const seenComments = new Set();
+  const visit = (value, depth = 0, postId = null) => {
+    if (!value || depth > 8) return;
+    if (Array.isArray(value)) { value.forEach((item) => visit(item, depth + 1, postId)); return; }
+    if (typeof value !== "object") return;
+    const authorObject = value.author && typeof value.author === "object" ? value.author : null;
+    const id = value.id || value.awemeId || value.aweme_id;
+    if (id && (value.video || value.imagePost || value.image_post) && !seenPosts.has(String(id)) &&
+        !hasVerifiedCreator(value, "tiktok") && !embeddedPostExceedsEngagementLimit(value)) {
+      const author = (authorObject && (authorObject.uniqueId || authorObject.unique_id)) ||
+        (typeof value.author === "string" && value.author) || defaultAuthor;
+      if (author) {
+        const stats = value.stats || value.statistics || {};
+        const music = value.music || {};
+        const video = value.video || {};
+        const cover = video.cover || video.originCover || video.dynamicCover || null;
+        const coverUrl = typeof cover === "string" ? cover : (cover && (cover.urlList || cover.url_list || [])[0]) || null;
+        const caption = value.desc || value.description || null;
+        posts.push({
+          platform_post_id: String(id), author_username: String(author),
+          author_platform_id: authorObject && (authorObject.id || authorObject.uid) || null,
+          caption, hashtags: caption ? (caption.match(/#([\w-]+)/g) || []).map((tag) => tag.slice(1)) : [],
+          mentions: caption ? (caption.match(/@([\w.-]+)/g) || []).map((name) => name.slice(1)) : [],
+          challenges: (value.challenges || []).map((challenge) => challenge && (challenge.title || challenge.chaName)).filter(Boolean),
+          music_id: music.id || null, music_title: music.title || null, music_author: music.authorName || music.author || null,
+          music_duration: music.duration || null, duet_enabled: !!value.duetEnabled, stitch_enabled: !!value.stitchEnabled,
+          view_count: stats.playCount || stats.play_count || null, likes_count: stats.diggCount || stats.likeCount || null,
+          comments_count: stats.commentCount || null, share_count: stats.shareCount || null,
+          duration: video.duration || null, taken_at: value.createTime || value.create_time || null,
+          video_url: video.playAddr || video.play_addr || null, cover_image_url: coverUrl,
+          metadata: { source: "tiktok_embedded_state", page_url: location.href },
+        });
+        seenPosts.add(String(id));
+        postId = String(id);
+      }
+    }
+    const commentId = value.cid || value.commentId || value.comment_id;
+    const commentUser = value.user && typeof value.user === "object" ? value.user : null;
+    if (commentId && postId && commentUser && !seenComments.has(String(commentId))) {
+      const text = value.text || value.commentText || null;
+      if (text) {
+        const row = {
+          platform_comment_id: String(commentId), author_username: commentUser.uniqueId || commentUser.unique_id || null,
+          author_nickname: commentUser.nickname || null, author_avatar_url: commentUser.avatarThumb || commentUser.avatar_thumb || null,
+          text, like_count: value.diggCount || value.likeCount || null, reply_count: value.replyCommentTotal || value.reply_count || null,
+          parent_comment_id: value.parentCommentId || value.parent_comment_id || null, created_at: value.createTime || value.create_time || null,
+        };
+        if (!commentsByPost.has(postId)) commentsByPost.set(postId, []);
+        commentsByPost.get(postId).push(row);
+        seenComments.add(String(commentId));
+      }
+    }
+    Object.values(value).forEach((child) => { if (child && typeof child === "object") visit(child, depth + 1, postId); });
+  };
+  visit(state);
+  return { posts, commentsByPost };
+}
+
 function parseEmbeddedState(ids) {
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -2319,6 +2381,13 @@ const tiktok = {
     }
     if (state) {
       deepCollectMedia(state, sink, entity, 0, "tiktok");
+      const structured = tiktokStructuredState(state, entity === "feed" ? "" : entity);
+      if (structured.posts.length) {
+        await send({ type: "posts", platform: "tiktok", username: entity, posts: structured.posts, collection_surface: "following" });
+        for (const [postId, comments] of structured.commentsByPost) {
+          if (comments.length) await send({ type: "comments", platform: "tiktok", post_id: postId, comments, collection_surface: "following" });
+        }
+      }
       const us = [];
       deepCollectUsers(state, us, 0, "tiktok");
       userCount = us.length;

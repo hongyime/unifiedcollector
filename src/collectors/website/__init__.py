@@ -106,10 +106,10 @@ WEBSITE_TARGET_TIMEOUT_SECONDS  Per-target wall-clock cap before deferring
                                 (default 1500).
 WEBSITE_TARGET_RETRY_BACKOFF_SECONDS
                                 How long to skip targets that hit the
-                                wall-clock cap (default 21600 = 6h).
+                                wall-clock cap (default 900 = 15m).
 WEBSITE_TARGET_RETRY_BACKOFF_MAX_SECONDS
                                 Maximum exponential retry backoff for repeated
-                                wall-clock timeout targets (default 604800 = 7d).
+                                wall-clock timeout targets (default 21600 = 6h).
 WEBSITE_RESPECT_ROBOTS          '0' to ignore robots.txt (default '1').
 WEBSITE_ROBOTS_POLICY           respect | allowlist_override (default respect).
 WEBSITE_ROBOTS_OVERRIDE_DOMAINS Comma-separated owned/authorized domains where
@@ -540,18 +540,16 @@ class WebsiteCollector(BaseCollector):
         self._domain_pacing = DomainPacer(
             self.SOURCE_NAME,
             env_prefix="WEBSITE",
-            # Website collection deliberately has no robots, per-domain, or
-            # jitter gate.  The process-wide semaphore remains the sole cap.
-            max_active_domains=self._max_concurrent,
-            max_per_domain=self._max_concurrent,
-            delay_seconds=0,
-            jitter_seconds=0,
+            max_active_domains=4,
+            max_per_domain=2,
+            delay_seconds=1.5,
+            jitter_seconds=2.0,
         )
         # HTTP
         self._timeout = httpx.Timeout(float(os.getenv("WEBSITE_TIMEOUT", "30")), connect=10.0)
         self._target_timeout = float(os.getenv("WEBSITE_TARGET_TIMEOUT_SECONDS", "1500"))
-        self._target_retry_backoff = 0
-        self._target_retry_backoff_max = 0
+        self._target_retry_backoff = float(os.getenv("WEBSITE_TARGET_RETRY_BACKOFF_SECONDS", "900"))
+        self._target_retry_backoff_max = float(os.getenv("WEBSITE_TARGET_RETRY_BACKOFF_MAX_SECONDS", "21600"))
         # Behaviour toggles
         self._respect_robots = False
         self._robots_policy = "disabled"
@@ -700,7 +698,13 @@ class WebsiteCollector(BaseCollector):
                 await self._mark_target_finished(url, seed, stats)
                 await self._record_target_attempt(
                     url, stats=stats,
-                    failure_class=("successful-no-new-content" if int(stats.get("pages") or 0) else "parser-empty"),
+                    failure_class=(
+                        "successful-no-new-content" if int(stats.get("pages") or 0)
+                        else "429" if int(stats.get("http_429") or 0)
+                        else "4xx" if int(stats.get("http_403") or 0)
+                        else "connection" if int(stats.get("errors") or 0)
+                        else "parser-empty"
+                    ),
                 )
                 if int(stats.get("pages") or 0):
                     self.record_upstream_check()
@@ -725,7 +729,13 @@ class WebsiteCollector(BaseCollector):
                     pass
 
         if ordered_pairs:
-            workers = min(len(ordered_pairs), self._max_concurrent)
+            # Do not start more target wall-clock timers than can acquire a
+            # domain slot; otherwise queued targets expire without a request.
+            workers = min(
+                len(ordered_pairs),
+                self._max_concurrent,
+                self._domain_pacing.max_active_domains,
+            )
             if workers <= 1:
                 for url, seed in ordered_pairs:
                     await _collect_one(url, seed)
@@ -937,6 +947,8 @@ class WebsiteCollector(BaseCollector):
                         stats[key] += 1
                         self._domain_pacing.count(key)
                         await self._record_domain_pacing_event(key, url, status_code=resp.status_code)
+                    if resp.status_code == 429:
+                        self.rate_limiter.record_failure(domain)
                     continue
                 ct = resp.headers.get("content-type", "").lower()
 
@@ -1848,17 +1860,36 @@ class WebsiteCollector(BaseCollector):
             logger.debug("mark website target finished failed for %s: %s", seed_url, e)
 
     async def _target_backoff_left(self, target_id: str, seed_url: str) -> float:
-        """Return seconds left before retrying a target that timed out.
+        """Return seconds left before retrying a target with a durable backoff.
 
         Static configured targets are still passed to this collector even when
-        their DB status is error. This guard keeps slow sites from monopolising
-        cycles after every worker restart while preserving scheduled retries.
+        their DB status is error. Prefer the class-specific retry ledger; the
+        collection-target fallback retains protection for historic timeouts.
         """
         if not self.pool or self._target_retry_backoff <= 0:
             return 0.0
         target_ids = list({target_id, seed_url, seed_url.rstrip("/")})
         try:
             async with self.pool.acquire() as conn:
+                attempt = await conn.fetchrow(
+                    """
+                    SELECT next_retry_at
+                      FROM website_target_attempts
+                     WHERE target_id = ANY($1::text[])
+                       AND next_retry_at > NOW()
+                     ORDER BY next_retry_at DESC
+                     LIMIT 1
+                    """,
+                    target_ids,
+                )
+                retry_at = attempt.get("next_retry_at") if attempt else None
+                if isinstance(retry_at, datetime):
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    remaining = max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                    if self._target_retry_backoff_max > 0:
+                        remaining = min(remaining, self._target_retry_backoff_max)
+                    return remaining
                 row = await conn.fetchrow(
                     """
                     SELECT last_collection_at,

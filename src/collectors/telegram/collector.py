@@ -154,9 +154,10 @@ class TelegramCollector(
         self._primary_client = None  # for HubNotifier/BotPool/etc that expect a single client
         self._account_state_repo: AccountStateRepository | None = None
         self._spider_queue_recovered = False
-        self._sem = asyncio.Semaphore(3)
+        self._sem = asyncio.Semaphore(max(1, int(os.getenv("TELEGRAM_MEDIA_CONCURRENCY", "3"))))
         self._batch_size = int(os.getenv("TELEGRAM_BATCH_SIZE", "100"))
         self._max_media_size = int(os.getenv("TELEGRAM_MAX_MEDIA_SIZE_MB", "50")) * 1024 * 1024
+        self._download_all_media = os.getenv("TELEGRAM_DOWNLOAD_ALL_MEDIA", "false").lower() == "true"
         self._backfill_enabled = os.getenv("TELEGRAM_BACKFILL_ENABLED", "true").lower() == "true"
         self._history_scheduler = AdaptiveTelegramHistoryScheduler(
             max_claims=max(1, int(os.getenv("TELEGRAM_HISTORY_MAX_CLAIMS_PER_ACCOUNT", "4"))),
@@ -310,6 +311,7 @@ class TelegramCollector(
 
         # Hot-reload task (item 4.6) — listens for new accounts via NOTIFY.
         self._hot_reload_task: asyncio.Task | None = None
+        self._priority_backfill_task: asyncio.Task | None = None
         self._worker_spawn_lock = asyncio.Lock()
 
     def _is_spider_allowed(self, worker: "TelegramWorker") -> bool:
@@ -805,6 +807,37 @@ class TelegramCollector(
         except Exception as exc:
             logger.error("Failed to hot-connect account %s: %s", account_name, exc)
 
+    async def _queue_priority_account_backfills(self) -> None:
+        """Promote the configured accounts' dialogs without resetting queue state."""
+        configured = os.getenv(
+            "TELEGRAM_PRIORITY_ACCOUNTS", os.getenv("TELEGRAM_PRIORITY_ACCOUNT", "")
+        )
+        account_names = dict.fromkeys(
+            name.strip() for name in configured.split(",") if name.strip()
+        )
+        for account_name in account_names:
+            worker = next(
+                (w for w in self._workers if w.account.name.lower() == account_name.lower()),
+                None,
+            )
+            if worker is None:
+                logger.error("Priority Telegram account %s is not connected", account_name)
+                continue
+            try:
+                # The operator explicitly froze this support dialog and message.
+                dialogs = await self.collect_dialogs(
+                    workers=(worker,), exclude_chat_ids={"777000"}
+                )
+                enqueued = await self._spider_enqueue(
+                    dialogs, f"priority:{account_name}", priority=-1000
+                )
+                logger.info(
+                    "Priority Telegram account %s promoted %d/%d dialogs for full backfill",
+                    account_name, enqueued, len(dialogs),
+                )
+            except Exception as exc:
+                logger.error("Priority Telegram account %s backfill failed: %s", account_name, exc)
+
     def _target_unresolvable_until(self, target: str) -> float:
         until = self._unresolvable_targets.get(str(target), 0.0)
         if until and until <= time.monotonic():
@@ -950,38 +983,6 @@ class TelegramCollector(
             f"Starting collection of {len(targets)} targets across {len(self._workers)} accounts",
         )
 
-        # Check a small, priority-ordered channel batch before the potentially
-        # unbounded per-target history backfill below. This discussion-only
-        # pass must not run full channel history, or it could stall on the same
-        # work it is meant to get ahead of.
-        if os.getenv("TELEGRAM_SPIDER_ENABLED", "true").lower() == "true":
-            spider_workers = [
-                w for w in self._workers
-                if self._is_spider_allowed(w) and self._worker_can_resolve(w)
-            ]
-            try:
-                startup_channel_limit = min(
-                    3,
-                    max(0, int(os.getenv("TELEGRAM_DISCUSSION_STARTUP_CHANNELS_PER_ACCOUNT", "3"))),
-                )
-            except ValueError:
-                startup_channel_limit = 3
-            if spider_workers and startup_channel_limit:
-                logger.info(
-                    "[telegram.collect] prioritizing pending channel targets before history backfill: workers=%d per_worker_limit=%d",
-                    len(spider_workers), startup_channel_limit,
-                )
-                first_batch_visits = await self._prefetch_discussion_channels(
-                    spider_workers, per_worker_limit=startup_channel_limit
-                )
-                if first_batch_visits == 0:
-                    logger.info(
-                        "[telegram.collect] first discussion batch found no linked groups; checking the next bounded batch"
-                    )
-                    await self._prefetch_discussion_channels(
-                        spider_workers, per_worker_limit=startup_channel_limit
-                    )
-
         # Claim the initial bounded history window while realtime handlers are
         # active, before a long ordinary target sweep can delay it indefinitely.
         if os.getenv("TELEGRAM_SPIDER_ENABLED", "true").lower() == "true":
@@ -1007,15 +1008,54 @@ class TelegramCollector(
                     logger.info("Spider restricted to accounts: %s (%d/%d workers)",
                                 ", ".join(sorted(self._spider_accounts)), len(spider_workers), len(self._workers))
                 if spider_workers:
-                    results = await asyncio.gather(
-                        *(self._process_spider_queue(w) for w in spider_workers),
-                        return_exceptions=True,
-                    )
+                    spider_tasks = [
+                        asyncio.create_task(self._process_spider_queue(worker))
+                        for worker in spider_workers
+                    ]
+                    # Give existing priority rows the first claim before the slow
+                    # dialog enumeration starts in its own task.
+                    await asyncio.sleep(0)
+                    if self._priority_backfill_task is None or self._priority_backfill_task.done():
+                        self._priority_backfill_task = asyncio.create_task(
+                            self._queue_priority_account_backfills()
+                        )
+                    results = await asyncio.gather(*spider_tasks, return_exceptions=True)
                     for w, result in zip(spider_workers, results):
                         if isinstance(result, Exception):
                             logger.error("Spider queue worker=%d crashed: %s", w.worker_id, result)
             except Exception as e:
                 logger.error("Spider queue processing failed: %s", e)
+
+        # Check a small, priority-ordered channel batch after the initial
+        # history claims have started. This discussion-only pass must not run
+        # full channel history, or it could stall on the same work it follows.
+        if os.getenv("TELEGRAM_SPIDER_ENABLED", "true").lower() == "true":
+            spider_workers = [
+                w for w in self._workers
+                if self._is_spider_allowed(w) and self._worker_can_resolve(w)
+            ]
+            try:
+                startup_channel_limit = min(
+                    3,
+                    max(0, int(os.getenv("TELEGRAM_DISCUSSION_STARTUP_CHANNELS_PER_ACCOUNT", "3"))),
+                )
+            except ValueError:
+                startup_channel_limit = 3
+            if spider_workers and startup_channel_limit:
+                logger.info(
+                    "[telegram.collect] prioritizing pending channel targets after initial history claims: workers=%d per_worker_limit=%d",
+                    len(spider_workers), startup_channel_limit,
+                )
+                first_batch_visits = await self._prefetch_discussion_channels(
+                    spider_workers, per_worker_limit=startup_channel_limit
+                )
+                if first_batch_visits == 0:
+                    logger.info(
+                        "[telegram.collect] first discussion batch found no linked groups; checking the next bounded batch"
+                    )
+                    await self._prefetch_discussion_channels(
+                        spider_workers, per_worker_limit=startup_channel_limit
+                    )
 
         # Dispatch targets to workers (hash-based, shared-chat aware).
         buckets = self._dispatch(targets, len(self._workers))
@@ -1251,7 +1291,16 @@ class TelegramCollector(
                     INSERT INTO telegram_spider_queue
                         (platform_chat_id, title, source, priority, status, collected_at)
                     VALUES ($1, $2, $3, $4, 'pending', NOW())
-                    ON CONFLICT (platform_chat_id) DO NOTHING
+                    ON CONFLICT (platform_chat_id) DO UPDATE
+                    SET title = COALESCE(EXCLUDED.title, telegram_spider_queue.title),
+                        source = CASE
+                            WHEN EXCLUDED.priority < telegram_spider_queue.priority
+                            THEN EXCLUDED.source ELSE telegram_spider_queue.source END,
+                        priority = LEAST(telegram_spider_queue.priority, EXCLUDED.priority),
+                        status = telegram_spider_queue.status,
+                        attempts = telegram_spider_queue.attempts,
+                        last_error = telegram_spider_queue.last_error,
+                        collected_at = telegram_spider_queue.collected_at
                     """,
                     pcid, d.get("title"), source_tag, priority,
                 )
@@ -1553,8 +1602,10 @@ class TelegramCollector(
                             WHERE c.platform_chat_id = q.platform_chat_id
                         ) prox ON TRUE
                         WHERE q.status = 'pending'
+                          AND q.platform_chat_id <> '777000'
                           AND q.platform_chat_id <> ALL($1::text[])
                         ORDER BY
+                            q.priority ASC,
                             owned_chat DESC,
                             known_chat DESC,
                             CASE
@@ -1572,6 +1623,7 @@ class TelegramCollector(
                         JOIN ranked r ON r.id = q.id
                         WHERE q.status = 'pending'
                         ORDER BY
+                            r.priority ASC,
                             r.owned_chat DESC,
                             r.known_chat DESC,
                             CASE
@@ -2040,18 +2092,22 @@ class TelegramCollector(
         from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument
 
         if isinstance(message.media, MessageMediaPhoto):
-            await self._handle_photo(worker, message, chat_id, chat_name, chat_username)
-            return True
+            return bool(await self._handle_photo(worker, message, chat_id, chat_name, chat_username))
 
         if isinstance(message.media, MessageMediaDocument):
             doc = message.media.document
             size = getattr(doc, "size", 0) or 0
-            if doc and size <= self._max_media_size:
+            if doc and (self._download_all_media or size <= self._max_media_size):
                 mime = getattr(doc, "mime_type", "") or ""
                 return await self._handle_document(
                     worker, message, chat_id, chat_name, mime, chat_username
                 )
             if size > self._max_media_size:
+                content_id = _telegram_message_content_id(chat_id, message.id)
+                await self.send_to_dlq(
+                    chat_id, content_id,
+                    f"historical media exceeds configured size cap: {size} > {self._max_media_size}",
+                )
                 logger.debug(
                     "Telegram document skipped over size cap: chat=%s msg=%s size=%s cap=%s",
                     chat_id, getattr(message, "id", None), size, self._max_media_size,
@@ -2258,10 +2314,11 @@ class TelegramCollector(
                 except Exception as exc:
                     logger.debug("_enumerate_reactors_and_enqueue failed: %s", exc)
 
-            if await self._download_any_message_media(
-                worker, message, chat_id, chat_name, chat_username, historical=True
-            ):
-                count += 1
+            if getattr(message, "media", None):
+                if await self._download_any_message_media(
+                    worker, message, chat_id, chat_name, chat_username, historical=True
+                ):
+                    count += 1
 
             if seen_count % self._batch_size == 0 and seen_count > 0:
                 await self.checkpoint.save_chat_progress(chat_id, last_seen_message_id)
@@ -2289,6 +2346,15 @@ class TelegramCollector(
 
         if chat_id in self._history_windowed_chats:
             return seen_count
+
+        async with self.pool.acquire() as conn:
+            pending_media = await conn.fetchval(
+                "SELECT COUNT(*) FROM dead_letter_queue "
+                "WHERE source = 'telegram' AND status = 'pending' AND entity_id = $1",
+                chat_id,
+            )
+        if pending_media:
+            raise RuntimeError(f"media downloads pending in DLQ: {pending_media}")
 
         # Per-chat membership snapshot (item 1.9) — only meaningful for groups
         # where we have visibility. Channels with broadcast=True don't expose
@@ -3435,7 +3501,9 @@ class TelegramCollector(
         if self.is_known(cid):
             return
         try:
-            photo = await worker.client.download_profile_photo(entity, bytes)
+            photo = await self._bounded_telethon_download(
+                worker.client.download_profile_photo, entity, bytes
+            )
             if photo:
                 await self.download_media({
                     "entity_id": chat_id,
@@ -3539,10 +3607,10 @@ class TelegramCollector(
             return None
         return f"https://t.me/c/{raw}/{message_id}"
 
-    async def download_media(self, item: dict, worker: "TelegramWorker | None" = None):
+    async def download_media(self, item: dict, worker: "TelegramWorker | None" = None) -> bool:
         cid = item["content_id"]
         if self.is_known(cid):
-            return
+            return True
 
         filename = self.build_filename(
             item["entity_id"], item["entity_name"],
@@ -3557,7 +3625,8 @@ class TelegramCollector(
                 data = await self._download_media_bytes(client, item)
 
             if not data:
-                return
+                await self.send_to_dlq(item["entity_id"], cid, "empty media download")
+                return False
 
             source_url = self._build_telegram_source_url(item)
             metadata = {
@@ -3606,18 +3675,28 @@ class TelegramCollector(
                     cid,
                     f"vault artifact partial: {artifact.error}",
                 )
+                return False
             self._known_ids.add(cid)
+            return True
         except Exception as e:
             if _is_flood_wait(e):
                 raise
             error_text = _format_exception(e)
             logger.error("Download failed %s: %s", cid, error_text)
             await self.send_to_dlq(item["entity_id"], cid, error_text)
+            return False
+
+    async def _bounded_telethon_download(self, download, *args, **kwargs):
+        """Serialize the network download itself, not the surrounding DB/vault work."""
+        async with self._sem:
+            return await download(*args, **kwargs)
 
     async def _download_media_bytes(self, client, item: dict):
         """Download Telegram media, refreshing expired file references once."""
         try:
-            return await client.download_media(item["media"], bytes)
+            return await self._bounded_telethon_download(
+                client.download_media, item["media"], bytes
+            )
         except Exception as exc:
             if not _is_file_reference_expired(exc):
                 raise
@@ -3630,7 +3709,9 @@ class TelegramCollector(
                 item.get("entity_id") or item.get("chat_id"),
                 item.get("message_id"),
             )
-            return await client.download_media(refreshed_media, bytes)
+            return await self._bounded_telethon_download(
+                client.download_media, refreshed_media, bytes
+            )
 
     async def _refetch_message_media(self, client, item: dict):
         chat_id = item.get("chat_id") or item.get("entity_id")
@@ -3669,8 +3750,8 @@ class TelegramCollector(
         return media
 
     async def _handle_photo(self, worker: "TelegramWorker", message, chat_id: str,
-                            chat_name: str, chat_username: str | None = None):
-        await self.download_media({
+                            chat_name: str, chat_username: str | None = None) -> bool:
+        return await self.download_media({
             "entity_id": chat_id,
             "entity_name": chat_name,
             "content_type": "photo",
@@ -3722,7 +3803,7 @@ class TelegramCollector(
             is_sticker=is_sticker, is_animated=is_animated,
             is_audio=is_audio, is_video=is_video,
         )
-        if not decision.download:
+        if not decision.download and not self._download_all_media:
             logger.debug("Telegram doc skipped (%s): chat=%s msg=%s",
                          decision.reason, chat_name, message.id)
             return False
@@ -3733,7 +3814,7 @@ class TelegramCollector(
         else:
             ext = _ext_from_mime(mime) or (mime.split("/")[-1] if "/" in mime else "bin")
 
-        await self.download_media({
+        return await self.download_media({
             "entity_id": chat_id,
             "entity_name": chat_name,
             "content_type": decision.content_type,
@@ -3745,7 +3826,6 @@ class TelegramCollector(
             "chat_username": chat_username,
             "message_id": message.id,
         }, worker=worker)
-        return True
 
     @staticmethod
     def _entity_from_peer(peer, umap: dict, cmap: dict):
@@ -5252,6 +5332,15 @@ class TelegramCollector(
             except Exception:
                 pass
             self._mention_backfill_task = None
+        if self._priority_backfill_task is not None:
+            self._priority_backfill_task.cancel()
+            try:
+                await self._priority_backfill_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+            self._priority_backfill_task = None
         if self._hot_reload_task is not None:
             self._hot_reload_task.cancel()
             try:

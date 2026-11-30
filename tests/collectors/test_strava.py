@@ -358,6 +358,21 @@ async def test_fetch_streams_sets_gps_cooldown_after_retry_still_429(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_fetch_streams_marks_web_404_unavailable(monkeypatch):
+    _set_web_env(monkeypatch)
+    coll = StravaCollector()
+    coll._cookie_accounts = [("acct1", "FAKE_SESSION_COOKIE_VALUE")]
+    coll._use_web = True
+    coll._mark_gps_stream_unavailable = AsyncMock()
+
+    fake_client = _stub_async_client(get_responses=MagicMock(status_code=404))
+    monkeypatch.setattr(strava_mod.httpx, "AsyncClient", MagicMock(return_value=fake_client))
+
+    assert await coll._fetch_streams(MagicMock(), "123") == (None, None, None)
+    coll._mark_gps_stream_unavailable.assert_awaited_once_with("123")
+
+
+@pytest.mark.asyncio
 async def test_sync_persisted_gps_stream_cooldown_restores_after_restart(monkeypatch):
     _set_web_env(monkeypatch)
     coll = StravaCollector()
@@ -857,6 +872,17 @@ def test_strava_gps_backfill_defaults_stay_small():
 
     assert 'os.getenv("STRAVA_GPS_BACKFILL_BATCH", "12")' in source
     assert 'os.getenv("STRAVA_GPS_ROUTE_REPAIR_BATCH", "50")' in source
+
+
+def test_strava_targets_are_bounded_and_rotated_by_checkpoint(monkeypatch):
+    _set_web_env(monkeypatch)
+    monkeypatch.setenv("STRAVA_TARGETS_PER_CYCLE", "2")
+    coll = StravaCollector()
+
+    assert coll._cycle_configured_targets(["1", "2", "3", "4"]) == ["1", "2"]
+
+    coll.checkpoint.last_processed_id = "2"
+    assert coll._cycle_configured_targets(["1", "2", "3", "4"]) == ["3", "4"]
 
 
 @pytest.mark.asyncio

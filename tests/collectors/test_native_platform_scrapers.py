@@ -1159,6 +1159,27 @@ def test_snapchat_rejects_unsafe_redirect_before_second_request(monkeypatch):
     ]
 
 
+def test_snapchat_timeout_has_a_distinct_queue_error(monkeypatch):
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def stream(self, *_args, **_kwargs):
+            raise httpx.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(snapchat_mod.httpx, "Client", lambda **_kwargs: Session())
+
+    with pytest.raises(RuntimeError, match="public_request_timeout") as error:
+        snapchat_mod.SnapchatCollector._fetch_public_page(
+            "https://www.snapchat.com/discover",
+        )
+
+    assert isinstance(error.value.__cause__, httpx.TimeoutException)
+
+
 def test_snapchat_public_parser_reads_highlight_and_resolves_public_profile():
     html = '''<script id="__NEXT_DATA__" type="application/json">{
       "props":{"pageProps":{"initialApollo":{"state":{
@@ -1247,6 +1268,33 @@ async def test_snapchat_native_scrape_falls_back_to_public_add_page_on_story_404
     assert final_url == "https://www.snapchat.com/add/alice"
     assert len(items) == 1
     assert items[0]["metadata"]["content_type"] == "highlight"
+
+
+@pytest.mark.asyncio
+async def test_snapchat_native_scrape_completes_empty_public_profiles(monkeypatch):
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return '<html><div id="root"></div></html>'
+
+    monkeypatch.setattr(
+        snapchat_mod.SnapchatCollector,
+        "_fetch_public_page",
+        staticmethod(fetch),
+    )
+    collector = object.__new__(snapchat_mod.SnapchatCollector)
+
+    final_url, items = await collector._scrape_public_items(
+        "https://story.snapchat.com/@alice", "alice",
+    )
+
+    assert calls == [
+        "https://story.snapchat.com/@alice",
+        "https://www.snapchat.com/add/alice",
+    ]
+    assert final_url == "https://www.snapchat.com/add/alice"
+    assert items == []
 
 
 @pytest.mark.asyncio
