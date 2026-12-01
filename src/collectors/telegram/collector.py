@@ -607,7 +607,8 @@ class TelegramCollector(
                 if w.account.name in live_names:
                     continue
                 try:
-                    await asyncio.wait_for(w.connect(), timeout=45)
+                    connect_timeout = int(os.getenv("TELEGRAM_CONNECT_TIMEOUT_SECONDS", "90"))
+                    await asyncio.wait_for(w.connect(), timeout=connect_timeout)
                     live.append(w)
                     live_names.add(w.account.name)
                     # 15s between new connections — prevents Telegram treating rapid
@@ -690,7 +691,7 @@ class TelegramCollector(
                 continue
 
             logger.info(
-                "[worker=%d account=%s] NEW account detected — running full dialog discovery",
+                "[worker=%d account=%s] NEW account detected — running full dialog discovery at HIGH priority",
                 worker.worker_id, account_name,
             )
 
@@ -699,7 +700,8 @@ class TelegramCollector(
 
             # Each dialog was upserted into telegram_chats by collect_dialogs().
             # P3-2: bounded enqueue with backpressure (was an unbounded loop).
-            enqueued = await self._spider_enqueue(dialogs, "auto_backfill", priority=8)
+            # New accounts get priority -500 for immediate breadth-first scraping.
+            enqueued = await self._spider_enqueue(dialogs, "auto_backfill", priority=-500)
 
             logger.info(
                 "[worker=%d account=%s] Enqueued %d/%d chat(s) for auto-backfill",
