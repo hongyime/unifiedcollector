@@ -1537,6 +1537,30 @@
         if (v && typeof v === "object") deepCollectUsers(v, users, depth + 1, platform);
       }
     }
+    function tiktokQueueDetailVisit(videoIds) {
+      if (!videoIds || !videoIds.length) return;
+      const key = "uc_tiktok_detail_visit_queue";
+      const existing = JSON.parse(localStorage.getItem(key) || "[]");
+      const merged = [.../* @__PURE__ */ new Set([...existing, ...videoIds.map(String)])];
+      localStorage.setItem(key, JSON.stringify(merged.slice(0, 50)));
+    }
+    function tiktokPopDetailVisit() {
+      const key = "uc_tiktok_detail_visit_queue";
+      const queue = JSON.parse(localStorage.getItem(key) || "[]");
+      if (!queue.length) return null;
+      const next = queue.shift();
+      localStorage.setItem(key, JSON.stringify(queue));
+      return next;
+    }
+    function tiktokShouldVisitDetail() {
+      const key = "uc_tiktok_detail_visit_last";
+      const last = Number(localStorage.getItem(key) || "0");
+      const cooldown = 18e4;
+      return Date.now() - last > cooldown;
+    }
+    function tiktokMarkDetailVisit() {
+      localStorage.setItem("uc_tiktok_detail_visit_last", String(Date.now()));
+    }
     function tiktokStructuredState(state, defaultAuthor) {
       const posts = [];
       const commentsByPost = /* @__PURE__ */ new Map();
@@ -2893,6 +2917,25 @@
         })) return { targets: 1, saved: 0, discovered: 0 };
         const revisit = await maybeStartTikTokRevisit(owner);
         if (revisit && revisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
+        const detailVisitKey = "uc_tiktok_detail_visit_last";
+        const lastDetailVisit = Number(localStorage.getItem(detailVisitKey) || "0");
+        const onDetailPage = /\/@[^/?#]+\/video\/\d+/.test(location.pathname);
+        if (onDetailPage && lastDetailVisit && Date.now() - lastDetailVisit < 6e4) {
+          const state2 = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+          if (state2) {
+            const structured = tiktokStructuredState(state2, "");
+            if (structured.posts.length) {
+              await send({ type: "posts", platform: "tiktok", username: entity, posts: structured.posts, collection_surface: "detail_page" });
+              for (const [postId, comments] of structured.commentsByPost) {
+                if (comments.length) await send({ type: "comments", platform: "tiktok", post_id: postId, comments, collection_surface: "detail_page" });
+              }
+            }
+          }
+          localStorage.removeItem(detailVisitKey);
+          await sleep(jitter(1500));
+          location.href = "https://www.tiktok.com/following";
+          return { targets: 1, saved: 0, discovered: 0, navigating: true };
+        }
         const forcedRecovery = forcedRecoveryMode("tiktok");
         clog("info", `cycle start on @${entity}`, "tiktok");
         const sink = makeSink();
@@ -2921,6 +2964,39 @@
             await send({ type: "posts", platform: "tiktok", username: entity, posts: structured.posts, collection_surface: "following" });
             for (const [postId, comments] of structured.commentsByPost) {
               if (comments.length) await send({ type: "comments", platform: "tiktok", post_id: postId, comments, collection_surface: "following" });
+            }
+          }
+          const videoIds = [];
+          const collectVideoIds = (obj, depth = 0) => {
+            if (!obj || depth > 6) return;
+            if (Array.isArray(obj)) {
+              obj.forEach((item) => collectVideoIds(item, depth + 1));
+              return;
+            }
+            if (typeof obj !== "object") return;
+            const id = obj.id || obj.awemeId || obj.aweme_id;
+            const authorObj = obj.author && typeof obj.author === "object" ? obj.author : null;
+            const author = authorObj && (authorObj.uniqueId || authorObj.unique_id) || null;
+            if (id && author && (obj.video || obj.imagePost) && !hasVerifiedCreator(obj, "tiktok") && !embeddedPostExceedsEngagementLimit(obj)) {
+              videoIds.push({ id: String(id), author });
+            }
+            Object.values(obj).forEach((child) => {
+              if (child && typeof child === "object") collectVideoIds(child, depth + 1);
+            });
+          };
+          collectVideoIds(state);
+          if (videoIds.length) {
+            tiktokQueueDetailVisit(videoIds.map((v) => v.id));
+            if (tiktokShouldVisitDetail() && /\/following\/?$/.test(location.pathname)) {
+              const nextId = tiktokPopDetailVisit();
+              if (nextId) {
+                const detailUrl = `https://www.tiktok.com/@${entity}/video/${nextId}`;
+                clog("info", `TikTok detail visit for structured data: ${nextId}`, "tiktok");
+                tiktokMarkDetailVisit();
+                await sleep(jitter(1200));
+                location.href = detailUrl;
+                return { targets: 1, saved: sink.items.length, discovered: 0, navigating: true };
+              }
             }
           }
           const us = [];
