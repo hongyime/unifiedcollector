@@ -2361,6 +2361,87 @@
     await chrome.alarms.create(alarmName, { when: next.deadline_at });
   }
 
+  // src/background/content_injection.ts
+  var CONTENT_SCRIPT_FILE = "dist/content.js";
+  var CONTENT_INJECT_DEBOUNCE_MS = 60 * 1e3;
+  var _lastContentInjectByTab = {};
+  function injectableScraperUrl(url) {
+    const u = String(url || "");
+    if (!/^https:\/\//i.test(u)) return false;
+    if (/chrome-error:\/\/|chromewebdata/i.test(u)) return false;
+    return true;
+  }
+  function _contentScriptLivenessProbe() {
+    try {
+      const state = globalThis.__UC_CONTENT_SCRIPT_ACTIVE__;
+      return !!(state && typeof state === "object" && state.running === true);
+    } catch (e) {
+      return false;
+    }
+  }
+  async function _contentScriptActiveInTab(tabId) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: false },
+        func: _contentScriptLivenessProbe
+      });
+      return !!(results && results[0] && results[0].result === true);
+    } catch (e) {
+      return null;
+    }
+  }
+  async function _injectContentScript(tabId) {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: false },
+      files: [CONTENT_SCRIPT_FILE]
+      // DEFAULT world (isolated) — intentionally NOT { world: "MAIN" }.
+    });
+  }
+  async function ensureContentScriptsInjected(reason) {
+    if (!(chrome.scripting && chrome.scripting.executeScript)) return 0;
+    let allTabs;
+    try {
+      allTabs = await chrome.tabs.query({ url: scraperUrlPatterns() });
+    } catch (e) {
+      await log("warn", `content-script safety net tab query failed (${reason}): ${e && e.message ? e.message : e}`);
+      return 0;
+    }
+    const selection = selectCanonicalScraperTabRows(allTabs);
+    let activeIds;
+    try {
+      ({ activeIds } = await scraperTabSelection());
+    } catch (e) {
+      activeIds = null;
+    }
+    const rows = selection.rows.filter((row) => !activeIds || activeIds.has(row.platform.id));
+    let injected = 0;
+    for (const row of rows) {
+      const tab = row.tab;
+      if (!tab || tab.id == null || !injectableScraperUrl(tab.url)) continue;
+      const key = String(tab.id);
+      const now = Date.now();
+      const lastAt = Number(_lastContentInjectByTab[key] || 0);
+      const active = await _contentScriptActiveInTab(tab.id);
+      if (active === true || active === null) continue;
+      if (lastAt && now - lastAt < CONTENT_INJECT_DEBOUNCE_MS) continue;
+      _lastContentInjectByTab[key] = now;
+      try {
+        await _injectContentScript(tab.id);
+        injected += 1;
+        const platform = platformForTabUrl(tab.url);
+        await log("warn", `content script missing in ${platform ? platform.label : "scraper"} tab ${tab.id}; re-injected dist/content.js (isolated world) without reload (${reason})`);
+      } catch (e) {
+        const error = String(e && e.message ? e.message : e);
+        const browserErrorDocument = /chrome-error:\/\/|chromewebdata/i.test(error);
+        await log(
+          browserErrorDocument ? "info" : "warn",
+          `${browserErrorDocument ? "content script re-inject skipped on browser error page" : "content script re-inject failed"} for tab ${tab.id}: ${error}`
+        );
+      }
+    }
+    return injected;
+  }
+
   // src/shared/platforms.ts
   var UC_PLATFORMS = [
     { id: "instagram", label: "Instagram", url: "https://www.instagram.com/", host: "www.instagram.com", cookieUrl: "https://www.instagram.com", cookie: "sessionid", scraper: true },
@@ -2538,6 +2619,7 @@
       await _alarmJitter();
       await ensureScraperTabsOpen("watchdog");
       await reportScraperTabHeartbeats("watchdog");
+      await ensureContentScriptsInjected("watchdog").catch(() => 0);
       await ensureLoops("watchdog");
     } else if (a.name === ALARM_REFRESH) {
       await _alarmJitter();

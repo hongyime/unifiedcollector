@@ -22,6 +22,7 @@ import { ensureLoops, kick, platformStatuses } from "./background/loops.js";
 import { checkMemorySensitiveTabs } from "./background/memory.js";
 import { PAGE_RECOVERY_PREFIX, clearPageRecoveryForTab, platformById, platformHosts, recordPageHealth, runPageRecovery, schedulePageRecovery, scraperPlatforms } from "./background/page_recovery.js";
 import { BROWSER_REVISIT_WATCHDOG_PREFIX, armBrowserRevisitWatchdog, browserRevisitPageMatches, clearBrowserRevisitWatchdog, runBrowserRevisitWatchdog } from "./background/revisit_watchdog.js";
+import { ensureContentScriptsInjected } from "./background/content_injection.js";
 import { browserPacing } from "./background/scrape_config.js";
 import { DEFAULT_INGEST, bridgeHeaders, controlBase, ingestBase, postJsonWithTimeout } from "./shared/ingest_client.js";
 import { LOG_KEY, log } from "./shared/log.js";
@@ -135,6 +136,10 @@ chrome.alarms.onAlarm.addListener(async (a) => {
     await _alarmJitter();
     await ensureScraperTabsOpen("watchdog");
     await reportScraperTabHeartbeats("watchdog");
+    // Belt-and-suspenders: reload-free re-injection for any open scraper tab
+    // whose content script went silent (e.g. severed by an extension reload),
+    // before the loop nudge which otherwise falls back to a full tab reload.
+    await ensureContentScriptsInjected("watchdog").catch(() => 0);
     await ensureLoops("watchdog");
   }
   else if (a.name === ALARM_REFRESH) {
