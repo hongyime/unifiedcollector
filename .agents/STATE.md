@@ -86,12 +86,22 @@ real mount. This is misplaced COLLECTED DATA — find the env/config pointing th
 vault at a `z:/` path, fix it to the real mount, relocate the data, then remove
 the stray dir. Left in place pending that fix.
 
-## STILL TODO (asked by Bryan, not done — needs his sign-off on specifics)
-- "Organise repo docs": 10 loose root `.md` files. Standard-at-root ones
-  (README/LICENSE/CONTRIBUTING/SECURITY/NOTICE) stay. Candidates to move under
-  `docs/`: AUDIT.md, PRD.md, STANDARDS.md, POLICY.md, REPO_MAP.md — NOT moved
-  because this repo's AGENTS.md forbids moving/deleting docs without explicit
-  confirmation and it would touch internal links. Awaiting Bryan's target layout.
+## Committed + pushed to main 2026-12-03 (Bryan: "commit everything on main")
+- 38b7612f feat(tiktok): collection_surface + API following-feed extraction
+- 4593429c feat(extension): content-script re-injection safety net (v1.23.128)
+- e5613e52 chore(repo): docs → docs/, gitignore legacy Z:/
+- Docs AUDIT/PRD/STANDARDS/POLICY/REPO_MAP MOVED into docs/ (force-added;
+  docs/ is gitignored by convention, curated files force-added). README tree
+  updated. Root keeps README/LICENSE/CONTRIBUTING/SECURITY/NOTICE.
+
+## STILL OPEN (needs Bryan / infra)
+- Recreate dashboard/bridge containers to deploy v1.23.128 (env still 1.23.126
+  until recreate); or let the daily recycle do it.
+- Legacy z:/ vault default: set COLLECTOR_DRIVE_PATH / COLLECTOR_VAULT_ROOT /
+  MEDIA_BASE to the real external HDD mount for host-side runs (or change the
+  Linux defaults off `Z:/...` in vault.py/drive_check.py/tombstone_missing_media.py
+  — left unchanged per the read-only-infra rule). Then relocate ./Z:/ data off
+  the repo and delete the stray tree (now gitignored, not deleted = real data).
 
 ## Files modified
 - `/extension/src/content.ts` - Added `fetchTikTokFollowingFeed()`, early API extraction
