@@ -109,11 +109,14 @@ async def profile_handler(request):
 
 
 async def posts_handler(request):
-    from .. import _VERIFIED_FILTER_PLATFORMS, _explicitly_verified_capture, _norm_platform, _safe_json, _schedule_app_task
+    from .. import _VERIFIED_FILTER_PLATFORMS, _explicitly_verified_capture, _norm_platform, _safe_json, _schedule_app_task, logger
 
     body = await _safe_json(request)
     platform = _norm_platform(body.get("platform"))
     raw_posts = body.get("posts") or []
+    if platform == "tiktok":
+        logger.info("POST /social/posts: platform=tiktok, posts=%d, sample_id=%s",
+                    len(raw_posts), raw_posts[0].get("platform_post_id") if raw_posts else None)
     raw_posts = raw_posts if isinstance(raw_posts, list) else []
     if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(body):
         return _cors(web.json_response({"ok": True, "queued": False, "observed": len(raw_posts), "excluded_verified": len(raw_posts), "excluded_verified_target": True, "saved": 0}))
@@ -126,7 +129,7 @@ async def _posts_ingest_background(app, platform: str, body: dict) -> None:
     from .. import (
         _VERIFIED_FILTER_PLATFORMS, _archive_browser_capture, _explicitly_verified_capture,
         _record_browser_ingest_event, _record_users, _save_posts,
-        normalize_collection_surface,
+        normalize_collection_surface, logger,
     )
 
     if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(body):
@@ -137,6 +140,12 @@ async def _posts_ingest_background(app, platform: str, body: dict) -> None:
     elif platform in _VERIFIED_FILTER_PLATFORMS:
         posts = [post for post in posts if not _explicitly_verified_capture(post)]
         body = {**body, "posts": posts}
+    
+    # Debug logging for TikTok
+    if platform == "tiktok" and posts:
+        logger.info("TikTok posts ingest: %d posts received, sample: %s", len(posts), 
+                   posts[0].get("platform_post_id") if posts else None)
+    
     semaphore = app.get("structured_sem")
     if semaphore is None:
         semaphore = asyncio.Semaphore(SOCIAL_INGEST_STRUCTURED_BACKGROUND_CONCURRENCY)

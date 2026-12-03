@@ -75,9 +75,9 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                           (platform_post_id, profile_id, video_url, cover_image_url, title, description,
                            hashtags, mentions, challenges, music_id, music_title, music_author, music_duration,
                            duet_enabled, stitch_enabled, view_count, like_count, comment_count, share_count,
-                           duration, create_time, collected_at, metadata)
+                           duration, create_time, collected_at, metadata, collection_surface)
                         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
-                                to_timestamp($20),now(),$21::jsonb)
+                                to_timestamp($20),now(),$21::jsonb,$22)
                         ON CONFLICT (platform_post_id) DO UPDATE SET
                            profile_id=COALESCE(tiktok_posts.profile_id, EXCLUDED.profile_id),
                            video_url=COALESCE(EXCLUDED.video_url, tiktok_posts.video_url),
@@ -93,7 +93,8 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                            comment_count=EXCLUDED.comment_count, share_count=EXCLUDED.share_count,
                            duration=COALESCE(EXCLUDED.duration, tiktok_posts.duration),
                            create_time=COALESCE(EXCLUDED.create_time, tiktok_posts.create_time),
-                           collected_at=now(), metadata=tiktok_posts.metadata || EXCLUDED.metadata
+                           collected_at=now(), metadata=tiktok_posts.metadata || EXCLUDED.metadata,
+                           collection_surface=COALESCE(EXCLUDED.collection_surface, tiktok_posts.collection_surface)
                         """,
                         ppid, profile_id, p.get("video_url"), p.get("cover_image_url"), p.get("caption"),
                         p.get("hashtags") or [], p.get("mentions") or [], p.get("challenges") or [],
@@ -101,6 +102,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                         bool(p.get("duet_enabled")), bool(p.get("stitch_enabled")), _int(p.get("view_count")),
                         _int(p.get("likes_count")), _int(p.get("comments_count")), _int(p.get("share_count")),
                         _int(p.get("duration")), _num(p.get("taken_at")), json.dumps(p.get("metadata") or {}),
+                        post_surface,
                     )
                 elif platform == "instagram":
                     # Root-cause fix (NULL-FK bug): resolve/create the author
