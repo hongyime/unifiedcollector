@@ -20,7 +20,10 @@ import os
 
 import asyncpg
 
-MEDIA_BASE = os.getenv("MEDIA_BASE", "Z:/unifiedcollector")
+# Off Windows a bare "Z:/..." is a RELATIVE path that resolves under the CWD
+# and pollutes the repo; fall back to an absolute, non-existent sentinel so the
+# media-root check below aborts loudly instead. Set MEDIA_BASE explicitly.
+MEDIA_BASE = os.getenv("MEDIA_BASE", "Z:/unifiedcollector" if os.name == "nt" else "/nonexistent/unifiedcollector")
 CONFINEMENT_ROOT = os.path.join(MEDIA_BASE, "media")
 BATCH = 5000
 

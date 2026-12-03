@@ -4,7 +4,16 @@ import time
 
 logger = logging.getLogger(__name__)
 
-DRIVE_PATH = os.environ.get("COLLECTOR_DRIVE_PATH", "Z:/unifiedcollector/media")
+
+def _default_drive_path() -> str:
+    # Windows: the legacy Z: vault. Off Windows a bare "Z:/..." is a RELATIVE
+    # path that resolves under the current working directory and pollutes the
+    # repo, so fail closed with an absolute, non-existent sentinel. Real
+    # deployments set COLLECTOR_DRIVE_PATH explicitly.
+    return "Z:/unifiedcollector/media" if os.name == "nt" else "/nonexistent/unifiedcollector/media"
+
+
+DRIVE_PATH = os.environ.get("COLLECTOR_DRIVE_PATH", _default_drive_path())
 
 
 def check_drive(path: str = DRIVE_PATH) -> bool:

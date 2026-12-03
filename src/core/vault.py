@@ -36,6 +36,22 @@ def _env_bool(name: str, default: bool) -> bool:
 SIDECARS_ENABLED = _env_bool("COLLECTOR_SIDECARS_ENABLED", True)
 
 
+def _unconfigured_drive_default() -> str:
+    """Media path to assume when no vault env var is set.
+
+    On Windows this is the legacy ``Z:`` vault. On any other OS a bare
+    ``Z:/unifiedcollector/media`` is a *relative* path that ``Path`` resolves
+    under the current working directory, silently polluting the repo with a
+    ``./Z:/`` tree. Off Windows we therefore return an absolute sentinel that
+    does not exist, so the vault health checks fail closed (a loud
+    ``RuntimeError``) instead of writing to the wrong place. Real deployments
+    set ``COLLECTOR_VAULT_ROOT`` / ``COLLECTOR_DRIVE_PATH`` explicitly.
+    """
+    if os.name == "nt":
+        return "Z:/unifiedcollector/media"
+    return "/nonexistent/unifiedcollector/media"
+
+
 def _default_vault_root() -> Path:
     configured = os.getenv("COLLECTOR_VAULT_ROOT")
     if configured:
@@ -43,10 +59,11 @@ def _default_vault_root() -> Path:
     container_root = Path("/vault")
     if container_root.exists() and container_root.is_dir():
         return container_root.resolve()
-    drive_path = Path(os.getenv("COLLECTOR_DRIVE_PATH", "Z:/unifiedcollector/media"))
-    # Host default is Z:/unifiedcollector/media, so sidecars belong one level up.
-    # Container default is /media, where only that directory is mounted; keep
-    # sidecars under /media until the compose root-vault mount lands everywhere.
+    drive_path = Path(os.getenv("COLLECTOR_DRIVE_PATH", _unconfigured_drive_default()))
+    # When set, the media dir sits one level below the vault root, so sidecars
+    # belong one level up. The container default is /media, where only that
+    # directory is mounted; keep sidecars under /media until the compose
+    # root-vault mount lands everywhere.
     if drive_path.as_posix() not in {"/media", "media"} and drive_path.name.lower() == "media":
         return drive_path.parent.resolve()
     return drive_path.resolve()
