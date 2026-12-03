@@ -1170,6 +1170,7 @@ async function fetchTikTokFollowingFeed(owner) {
     
     const posts = [];
     const commentsByPost = new Map();
+    const media = [];
     
     for (const item of itemList) {
       if (!item.id || !item.video) continue;
@@ -1185,6 +1186,30 @@ async function fetchTikTokFollowingFeed(owner) {
       const cover = video.cover || video.originCover || video.dynamicCover || null;
       const coverUrl = typeof cover === "string" ? cover : (cover && (cover.urlList || cover.url_list || [])[0]) || null;
       const caption = item.desc || item.description || null;
+      const videoUrl = video.downloadAddr || video.playAddr || video.play_addr || null;
+      const postUrl = `https://www.tiktok.com/@${author}/video/${item.id}`;
+      if (typeof videoUrl === "string" && /^https?:\/\//i.test(videoUrl)) {
+        media.push({
+          content_id: String(item.id) + "_video",
+          content_type: "video",
+          url: videoUrl,
+          entity_name: String(author),
+          kind: "post",
+          browser_upload: true,
+          browser_upload_only: true,
+          meta: { tiktok_asset_role: "following_api_video", post_url: postUrl, author_username: String(author) },
+        });
+      }
+      if (typeof coverUrl === "string" && /^https?:\/\//i.test(coverUrl)) {
+        media.push({
+          content_id: String(item.id) + "_cover_0",
+          content_type: "photo",
+          url: coverUrl,
+          entity_name: String(author),
+          kind: "post",
+          meta: { tiktok_asset_role: "cover", post_url: postUrl, author_username: String(author) },
+        });
+      }
       
       posts.push({
         platform_post_id: String(item.id),
@@ -1237,7 +1262,7 @@ async function fetchTikTokFollowingFeed(owner) {
       }
     }
     
-    return { posts, commentsByPost };
+    return { posts, commentsByPost, media };
   } catch (e) {
     clog("warn", `fetchTikTokFollowingFeed error: ${e.message}`, "tiktok");
     return null;
@@ -1354,7 +1379,7 @@ function igStorySweepCap() { return lsBoundedInt("ucIgStorySweepCap", 6, 5, 8); 
 function igDeepProfileCap() { return lsBoundedInt("ucIgDeepProfileCap", 3, 2, 5); }
 function igRestWindowMs() { return lsBoundedInt("ucIgRestWindowMinutes", 10, 8, 22) * 60000; }
 function igFamousFollowerCap() { return lsBoundedInt("ucIgFamousFollowerCap", 2500, 500, 2500); }
-function igRevisitHourlyCap() { return lsBoundedInt("ucIgRevisitHourlyCap", 1, 0, 3); }
+function igRevisitHourlyCap() { return lsBoundedInt("ucIgRevisitHourlyCap", 11, 0, 11); }
 // Per-cycle target budget: a human checks a HANDFUL of profiles, not 257.
 // Randomised each cycle; the rest are picked up on later cycles (round-robin).
 function igTargetBudget() {
@@ -1740,7 +1765,7 @@ const instagram = {
         junkRe: /profile_pic|rsrc\.php|s150x150|s320x320|emoji|sprite|static/i,
         platform: "instagram",
       });
-      const activeMediaRevisit = currentBrowserMediaRevisit("instagram");
+      const activeMediaRevisit = await currentBrowserMediaRevisit("instagram");
       markBrowserMediaRevisitItems("instagram", sink, activeMediaRevisit);
       const posts = harvestPermalinkPosts(
         /\/(?:p|reel)\/([^/?#]+)/,
@@ -1867,7 +1892,7 @@ async function finishInstagramBrowserMediaRevisit(activeMediaRevisit, igOwner) {
   });
   await autoScroll(3, 900, 1100, { maxPauseMs: 1800 });
   const detailSink = makeSink();
-  collectIgDetailDomMedia(detailSink, username);
+  collectIgDetailDomMedia(detailSink, username, activeMediaRevisit);
   markBrowserMediaRevisitItems("instagram", detailSink, activeMediaRevisit);
   const ingestResponse = await send({
     type: "ingest",
@@ -1888,7 +1913,58 @@ async function finishInstagramBrowserMediaRevisit(activeMediaRevisit, igOwner) {
   return { observed: detailSink.items.length };
 }
 
-function collectIgDetailDomMedia(sink, username) {
+function collectIgEmbeddedPostMedia(sink, username, activeMediaRevisit) {
+  try {
+    const shortcode = (location.pathname.match(/^\/(?:p|reel|reels|tv)\/([^/?#]+)/i) || [])[1] || "";
+    const targetPk = activeMediaRevisit && activeMediaRevisit.content_id
+      ? String(activeMediaRevisit.content_id).split("_")[0]
+      : "";
+    if (!shortcode && !targetPk) return;
+    const seen = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    const visit = (node, depth = 0) => {
+      if (!node || typeof node !== "object" || depth > 16) return;
+      if (seen) {
+        if (seen.has(node)) return;
+        seen.add(node);
+      }
+      if (Array.isArray(node)) {
+        for (const el of node) visit(el, depth + 1);
+        return;
+      }
+      const pk = node.pk != null ? String(node.pk) : "";
+      const code = typeof node.code === "string" ? node.code : (typeof node.shortcode === "string" ? node.shortcode : "");
+      const matchesPost = (shortcode && code === shortcode) || (targetPk && pk === targetPk);
+      if (matchesPost && (node.carousel_media || node.edge_sidecar_to_children || node.video_versions || node.video_url || node.image_versions2 || node.display_url)) {
+        const userObj = node.user || node.owner || {};
+        if (userObj && userObj.is_verified === true) return;
+        const postAuthor = (userObj && userObj.username) || username || "instagram";
+        instagram.extractMedia(node, postAuthor).forEach((item) => {
+          sink.add({
+            ...item,
+            meta: {
+              ...(item.meta || {}),
+              post_url: location.href,
+              ig_asset_role: "embedded_script_json",
+            },
+          });
+        });
+      }
+      for (const v of Object.values(node)) {
+        if (v && typeof v === "object") visit(v, depth + 1);
+      }
+    };
+    for (const s of document.querySelectorAll('script[type="application/json"]')) {
+      const txt = s.textContent || "";
+      if (!txt || (!txt.includes("carousel_media") && !txt.includes("video_versions") && !txt.includes("image_versions2"))) continue;
+      if (shortcode && !txt.includes(shortcode) && targetPk && !txt.includes(targetPk)) continue;
+      try { visit(JSON.parse(txt), 0); } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function collectIgDetailDomMedia(sink, username, activeMediaRevisit = null) {
+  collectIgEmbeddedPostMedia(sink, username, activeMediaRevisit);
+  if (sink.items.length > 0) return;
   harvestDom(username || "instagram", {
     imgRe: /(cdninstagram\.com|fbcdn\.net)/i,
     junkRe: /profile|s\d+x\d+|emoji|sprite|static/i,
@@ -2158,15 +2234,41 @@ async function tiktokReportPageHealth(status, reason, counts) {
 
 const BROWSER_MEDIA_REVISIT_PLATFORMS = new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
 function browserMediaRevisitKey(platform) { return "uc_browser_media_revisit_active_" + platform; }
-function currentBrowserMediaRevisit(platform) {
+async function currentBrowserMediaRevisit(platform) {
+  const key = browserMediaRevisitKey(platform);
   try {
-    const active = JSON.parse(localStorage.getItem(browserMediaRevisitKey(platform)) || "null");
-    if (!active || !active.content_id || active.platform !== platform) return null;
-    return active;
+    const stored = await chrome.storage.local.get([key]);
+    const active = stored && stored[key] ? stored[key] : null;
+    if (active && active.content_id && active.platform === platform) return active;
+    if (active) await chrome.storage.local.remove([key]).catch(() => {});
+  } catch (_) {}
+  try {
+    const legacy = JSON.parse(localStorage.getItem(key) || "null");
+    if (legacy && legacy.content_id && legacy.platform === platform) {
+      await chrome.storage.local.set({ [key]: legacy }).catch(() => {});
+      lsRemove(key);
+      return legacy;
+    }
+    lsRemove(key);
   } catch (e) {
-    lsRemove(browserMediaRevisitKey(platform));
-    return null;
+    lsRemove(key);
   }
+  return null;
+}
+async function saveBrowserMediaRevisitState(platform, value) {
+  const key = browserMediaRevisitKey(platform);
+  try {
+    await chrome.storage.local.set({ [key]: value });
+    lsRemove(key);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+async function clearBrowserMediaRevisitState(platform) {
+  const key = browserMediaRevisitKey(platform);
+  try { await chrome.storage.local.remove([key]); } catch (_) {}
+  lsRemove(key);
 }
 function deferNavigationForForcedRecovery(platform) {
   if (!ONE_SHOT_RUNNING) return false;
@@ -2238,20 +2340,20 @@ async function sendBrowserMediaRevisitResult(platform, active, result) {
   };
   const response = await send(payload, { retries: 2, timeoutMs: 12000 }).catch(() => null);
   if (response && response.ok) {
-    lsRemove(browserMediaRevisitKey(platform));
+    await clearBrowserMediaRevisitState(platform);
     return true;
   }
-  lsSet(browserMediaRevisitKey(platform), JSON.stringify({
+  await saveBrowserMediaRevisitState(platform, {
     ...active,
     platform,
     result_pending: payload,
-  }));
+  });
   return false;
 }
 async function maybeStartBrowserMediaRevisit(platform, owner) {
   if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
   if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
-  const active = currentBrowserMediaRevisit(platform);
+  const active = await currentBrowserMediaRevisit(platform);
   if (active) {
     if (active.result_pending) {
       await sendBrowserMediaRevisitResult(platform, active);
@@ -2314,7 +2416,7 @@ async function maybeStartBrowserMediaRevisit(platform, owner) {
       active.tab_id = tabId;
     }
     active.owner_heartbeat_at = Date.now();
-    if (!lsSet(browserMediaRevisitKey(platform), JSON.stringify(active))) {
+    if (!(await saveBrowserMediaRevisitState(platform, active))) {
       await sendBrowserMediaRevisitResult(platform, active, {
         type: "browserMediaRevisitResult",
         platform,
@@ -2392,7 +2494,7 @@ async function maybeStartBrowserMediaRevisit(platform, owner) {
     navigation_started_at: now,
     owner_heartbeat_at: now,
   };
-  if (!lsSet(browserMediaRevisitKey(platform), JSON.stringify(state))) {
+  if (!(await saveBrowserMediaRevisitState(platform, state))) {
     await sendBrowserMediaRevisitResult(platform, claim, {
       type: "browserMediaRevisitResult",
       platform,
@@ -2417,12 +2519,18 @@ async function finishBrowserMediaRevisit(platform, active, response, observed, u
   if (!active || !active.content_id) return;
   const upload = response && response.upload ? response.upload : {};
   const attempted = Number(upload.attempted || 0);
+  const deferred = Number(upload.deferred || 0);
   const accepted = Number(upload.accepted ?? upload.stored ?? 0);
   const stored = Number(upload.stored ?? accepted ?? 0);
-  const status = observed > 0 && (!attempted || accepted > 0) ? "success" : (observed > 0 ? "failed" : "no_media");
-  const reason = observed > 0
-    ? (attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested")
-    : "detail_page_no_media";
+  const allDeferred = observed > 0 && accepted === 0 && deferred > 0;
+  const status = allDeferred
+    ? "deferred"
+    : (observed > 0 && (!attempted || accepted > 0) ? "success" : (observed > 0 ? "failed" : "no_media"));
+  const reason = allDeferred
+    ? "deferred_upload_budget"
+    : (observed > 0
+      ? (attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested")
+      : "detail_page_no_media");
   await sendBrowserMediaRevisitResult(platform, active, {
     type: "browserMediaRevisitResult",
     platform,
@@ -2437,8 +2545,15 @@ async function finishBrowserMediaRevisit(platform, active, response, observed, u
 }
 function markBrowserMediaRevisitItems(platform, sink, active) {
   if (!active || !active.content_id || !sink || !Array.isArray(sink.items)) return;
+  const hasVideo = sink.items.some((it) =>
+    it && (String(it.content_type || "").toLowerCase() === "video" || it.browser_upload_only === true)
+  );
   sink.items.forEach((it) => {
-    it.browser_upload = true;
+    const isVideo = String(it && it.content_type || "").toLowerCase() === "video" || (it && it.browser_upload_only === true);
+    const isTarget = it && it.content_id && String(it.content_id) === String(active.content_id);
+    if (!hasVideo || isVideo || isTarget) {
+      it.browser_upload = true;
+    }
     it.meta = {
       ...(it.meta || {}),
       revisit_content_id: active.content_id,
@@ -2463,8 +2578,10 @@ const tiktok = {
     // EARLY API EXTRACTION: Extract posts from TikTok API BEFORE any blocking checks.
     // TikTok removed video data from embedded state (2026-11), so we must use the API.
     // This runs on /following pages regardless of sweep/revisit state.
+    let earlyTikTokApiData = null;
     if (/\/following\/?$/.test(location.pathname)) {
       const apiData = await fetchTikTokFollowingFeed(owner);
+      earlyTikTokApiData = apiData;
       if (apiData && apiData.posts.length) {
         clog("info", `TikTok early API extraction: ${apiData.posts.length} posts`, "tiktok");
         await send({ type: "posts", platform: "tiktok", username: entity, posts: apiData.posts, collection_surface: "following" });
@@ -2491,7 +2608,7 @@ const tiktok = {
     const detailVisitKey = "uc_tiktok_detail_visit_last";
     const lastDetailVisit = Number(localStorage.getItem(detailVisitKey) || "0");
     const onDetailPage = /\/@[^/?#]+\/video\/\d+/.test(location.pathname);
-    if (onDetailPage && lastDetailVisit && Date.now() - lastDetailVisit < 60000) {
+    if (!revisit && onDetailPage && lastDetailVisit && Date.now() - lastDetailVisit < 60000) {
       // Just finished a detail visit, extract data then return to /following
       const state = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
       if (state) {
@@ -2548,13 +2665,17 @@ const tiktok = {
     }
     
     // If no posts from embedded state, try API-based extraction
+    if (earlyTikTokApiData && Array.isArray(earlyTikTokApiData.media)) {
+      earlyTikTokApiData.media.forEach((m) => sink.add(m));
+    }
     if (!structuredPosts.length && /\/following\/?$/.test(location.pathname)) {
       clog("info", `TikTok: attempting API extraction, owner=${owner}`, "tiktok");
-      const apiData = await fetchTikTokFollowingFeed(owner);
+      const apiData = earlyTikTokApiData || await fetchTikTokFollowingFeed(owner);
       clog("info", `TikTok: API result=${apiData ? apiData.posts.length : 'null'}`, "tiktok");
       if (apiData && apiData.posts.length) {
         structuredPosts = apiData.posts;
         structuredCommentsByPost = apiData.commentsByPost;
+        if (Array.isArray(apiData.media)) apiData.media.forEach((m) => sink.add(m));
         clog("info", `TikTok API extraction: ${structuredPosts.length} posts`, "tiktok");
       }
     }
@@ -2910,7 +3031,7 @@ const lemon8 = {
       });
       uniqueUserCount = uniqueUsers.length;
     }
-    const activeMediaRevisit = currentBrowserMediaRevisit("lemon8");
+    const activeMediaRevisit = await currentBrowserMediaRevisit("lemon8");
     markBrowserMediaRevisitItems("lemon8", sink, activeMediaRevisit);
     const ingestPayload = {
       type: "ingest",
@@ -3511,7 +3632,7 @@ const x = {
     // Fallback for media lightboxes/profile media tabs where images may sit
     // outside tweet <article> wrappers.
     xCollectMediaFromRoot(document, sink, entity);
-    const activeMediaRevisit = currentBrowserMediaRevisit("x");
+    const activeMediaRevisit = await currentBrowserMediaRevisit("x");
     if (activeMediaRevisit && activeMediaRevisit.content_id) {
       sink.items.forEach((it) => {
         it.meta = {
@@ -3861,7 +3982,7 @@ const threads = {
       maxPauseMs: forcedRecovery ? 1500 : 3500,
     });
     const sink = harvestDom(user, { ...THREADS_IMG, platform: "threads" });
-    const activeMediaRevisit = currentBrowserMediaRevisit("threads");
+    const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
     markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
     const posts = harvestPermalinkPosts(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
     const ingestPayload = {
@@ -3920,7 +4041,7 @@ const threads = {
       // this IG handle may not have a Threads account — detect + blacklist so the
       // rotation never wastes another navigation on it.
       if (threadsProfileMissing()) {
-        const activeMediaRevisit = currentBrowserMediaRevisit("threads");
+        const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
         if (activeMediaRevisit) {
           await finishBrowserMediaRevisit("threads", activeMediaRevisit, null, 0, user);
         }
@@ -3952,7 +4073,7 @@ const threads = {
       maxPauseMs: forcedRecovery ? 1500 : 3500,
     });
     const sink = harvestDom(feed, { ...THREADS_IMG, platform: "threads" });
-    const activeMediaRevisit = currentBrowserMediaRevisit("threads");
+    const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
     markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
     const posts = harvestPermalinkPosts(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
     const authors = collectPermalinkAuthors(/^\/@([A-Za-z0-9._]{1,30})(?:\/|$)/, /^(search|explore|activity|saved)$/, "threads");
@@ -4087,7 +4208,7 @@ function facebookAuthorFromArticle(art, fallback) {
         }
         return (path.match(/^\/([A-Za-z0-9.]{5,80})(?:\/|$)/) || [])[1] || null;
       })
-      .find((name) => name && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story|permalink|profile|sharer|login|policies)$/i.test(name));
+      .find((name) => name && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story|permalink|profile|sharer|login|policies|active|reel|photo|video|videos|posts)$/i.test(name));
     return link || fallback || null;
   } catch (e) {
     return fallback || null;
@@ -4096,25 +4217,18 @@ function facebookAuthorFromArticle(art, fallback) {
 
 function harvestFacebookPosts(entity) {
   const byId = new Map();
-  harvestPermalinkPosts(
-    /\/(?:posts\/|permalink\.php\?story_fbid=|[^/]+\/posts\/)?(pfbid[\w]+|\d{6,})/,
-    (m) => m[1],
-    "facebook"
-  ).forEach((p) => byId.set(p.platform_post_id, {
-    ...p,
-    author_username: p.author_username || (entity !== "feed" ? entity : null),
-    metadata: { source: "facebook_dom_permalink" },
-  }));
-
   document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]').forEach((art) => {
     try {
+      if (art.closest && art.closest('[aria-label*="Stories" i]')) return;
       const text = String(art.innerText || "")
         .replace(/\s+/g, " ")
         .trim();
-      if (text.length < 50) return;
-      if (/^(what['’]?s on your mind|create story|add to your post)\b/i.test(text)) return;
+      if (text.length < 30) return;
+      if (/^(what['’]?s on your mind|create story|add to your post|stories|reels)\b/i.test(text)) return;
       if (postEngagementExceedsLimit(art)) return;
-      const hrefs = [...art.querySelectorAll("a[href]")].map((a) => a.getAttribute("href") || "");
+      const hrefs = [...art.querySelectorAll("a[href]")]
+        .map((a) => a.getAttribute("href") || "")
+        .filter((h) => !/\/stories\//i.test(h));
       const linkId = hrefs.map(facebookPostIdFromHref).find(Boolean);
       const pid = linkId || ("fbdom_" + urlId(`${entity}|${location.pathname}|${text.slice(0, 800)}`));
       if (byId.has(pid)) return;
@@ -4205,13 +4319,21 @@ const facebook = {
     if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
     clog("info", `cycle start on ${entity} (person profile: ${person})`, "facebook");
     await reportBrowserRecoveryProbe("facebook", entity, { entity, person });
+    if (isFeed && window.scrollY > 0) {
+      const populatedArticles = [...document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]')]
+        .filter((el) => (el.innerText || "").trim().length >= 30).length;
+      if (populatedArticles === 0) {
+        window.scrollTo(0, 0);
+        await sleep(jitter(1500));
+      }
+    }
     await autoScroll(forcedRecovery ? 4 : 7, 1400, forcedRecovery ? 900 : 1800, {
       maxPauseMs: forcedRecovery ? 1500 : 3500,
     });
     let saved = 0;
     const profile = scrapeFacebookProfile(entity, person);
     const sink = harvestDom(entity, { imgRe: /fbcdn\.net/, junkRe: /rsrc\.php|emoji|static|\/s\d+x\d+\/|profile|sprite/, platform: "facebook" });
-    const activeMediaRevisit = currentBrowserMediaRevisit("facebook");
+    const activeMediaRevisit = await currentBrowserMediaRevisit("facebook");
     markBrowserMediaRevisitItems("facebook", sink, activeMediaRevisit);
     const posts = harvestFacebookPosts(entity);
     if (person) posts.forEach((p) => { if (!p.author_username) p.author_username = entity; });
@@ -5254,6 +5376,8 @@ async function runOneShotCycle(reason) {
   }
 }
 
+const pendingBlobFetches = new Map();
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) {
     try { sendResponse({ ok: false, reason: "empty_message" }); } catch (_) {}
@@ -5267,6 +5391,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 15s timeout budget. Respond immediately so the SW can recover fast.
   if (!ucContentScriptCurrent()) {
     try { sendResponse({ ok: false, reason: "content_script_not_current" }); } catch (_) {}
+    return false;
+  }
+  if (msg.type === "fetchBlobInMainWorld") {
+    const url = typeof msg.url === "string" ? msg.url : "";
+    if (!/^https:\/\//i.test(url)) {
+      sendResponse({ ok: false, reason: "invalid_blob_fetch_url" });
+      return false;
+    }
+    const reqId = `blob_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const timer = setTimeout(() => {
+      pendingBlobFetches.delete(reqId);
+      try { sendResponse({ ok: false, reason: "main_world_reply_timeout" }); } catch (_) {}
+    }, 43000);
+    pendingBlobFetches.set(reqId, {
+      timer,
+      resolve(result) {
+        try { sendResponse(result); } catch (_) {}
+      },
+    });
+    window.postMessage({
+      __uc_cmd: "fetch_blob",
+      reqId,
+      url,
+      maxBytes: msg.maxBytes || null,
+    }, "*");
+    return true;
+  }
+  if (msg.type === "revokeBlobInMainWorld") {
+    if (typeof msg.blobUrl === "string" && msg.blobUrl) {
+      window.postMessage({ __uc_cmd: "revoke_blob", blobUrl: msg.blobUrl }, "*");
+    }
+    try { sendResponse({ ok: true }); } catch (_) {}
     return false;
   }
   // "ensureLoop" (watchdog / manual Scrape-now): start the loop if it isn't running.
@@ -5318,6 +5474,19 @@ window.addEventListener("message", (ev) => {
   if (!m || m.__uc !== true) return;
   // label the source so logs say WHERE it came from instead of "undefined".
   const where = (() => { try { return (location.pathname.match(/^\/@?([^/?#]+)/) || [, "feed"])[1].slice(0, 30); } catch (e) { return "feed"; } })();
+  if (m.type === "blob_fetch_result" && m.reqId && pendingBlobFetches.has(m.reqId)) {
+    const entry = pendingBlobFetches.get(m.reqId);
+    pendingBlobFetches.delete(m.reqId);
+    clearTimeout(entry.timer);
+    entry.resolve({
+      ok: !!m.ok,
+      blobUrl: m.blobUrl || null,
+      size: m.size || 0,
+      mimeType: m.mimeType || "",
+      reason: m.reason || null,
+    });
+    return;
+  }
   if (m.type === "posts" && Array.isArray(m.posts) && m.posts.length) {
     send({ type: "posts", platform: m.platform, username: where, posts: m.posts }).catch(() => {});
   } else if (m.type === "ingest" && Array.isArray(m.items) && m.items.length) {

@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // src/shared/platforms.ts
+  // extension/src/shared/platforms.ts
   var UC_PLATFORMS = [
     { id: "instagram", label: "Instagram", url: "https://www.instagram.com/", host: "www.instagram.com", cookieUrl: "https://www.instagram.com", cookie: "sessionid", scraper: true },
     // Threads moved threads.net → threads.com in Apr 2025 (.net just redirects).
@@ -21,7 +21,7 @@
     { id: "youtube", label: "YouTube", url: "https://www.youtube.com/", host: "www.youtube.com", cookieUrl: "https://www.youtube.com", cookie: "SID", scraper: true }
   ];
 
-  // src/platforms.js
+  // extension/src/platforms.js
   globalThis.UC_PLATFORMS = UC_PLATFORMS;
   if (typeof window !== "undefined") window.UC_PLATFORMS = UC_PLATFORMS;
 })();

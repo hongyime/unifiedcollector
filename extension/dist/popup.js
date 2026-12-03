@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // src/shared/log.ts
+  // extension/src/shared/log.ts
   var LOG_KEY = "ucLog";
   async function readLog() {
     try {
@@ -17,7 +17,7 @@
     }
   }
 
-  // src/shared/ingest_client.ts
+  // extension/src/shared/ingest_client.ts
   var DEFAULT_INGEST = "http://127.0.0.1:8765";
   var DEFAULT_CONTROL = "http://127.0.0.1:8700";
   var _cachedIngestBase = null;
@@ -59,7 +59,7 @@
     return _cachedIngestBase;
   }
 
-  // src/popup.ts
+  // extension/src/popup.ts
   var $ = (id) => document.getElementById(id);
   var SCRAPER_URLS = [
     "https://www.instagram.com/*",

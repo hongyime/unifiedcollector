@@ -733,7 +733,7 @@ def test_browser_revisit_target_reclaims_stale_claimed(monkeypatch):
     assert "browser_media_revisit_queue" in query
     assert "platform = $1" in query
     assert "previous_status" in query
-    assert args == ("x", 7, 120, 60)
+    assert args == ("x", 7, 120, 60, 3)
 
 
 def test_browser_revisit_target_synthesizes_instagram_post_url(monkeypatch):
@@ -2730,6 +2730,10 @@ def test_threads_facebook_post_upsert_backfills_blank_author():
         "author_username=COALESCE(NULLIF(EXCLUDED.author_username, ''), "
         "{table}.author_username)"
     ) in source
+    assert "caption=COALESCE(NULLIF(EXCLUDED.caption, ''), {table}.caption)" in source
+    assert "likes_count=COALESCE(EXCLUDED.likes_count, {table}.likes_count)" in source
+    assert "comments_count=COALESCE(EXCLUDED.comments_count, {table}.comments_count)" in source
+    assert "metadata=COALESCE({table}.metadata, '{{}}'::jsonb) || EXCLUDED.metadata" in source
 
 
 def test_tiktok_browser_structured_rows_have_profile_and_comment_upserts():

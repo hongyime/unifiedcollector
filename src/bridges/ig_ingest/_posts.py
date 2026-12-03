@@ -188,10 +188,16 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,to_timestamp($10),now(),$11::jsonb,$12)
                         ON CONFLICT (platform_post_id) DO UPDATE SET
                            author_username=COALESCE(NULLIF(EXCLUDED.author_username, ''), {table}.author_username),
-                           caption=EXCLUDED.caption, likes_count=EXCLUDED.likes_count,
-                           comments_count=EXCLUDED.comments_count,
-                           {extra_col}=EXCLUDED.{extra_col}, collected_at=now(),
-                           metadata=EXCLUDED.metadata,
+                           caption=COALESCE(NULLIF(EXCLUDED.caption, ''), {table}.caption),
+                           hashtags=CASE WHEN cardinality(EXCLUDED.hashtags) > 0 THEN EXCLUDED.hashtags ELSE {table}.hashtags END,
+                           mentions=CASE WHEN cardinality(EXCLUDED.mentions) > 0 THEN EXCLUDED.mentions ELSE {table}.mentions END,
+                           likes_count=COALESCE(EXCLUDED.likes_count, {table}.likes_count),
+                           comments_count=COALESCE(EXCLUDED.comments_count, {table}.comments_count),
+                           {extra_col}=COALESCE(EXCLUDED.{extra_col}, {table}.{extra_col}),
+                           media_type=COALESCE(EXCLUDED.media_type, {table}.media_type),
+                           platform_created_at=COALESCE(EXCLUDED.platform_created_at, {table}.platform_created_at),
+                           collected_at=now(),
+                           metadata=COALESCE({table}.metadata, '{{}}'::jsonb) || EXCLUDED.metadata,
                            collection_surface=CASE WHEN EXCLUDED.collection_surface='unknown'
                                                    THEN {table}.collection_surface
                                                    ELSE EXCLUDED.collection_surface END

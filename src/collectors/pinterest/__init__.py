@@ -30,6 +30,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from src.core.profile_only_collector import ProfileOnlyCollector, ProfileResult
+from src.core.vault import VAULT_ROOT, write_atomic_artifact
 from src.collectors.native_platform_scrape import (
     claim_native_target,
     finish_native_target,
@@ -94,6 +95,59 @@ _PINTEREST_NATIVE_ERROR_CODES = frozenset({
 _PINTEREST_FOLLOWING_REFRESH_SECONDS = 24 * 60 * 60
 _PINTEREST_FOLLOWING_FAILURE_RETRY_SECONDS = 6 * 60 * 60
 _PINTEREST_FOLLOWING_HANDLE_CAP = 250
+_PINTEREST_MEDIA_MIN_BYTES = 1024
+_PINTEREST_MEDIA_MAX_BYTES = 50 * 1024 * 1024
+_PINIMG_SIZED_RE = re.compile(r"^/(?:236x|474x|564x|736x)/(.+)$", re.IGNORECASE)
+
+
+def _pinterest_allowed_media_url(raw: str | None) -> str | None:
+    try:
+        parsed = urlparse(str(raw or "").strip())
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if (
+        parsed.scheme.lower() != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+        or not (host == "pinimg.com" or host.endswith(".pinimg.com"))
+    ):
+        return None
+    return parsed.geturl()
+
+
+def _pinterest_media_candidates(image_url: str | None) -> list[str]:
+    clean = _pinterest_allowed_media_url(image_url)
+    if not clean:
+        return []
+    parsed = urlparse(clean)
+    m = _PINIMG_SIZED_RE.match(parsed.path or "")
+    candidates: list[str] = []
+    if m:
+        orig_url = parsed._replace(path=f"/originals/{m.group(1)}").geturl()
+        if orig_url != clean:
+            candidates.append(orig_url)
+    candidates.append(clean)
+    return candidates
+
+
+def _inspect_pinterest_media(data: bytes) -> tuple[str, str] | None:
+    if not (_PINTEREST_MEDIA_MIN_BYTES <= len(data) <= _PINTEREST_MEDIA_MAX_BYTES):
+        return None
+    head = data[:16]
+    if head.startswith(b"\xff\xd8\xff"):
+        return "photo", "jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "photo", "png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "photo", "gif"
+    if len(head) >= 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "photo", "webp"
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return "video", "mp4"
+    return None
 
 
 def _pinterest_native_error_code(exc: Exception) -> str:
@@ -941,6 +995,7 @@ class PinterestCollector(ProfileOnlyCollector):
         *,
         target_source: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        target_url = str(target_url or "").split("#", 1)[0]
         target_kind = _pinterest_page_kind(target_url)
         if target_kind is None:
             raise ValueError("unsupported_public_page")
@@ -1549,8 +1604,237 @@ class PinterestCollector(ProfileOnlyCollector):
                 }
         return list(boards.values())[:100], list(pins.values())[:200]
 
+    async def _download_pending_pin_media(self) -> int:
+        if os.getenv("PINTEREST_MEDIA_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
+            return 0
+        if self.pool is None:
+            return 0
+        try:
+            batch = max(1, min(100, int(os.getenv("PINTEREST_MEDIA_BATCH", "20"))))
+        except (TypeError, ValueError):
+            batch = 20
+
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT p.pin_id, p.username, p.image_url, p.pin_url, p.title, p.board_id,
+                           p.metadata
+                      FROM pinterest_pins p
+                     WHERE p.image_url IS NOT NULL
+                       AND p.image_url ~* '^https://'
+                       AND p.metadata->>'owner_verified' = 'true'
+                       AND COALESCE(LOWER(p.metadata->>'author_is_verified'), '') NOT IN ('true', '1', 'yes')
+                       AND COALESCE(p.metadata->>'media_download_status', '') NOT IN ('done', 'terminal', 'invalid')
+                       AND COALESCE(NULLIF(p.metadata->>'media_download_attempts', '')::int, 0) < 3
+                       AND NOT EXISTS (
+                           SELECT 1 FROM media_items m
+                            WHERE m.source = 'pinterest' AND m.content_id = p.pin_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM pinterest_profiles prof
+                            WHERE LOWER(prof.username) = LOWER(p.username)
+                              AND (
+                                  COALESCE(LOWER(prof.raw_payload->>'profile_is_verified'), '') IN ('true', '1', 'yes')
+                                  OR COALESCE(LOWER(prof.raw_payload->>'is_verified'), '') IN ('true', '1', 'yes')
+                                  OR COALESCE(LOWER(prof.raw_payload->>'verified'), '') IN ('true', '1', 'yes')
+                              )
+                       )
+                     ORDER BY p.collected_at DESC NULLS LAST, p.pin_id
+                     LIMIT $1
+                    """,
+                    batch,
+                )
+        except TypeError:
+            return 0
+        except Exception:
+            logger.debug("Pinterest media candidate query failed", exc_info=True)
+            return 0
+
+        if not rows:
+            return 0
+
+        stored = 0
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Referer": "https://www.pinterest.com/",
+        }
+        async with httpx.AsyncClient(follow_redirects=False, timeout=20.0) as client:
+            for row in rows:
+                pin_id = str(row["pin_id"])
+                username = str(row["username"] or "").strip().lstrip("@") or "pinterest"
+                pin_url = str(row["pin_url"] or f"https://www.pinterest.com/pin/{pin_id}/")
+                candidates = _pinterest_media_candidates(row["image_url"])
+                raw_meta = row["metadata"]
+                if isinstance(raw_meta, str):
+                    try:
+                        raw_meta = json.loads(raw_meta)
+                    except Exception:
+                        raw_meta = {}
+                if not isinstance(raw_meta, dict):
+                    raw_meta = {}
+                attempts = int(raw_meta.get("media_download_attempts") or 0) + 1
+
+                if not candidates:
+                    async with self.pool.acquire() as conn:
+                        await conn.execute(
+                            """
+                            UPDATE pinterest_pins
+                               SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+                             WHERE pin_id = $1
+                            """,
+                            pin_id,
+                            json.dumps({
+                                "media_download_status": "invalid",
+                                "media_download_attempts": attempts,
+                                "media_download_last_error": "disallowed_image_url",
+                            }),
+                        )
+                    continue
+
+                fetched: tuple[str, bytes, str, str] | None = None
+                last_status: int | None = None
+                last_error: str | None = None
+                for candidate_url in candidates:
+                    try:
+                        current = candidate_url
+                        resp = None
+                        for _ in range(3):
+                            resp = await client.get(current, headers=headers)
+                            if resp.status_code in _PINTEREST_REDIRECT_STATUSES:
+                                loc = resp.headers.get("location")
+                                next_url = _pinterest_allowed_media_url(
+                                    str(httpx.URL(current).join(loc)) if loc else None
+                                )
+                                if not next_url:
+                                    resp = None
+                                    last_error = "redirect_rejected"
+                                    break
+                                current = next_url
+                                continue
+                            break
+                        if resp is None:
+                            continue
+                        last_status = resp.status_code
+                        if resp.status_code != 200:
+                            last_error = f"http_{resp.status_code}"
+                            continue
+                        inspected = _inspect_pinterest_media(resp.content)
+                        if inspected is None:
+                            last_error = "invalid_media"
+                            continue
+                        ctype, ext = inspected
+                        fetched = (current, resp.content, ctype, ext)
+                        break
+                    except Exception as exc:
+                        last_error = type(exc).__name__.lower()
+
+                if fetched is None:
+                    terminal = last_status in {404, 410} or last_error == "invalid_media"
+                    status = "terminal" if (terminal and attempts >= 3) or last_status in {404, 410} else ("terminal" if attempts >= 3 else "retry")
+                    async with self.pool.acquire() as conn:
+                        await conn.execute(
+                            """
+                            UPDATE pinterest_pins
+                               SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+                             WHERE pin_id = $1
+                            """,
+                            pin_id,
+                            json.dumps({
+                                "media_download_status": status,
+                                "media_download_attempts": attempts,
+                                "media_download_last_error": last_error or "download_failed",
+                            }),
+                        )
+                    continue
+
+                request_url, data, ctype, ext = fetched
+                filename = self.build_filename(username, username, ctype, pin_id, extension=ext)
+                meta = {
+                    "pin_id": pin_id,
+                    "username": username,
+                    "board_id": row["board_id"],
+                    "title": row["title"],
+                    "request_url": request_url,
+                    "source_image_url": row["image_url"],
+                    "owner_verified": True,
+                    "rebuild_target_tables": ["media_items", "pinterest_pins"],
+                }
+                try:
+                    artifact = write_atomic_artifact(
+                        source=self.SOURCE_NAME,
+                        artifact_id=pin_id,
+                        artifact_kind="media_blob",
+                        data=data,
+                        extension=ext,
+                        metadata={**meta, "filename": filename, "source_url": pin_url},
+                        root=VAULT_ROOT,
+                    )
+                    if not artifact.path:
+                        raise RuntimeError(artifact.error or "vault_artifact_write_failed")
+                    meta["vault_artifact"] = {
+                        "ok": artifact.ok,
+                        "partial": artifact.partial,
+                        "path": artifact.relative_path,
+                        "blob_path": artifact.blob_relative_path,
+                        "sidecar_path": artifact.sidecar.relative_path if artifact.sidecar else None,
+                        "duplicate_blob": artifact.duplicate_blob,
+                        "error": artifact.error,
+                    }
+                    await self.insert_media_item(
+                        entity_id=username,
+                        entity_name=username,
+                        content_type=ctype,
+                        content_id=pin_id,
+                        filename=filename,
+                        file_path=str(artifact.path),
+                        file_size=artifact.file_size,
+                        sha256=artifact.sha256,
+                        source_url=pin_url,
+                        metadata=meta,
+                        kind="post",
+                        collection_surface="native",
+                    )
+                    stored += 1
+                    async with self.pool.acquire() as conn:
+                        await conn.execute(
+                            """
+                            UPDATE pinterest_pins
+                               SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+                             WHERE pin_id = $1
+                            """,
+                            pin_id,
+                            json.dumps({
+                                "media_download_status": "done",
+                                "media_download_attempts": attempts,
+                                "media_download_url": request_url,
+                            }),
+                        )
+                except Exception as exc:
+                    logger.warning("Pinterest pin media save failed pin=%s: %s", pin_id, exc)
+                    async with self.pool.acquire() as conn:
+                        await conn.execute(
+                            """
+                            UPDATE pinterest_pins
+                               SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+                             WHERE pin_id = $1
+                            """,
+                            pin_id,
+                            json.dumps({
+                                "media_download_status": "retry" if attempts < 3 else "terminal",
+                                "media_download_attempts": attempts,
+                                "media_download_last_error": type(exc).__name__.lower(),
+                            }),
+                        )
+        if stored:
+            self._progress_count += stored
+            self.record_upstream_check()
+            logger.info("Pinterest pin media downloaded: %d/%d", stored, len(rows))
+        return stored
+
     async def run_native_cycle(self) -> dict[str, Any]:
-        summary: dict[str, Any] = {"processed": 0, "boards": 0, "pins": 0}
+        summary: dict[str, Any] = {"processed": 0, "boards": 0, "pins": 0, "media_downloaded": 0}
         if os.getenv("PINTEREST_NATIVE_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
             summary["skipped"] = "disabled"
             return summary
@@ -1571,6 +1855,7 @@ class PinterestCollector(ProfileOnlyCollector):
         await seed_native_targets(self.pool, self.SOURCE_NAME)
         target = await claim_native_target(self.pool, self.SOURCE_NAME)
         if target is None:
+            summary["media_downloaded"] = await self._download_pending_pin_media()
             return summary
         summary["processed"] = 1
         try:
@@ -1670,6 +1955,7 @@ class PinterestCollector(ProfileOnlyCollector):
             )
             logger.warning("Pinterest native scrape failed: %s", error_code)
             summary["error"] = error_code
+        summary["media_downloaded"] = await self._download_pending_pin_media()
         return summary
 
     async def _upsert_profile(self, username: str, result: ProfileResult) -> None:

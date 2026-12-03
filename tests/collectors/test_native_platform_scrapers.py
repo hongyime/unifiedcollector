@@ -1410,3 +1410,142 @@ def test_snapchat_public_content_uses_its_own_table(content_type, expected):
 def test_snapchat_storage_rejects_unrecognized_content_types():
     with pytest.raises(ValueError, match="unsupported_snapchat_content_type"):
         snapchat_mod._snapchat_storage_target("private_story")
+
+
+def test_pinterest_media_candidates_upgrade_sized_pinimg_urls_and_reject_offsite():
+    assert pinterest_mod._pinterest_media_candidates(
+        "https://i.pinimg.com/236x/26/b5/e6/26b5e64d.jpg"
+    ) == [
+        "https://i.pinimg.com/originals/26/b5/e6/26b5e64d.jpg",
+        "https://i.pinimg.com/236x/26/b5/e6/26b5e64d.jpg",
+    ]
+    assert pinterest_mod._pinterest_media_candidates(
+        "https://i.pinimg.com/originals/26/b5/e6/26b5e64d.jpg"
+    ) == ["https://i.pinimg.com/originals/26/b5/e6/26b5e64d.jpg"]
+    assert pinterest_mod._pinterest_media_candidates("https://evil.example/a.jpg") == []
+    assert pinterest_mod._pinterest_media_candidates("http://i.pinimg.com/236x/a.jpg") == []
+
+
+def test_pinterest_inspect_media_validates_magic_and_size():
+    jpeg = b"\xff\xd8\xff\xe0" + b"a" * 2000
+    png = b"\x89PNG\r\n\x1a\n" + b"b" * 2000
+    mp4 = b"\x00\x00\x00\x20ftypisom" + b"c" * 2000
+    assert pinterest_mod._inspect_pinterest_media(jpeg) == ("photo", "jpg")
+    assert pinterest_mod._inspect_pinterest_media(png) == ("photo", "png")
+    assert pinterest_mod._inspect_pinterest_media(mp4) == ("video", "mp4")
+    assert pinterest_mod._inspect_pinterest_media(b"<html>not image</html>" * 100) is None
+    assert pinterest_mod._inspect_pinterest_media(b"\xff\xd8\xff" + b"a" * 10) is None
+
+
+@pytest.mark.asyncio
+async def test_pinterest_download_pending_pin_media_falls_back_from_originals_and_writes_vault(monkeypatch, tmp_path):
+    class FakeConn:
+        def __init__(self, rows):
+            self.rows = rows
+            self.executes = []
+
+        async def fetch(self, *_args, **_kwargs):
+            return self.rows
+
+        async def execute(self, query, *args):
+            self.executes.append((query, args))
+            return "UPDATE 1"
+
+    class Acquire:
+        def __init__(self, conn):
+            self.conn = conn
+
+        async def __aenter__(self):
+            return self.conn
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class FakePool:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def acquire(self):
+            return Acquire(self.conn)
+
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"x" * 2048
+
+    class FakeResp:
+        def __init__(self, status_code, content=b""):
+            self.status_code = status_code
+            self.content = content
+            self.headers = {}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            self.calls = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url, **_kwargs):
+            self.calls.append(url)
+            if "/originals/" in url:
+                return FakeResp(403)
+            return FakeResp(200, jpeg_bytes)
+
+    client = FakeClient()
+    monkeypatch.setattr(pinterest_mod.httpx, "AsyncClient", lambda **_kwargs: client)
+    monkeypatch.setattr(pinterest_mod, "VAULT_ROOT", tmp_path)
+
+    conn = FakeConn([
+        {
+            "pin_id": "123456789",
+            "username": "alice",
+            "image_url": "https://i.pinimg.com/236x/aa/bb/cc/hash.jpg",
+            "pin_url": "https://www.pinterest.com/pin/123456789/",
+            "title": "Decor",
+            "board_id": "alice/decor",
+            "metadata": {"owner_verified": True},
+        }
+    ])
+    collector = object.__new__(PinterestCollector)
+    collector.SOURCE_NAME = "pinterest"
+    collector.pool = FakePool(conn)
+    collector._progress_count = 0
+    collector._upstream_check_succeeded = False
+    collector.build_filename = lambda eid, ename, ct, cid, extension="jpg": f"{cid}.{extension}"
+    inserted_calls = []
+
+    async def fake_insert_media_item(**kwargs):
+        inserted_calls.append(kwargs)
+        return True
+
+    collector.insert_media_item = fake_insert_media_item
+    monkeypatch.setattr(
+        pinterest_mod,
+        "write_atomic_artifact",
+        lambda **kwargs: type("Artifact", (), {
+            "ok": True,
+            "partial": False,
+            "path": tmp_path / "123456789.jpg",
+            "relative_path": "pinterest/123456789.jpg",
+            "blob_relative_path": "blobs/123456789.jpg",
+            "file_size": len(kwargs["data"]),
+            "sha256": "abc123",
+            "sidecar": None,
+            "duplicate_blob": False,
+            "error": None,
+        })(),
+    )
+
+    stored = await collector._download_pending_pin_media()
+
+    assert stored == 1
+    assert client.calls == [
+        "https://i.pinimg.com/originals/aa/bb/cc/hash.jpg",
+        "https://i.pinimg.com/236x/aa/bb/cc/hash.jpg",
+    ]
+    assert len(inserted_calls) == 1
+    assert inserted_calls[0]["content_id"] == "123456789"
+    assert inserted_calls[0]["entity_name"] == "alice"
+    assert inserted_calls[0]["source_url"] == "https://www.pinterest.com/pin/123456789/"
+    assert json.loads(conn.executes[-1][1][1])["media_download_status"] == "done"

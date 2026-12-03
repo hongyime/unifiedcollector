@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // src/shared/ingest_client.ts
+  // extension/src/shared/ingest_client.ts
   var DEFAULT_INGEST = "http://127.0.0.1:8765";
   var DEFAULT_CONTROL = "http://127.0.0.1:8700";
   var _cachedIngestBase = null;
@@ -82,7 +82,7 @@
     }
   }
 
-  // src/shared/log.ts
+  // extension/src/shared/log.ts
   var LOG_KEY = "ucLog";
   var LOG_MAX = 200;
   async function log(level, msg) {
@@ -97,7 +97,7 @@
     console.log(`[UC ${level}] ${msg}`);
   }
 
-  // src/background/scrape_config.ts
+  // extension/src/background/scrape_config.ts
   var _scrapeConfigDisabled = /* @__PURE__ */ new Set();
   var _scrapeConfig = {};
   var _scrapeConfigFetchedAt = 0;
@@ -159,7 +159,7 @@
     return { ...profile, mode: "near_live_polling", volume_profile: "normal" };
   }
 
-  // src/background/tab_recovery.ts
+  // extension/src/background/tab_recovery.ts
   var HOME_NAV_HARD_REFRESH_PLATFORMS = /* @__PURE__ */ new Set(["x", "threads", "lemon8"]);
   var lastForcedCycleByTab = {};
   var lastForcedReloadByTab = {};
@@ -624,7 +624,7 @@
     }
   }
 
-  // src/background/util.ts
+  // extension/src/background/util.ts
   var _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   var _jitterMs = (base, spread = 0.55) => Math.round(base * (1 - spread + Math.random() * spread * 2));
   var _humanGap = (base) => {
@@ -647,7 +647,7 @@
     return out;
   }
 
-  // src/background/tab_selection.ts
+  // extension/src/background/tab_selection.ts
   async function autoTabsEnabled() {
     const { ucAutoTabs } = await chrome.storage.local.get("ucAutoTabs");
     return ucAutoTabs !== false;
@@ -1255,7 +1255,7 @@
     }
   }
 
-  // src/background/page_recovery.ts
+  // extension/src/background/page_recovery.ts
   var PAGE_RECOVERY_PREFIX = "uc-page-recovery:";
   var PAGE_RECOVERY_STATE_KEY = "ucPageRecovery";
   var PAGE_RECOVERY_MAX_ATTEMPTS = 3;
@@ -1516,7 +1516,7 @@
     }
   }
 
-  // src/background/status.ts
+  // extension/src/background/status.ts
   async function setStatus(patch) {
     const { ucStatus = {} } = await chrome.storage.local.get("ucStatus");
     await chrome.storage.local.set({ ucStatus: { ...ucStatus, ...patch } });
@@ -1526,7 +1526,7 @@
     return ucStatus;
   }
 
-  // src/background/heartbeat.ts
+  // extension/src/background/heartbeat.ts
   var SCRAPER_HEARTBEAT_TIMEOUT_MS = 12e3;
   var SCRAPER_HEARTBEAT_CONCURRENCY = 3;
   function extensionVersion() {
@@ -1699,7 +1699,7 @@
     }
   }
 
-  // src/background/loops.ts
+  // extension/src/background/loops.ts
   var KICK_DEBOUNCE_MS = 3e4;
   async function ensureLoops(reason) {
     const forceCycle = /browser_content_stale|manual|scrape|tabs_page|stale/i.test(reason || "");
@@ -1816,7 +1816,7 @@
     return out;
   }
 
-  // src/background/browser_upload.ts
+  // extension/src/background/browser_upload.ts
   var BROWSER_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
   var BROWSER_UPLOAD_FETCH_TIMEOUT_MS = 45e3;
   var BROWSER_UPLOAD_POST_TIMEOUT_MS = 65e3;
@@ -1882,10 +1882,10 @@
       clearTimeout(timer);
     }
   }
-  async function uploadMediaViaBrowser(base, msg, item) {
+  async function uploadMediaViaBrowser(base, msg, item, senderTabId = null) {
     const key = platformUploadKey(msg.platform || "instagram");
     const prev = browserUploadChains[key] || Promise.resolve();
-    const next = prev.catch(() => null).then(() => uploadMediaViaBrowserNow(base, msg, item));
+    const next = prev.catch(() => null).then(() => uploadMediaViaBrowserNow(base, msg, item, senderTabId));
     browserUploadChains[key] = next.catch(() => null);
     return next;
   }
@@ -1921,19 +1921,106 @@
       })
     }, BROWSER_UPLOAD_POST_TIMEOUT_MS);
   }
-  async function uploadMediaViaBrowserNow(base, msg, item) {
+  async function fetchBlobViaMainWorld(tabId, url) {
+    if (!Number.isInteger(tabId) || tabId < 0 || !/^https:\/\//i.test(url || "")) {
+      return { ok: false, reason: "main_world_unavailable" };
+    }
+    let res = null;
+    let timer = null;
+    try {
+      res = await Promise.race([
+        chrome.tabs.sendMessage(tabId, {
+          type: "fetchBlobInMainWorld",
+          url,
+          maxBytes: BROWSER_UPLOAD_MAX_BYTES
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("main_world_blob_timeout")), BROWSER_UPLOAD_FETCH_TIMEOUT_MS + 5e3);
+        })
+      ]);
+    } catch (e) {
+      return { ok: false, reason: String(e && e.message || e || "main_world_send_failed") };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!res || !res.ok || !res.blobUrl || !/^blob:https:\/\//i.test(res.blobUrl)) {
+      return { ok: false, reason: res && res.reason || "main_world_blob_failed" };
+    }
+    try {
+      const blobResp = await fetchWithAbort(res.blobUrl, {}, BROWSER_UPLOAD_FETCH_TIMEOUT_MS);
+      if (!blobResp.ok) return { ok: false, reason: "blob_http_" + blobResp.status };
+      const blob = await blobResp.blob();
+      if (!blob || !blob.size) return { ok: false, reason: "empty_blob" };
+      if (blob.size > BROWSER_UPLOAD_MAX_BYTES) return { ok: false, reason: "too_large", bytes: blob.size };
+      return {
+        ok: true,
+        blob,
+        mimeType: blob.type || res.mimeType || null,
+        transport: "main_world_blob_multipart"
+      };
+    } catch (e) {
+      return { ok: false, reason: e && e.name === "AbortError" ? "blob_timeout" : String(e && e.message || e) };
+    } finally {
+      chrome.tabs.sendMessage(tabId, {
+        type: "revokeBlobInMainWorld",
+        blobUrl: res.blobUrl
+      }).catch(() => {
+      });
+    }
+  }
+  async function uploadMediaViaBrowserNow(base, msg, item, senderTabId = null) {
     const platform = msg.platform || "instagram";
     if (!browserUploadAllowed(platform, item.url)) return { ok: false, reason: "disallowed_host" };
     try {
-      const response = await fetchWithAbort(item.url, {
-        credentials: "include",
-        cache: "force-cache"
-      }, BROWSER_UPLOAD_FETCH_TIMEOUT_MS);
-      if (!response.ok) return { ok: false, reason: "http_" + response.status };
-      const headerSize = Number(response.headers.get("content-length") || 0);
-      if (headerSize && headerSize > BROWSER_UPLOAD_MAX_BYTES) return { ok: false, reason: "too_large_header", bytes: headerSize };
-      const blob = await response.blob();
-      if (blob.size > BROWSER_UPLOAD_MAX_BYTES) return { ok: false, reason: "too_large", bytes: blob.size };
+      let blob = null;
+      let mimeType = null;
+      let transport = "multipart";
+      let swFailureReason = null;
+      if (platform === "tiktok" && Number.isInteger(senderTabId)) {
+        const mw = await fetchBlobViaMainWorld(senderTabId, item.url);
+        if (mw.ok) {
+          blob = mw.blob;
+          mimeType = mw.mimeType;
+          transport = mw.transport;
+        } else {
+          swFailureReason = mw.reason;
+        }
+      }
+      if (!blob) {
+        try {
+          const response = await fetchWithAbort(item.url, {
+            credentials: "include",
+            cache: "force-cache",
+            // Ranged request, as a real <video> player sends. TikTok's CDN (Akamai)
+            // answers a plain extension-origin GET for /video/tos/ with 403 "Access
+            // Denied". Range flips that to 206 ONLY when the asset is already warm in
+            // Chrome's HTTP cache because the page played it; a cold playAddr URL
+            // still 403s from the worker, so TikTok uses fetchBlobViaMainWorld above.
+            headers: { Range: "bytes=0-" }
+          }, BROWSER_UPLOAD_FETCH_TIMEOUT_MS);
+          if (!response.ok) {
+            swFailureReason = "http_" + response.status;
+          } else {
+            const headerSize = Number(response.headers.get("content-length") || 0);
+            if (headerSize && headerSize > BROWSER_UPLOAD_MAX_BYTES) return { ok: false, reason: "too_large_header", bytes: headerSize };
+            const fetchedBlob = await response.blob();
+            if (fetchedBlob.size > BROWSER_UPLOAD_MAX_BYTES) return { ok: false, reason: "too_large", bytes: fetchedBlob.size };
+            blob = fetchedBlob;
+            mimeType = fetchedBlob.type || response.headers.get("content-type") || null;
+          }
+        } catch (e) {
+          swFailureReason = e && e.name === "AbortError" ? "timeout" : String(e.message || e);
+        }
+      }
+      if (!blob && platform !== "tiktok" && Number.isInteger(senderTabId) && (swFailureReason === "http_403" || swFailureReason === "http_401" || /failed to fetch/i.test(swFailureReason || ""))) {
+        const mw = await fetchBlobViaMainWorld(senderTabId, item.url);
+        if (mw.ok) {
+          blob = mw.blob;
+          mimeType = mw.mimeType;
+          transport = mw.transport;
+        }
+      }
+      if (!blob) return { ok: false, reason: swFailureReason || "fetch_failed" };
       const payload = withExtensionVersion({
         platform,
         username: msg.username,
@@ -1941,11 +2028,11 @@
         item: {
           ...item,
           collection_surface: item.collection_surface || msg.collection_surface || "unknown",
-          mime_type: blob.type || response.headers.get("content-type") || null,
-          meta: { ...item.meta || {}, browser_upload: true, browser_upload_transport: "multipart" }
+          mime_type: mimeType,
+          meta: { ...item.meta || {}, browser_upload: true, browser_upload_transport: transport }
         },
         file_size: blob.size,
-        mime_type: blob.type || response.headers.get("content-type") || null
+        mime_type: mimeType
       });
       const r = await postBrowserUpload(base, payload, blob);
       const j = await r.json().catch(() => ({}));
@@ -1980,8 +2067,18 @@
     }
     return best;
   }
-  async function uploadBrowserMediaCandidates(base, msg, items) {
-    const candidates = (items || []).filter(shouldBrowserUploadMedia);
+  function prioritizeBrowserUploadCandidates(items) {
+    const score = (item) => {
+      const meta = item && typeof item === "object" && item.meta && typeof item.meta === "object" ? item.meta : {};
+      let s = 0;
+      if (meta.revisit_content_id && item.content_id && String(item.content_id) === String(meta.revisit_content_id)) s += 4;
+      if (String(item && item.content_type || "").toLowerCase() === "video" || item && item.browser_upload_only === true) s += 2;
+      return s;
+    };
+    return (items || []).filter(shouldBrowserUploadMedia).slice().sort((a, b) => score(b) - score(a));
+  }
+  async function uploadBrowserMediaCandidates(base, msg, items, senderTabId = null) {
+    const candidates = prioritizeBrowserUploadCandidates(items);
     const limit = browserUploadAttemptLimit(msg.platform || "instagram");
     const activeCandidates = candidates.slice(0, limit);
     const deferredCandidates = candidates.slice(limit);
@@ -1993,7 +2090,7 @@
     const failedCandidates = [];
     for (const item of activeCandidates) {
       attempted++;
-      const result = await uploadMediaViaBrowser(base, msg, item);
+      const result = await uploadMediaViaBrowser(base, msg, item, senderTabId);
       if (result.ok) {
         accepted += Number(result.accepted || 1);
         saved += Number(result.saved || 0);
@@ -2061,7 +2158,7 @@
     }
   }
 
-  // src/background/memory.ts
+  // extension/src/background/memory.ts
   var MEMORY_SENSITIVE_PLATFORMS = /* @__PURE__ */ new Set(["facebook", "threads"]);
   var MEMORY_RELOAD_THRESHOLD_JS_MB = 250;
   var MEMORY_RELOAD_DOM_NODES = 4e4;
@@ -2227,7 +2324,7 @@
     return { checked, reloaded, reasons };
   }
 
-  // src/background/revisit_watchdog.ts
+  // extension/src/background/revisit_watchdog.ts
   var BROWSER_REVISIT_WATCHDOG_PREFIX = "uc-browser-revisit-watchdog:";
   var BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS = 12e4;
   var BROWSER_REVISIT_RESULT_TIMEOUT_MS = 10 * 60 * 1e3;
@@ -2361,7 +2458,7 @@
     await chrome.alarms.create(alarmName, { when: next.deadline_at });
   }
 
-  // src/background/content_injection.ts
+  // extension/src/background/content_injection.ts
   var CONTENT_SCRIPT_FILE = "dist/content.js";
   var CONTENT_INJECT_DEBOUNCE_MS = 60 * 1e3;
   var _lastContentInjectByTab = {};
@@ -2442,7 +2539,7 @@
     return injected;
   }
 
-  // src/shared/platforms.ts
+  // extension/src/shared/platforms.ts
   var UC_PLATFORMS = [
     { id: "instagram", label: "Instagram", url: "https://www.instagram.com/", host: "www.instagram.com", cookieUrl: "https://www.instagram.com", cookie: "sessionid", scraper: true },
     // Threads moved threads.net → threads.com in Apr 2025 (.net just redirects).
@@ -2463,7 +2560,7 @@
     { id: "youtube", label: "YouTube", url: "https://www.youtube.com/", host: "www.youtube.com", cookieUrl: "https://www.youtube.com", cookie: "SID", scraper: true }
   ];
 
-  // src/background/startup.ts
+  // extension/src/background/startup.ts
   var ALARM = "uc-scrape";
   var WATCHDOG_MIN = 7;
   var ALARM_REFRESH = "uc-refresh";
@@ -2524,7 +2621,7 @@
     }
   }
 
-  // src/background.ts
+  // extension/src/background.ts
   self.addEventListener("error", (event) => {
     const detail = {
       kind: "sw_error_event",
@@ -2724,7 +2821,7 @@
           }
         }
       })();
-      return true;
+      return false;
     }
     (async () => {
       try {
@@ -2992,8 +3089,9 @@
                 }))
               });
               const j = await r.json().catch(() => ({}));
+              const senderTabId = sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : null;
               const uploadAndLog = async () => {
-                const upload = await uploadBrowserMediaCandidates(base, msg, allItems);
+                const upload = await uploadBrowserMediaCandidates(base, msg, allItems, senderTabId);
                 await log("info", `\u{1F4E5} ${platform} \xB7 ${msg.username} \xB7 ${j.accepted ?? urlItems.length} URL media queued, ${upload.stored}/${upload.attempted} browser-uploaded`);
                 return upload;
               };
@@ -3334,7 +3432,7 @@
         sendResponse({ ok: false, error: err });
       }
     })();
-    return false;
+    return true;
   });
   async function scrapeNow() {
     await log("info", "manual 'Start/Resume loop' clicked");

@@ -249,7 +249,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try { await log("error", `fast-path ${msg.type} failed: ${e && e.message ? e.message : e}`); } catch (_) {}
       }
     })();
-    return true;
+    return false;
   }
   (async () => {
     try {
@@ -518,8 +518,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             })),
           });
           const j = await r.json().catch(() => ({}));
+          const senderTabId = sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : null;
           const uploadAndLog = async () => {
-            const upload = await uploadBrowserMediaCandidates(base, msg, allItems);
+            const upload = await uploadBrowserMediaCandidates(base, msg, allItems, senderTabId);
             await log("info", `📥 ${platform} · ${msg.username} · ${j.accepted ?? urlItems.length} URL media queued, ${upload.stored}/${upload.attempted} browser-uploaded`);
             return upload;
           };
@@ -861,7 +862,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: err });
     }
   })();
-  return false;
+  // The switch above answers from inside an async IIFE, so the port MUST stay
+  // open — returning false closed it before sendResponse ran and every
+  // options-page message died with "message port closed before a response was
+  // received" (options page showed "Background worker unreachable" / "Scrapers
+  // available: none yet" while content-script scraping kept working, because
+  // the fast-path types answer synchronously and already return true).
+  return true;
 });
 
 async function scrapeNow() {

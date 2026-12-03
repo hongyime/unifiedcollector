@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // src/tabs.ts
+  // extension/src/tabs.ts
   var $ = (id) => document.getElementById(id);
   var lastDiag = null;
   var lastProbe = null;

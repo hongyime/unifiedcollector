@@ -3,13 +3,21 @@
   "name": "UnifiedCollector Bridge",
   "version": "1.23.128",
   "description": "Collects social media from your logged-in browser session and forwards it to your local UnifiedCollector. Multi-platform (Instagram live; extensible).",
-  "permissions": ["storage", "alarms", "scripting", "tabs", "cookies"],
+  "permissions": [
+    "storage",
+    "alarms",
+    "scripting",
+    "tabs",
+    "cookies"
+  ],
   "host_permissions": [
     "https://www.instagram.com/*",
     "https://i.instagram.com/*",
     "https://www.threads.com/*",
     "https://www.threads.net/*",
     "https://www.tiktok.com/*",
+    "https://*.tiktok.com/*",
+    "https://sf16-website-login.neutral.ttwstatic.com/*",
     "https://*.tiktokcdn.com/*",
     "https://*.tiktokv.com/*",
     "https://*.byteoversea.com/*",
@@ -71,12 +79,24 @@
         "https://bsky.app/*",
         "https://www.youtube.com/*"
       ],
-      "js": ["dist/content.js"],
+      "js": [
+        "dist/content.js"
+      ],
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://www.threads.com/*", "https://www.instagram.com/*", "https://x.com/*", "https://twitter.com/*", "https://www.facebook.com/*", "https://www.tiktok.com/*", "https://www.strava.com/*"],
-      "js": ["dist/inject.js"],
+      "matches": [
+        "https://www.threads.com/*",
+        "https://www.instagram.com/*",
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://www.facebook.com/*",
+        "https://www.tiktok.com/*",
+        "https://www.strava.com/*"
+      ],
+      "js": [
+        "dist/inject.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     }
@@ -88,7 +108,15 @@
   "action": {
     "default_popup": "popup.html",
     "default_title": "UnifiedCollector Bridge",
-    "default_icon": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
-  "icons": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
 }

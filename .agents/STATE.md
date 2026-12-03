@@ -1,3 +1,97 @@
+# 2026-12-03 Completed: 6-Platform Media/Video & Post Collection Restoration
+
+## Completed 2026-12-03: TikTok, Instagram, Threads, X, Facebook, Pinterest
+- **Extension message routing (`extension/src/background.ts`)**: Fixed fast-path synchronous `sendResponse` branch to `return false` (line 252) while keeping async router slow-path `return true` (line 870). Re-verified `popup.html -> SW` `getPlatforms` (12 platforms) and `diagnostics` (`ok: true`) live in Chrome CDP (`v1.23.128`).
+- **TikTok (`extension/src/inject.ts`, `content.ts`, `background/browser_upload.ts`)**: Implemented main-world `blob:` URL relay (`fetch_blob` -> `blob_fetch_result` -> SW `fetchBlobViaMainWorld` + `revoke_blob`, 256 MiB cap) for TikTok and 401/403 fallback; merged `fetchTikTokFollowingFeed` media into `sink`; guarded `detailVisitKey` bounce-back during active revisits; prioritized video/exact-revisit upload candidates (`prioritizeBrowserUploadCandidates`). Live-verified TikTok MP4 uploads (`7711663513760042247_video` 448 KB, `7709452887436348680_video` 4.98 MB previously `http_403` -> `completed`, `disk_ok: True`).
+- **Instagram (`extension/src/content.ts`)**: Raised `ucIgRevisitHourlyCap` default/max to `11/hr`; extracted carousel `video_versions` + `image_versions2` from `<script type="application/json">` in `collectIgEmbeddedPostMedia`; fixed `markBrowserMediaRevisitItems` and `finishBrowserMediaRevisit` so carousel photos no longer consume video upload budget and falsely mark revisits completed when videos are `deferred_upload_budget`; cleaned 66 `uq_media_source_sha256` duplicate pending rows. Live-verified carousel `C_AvOkNSzFf` + `Da47JfMmJJm` multi-MP4 ingestion (9.5 MB across 4 videos + 15 photos).
+- **Threads (`extension/src/content.ts`)**: Moved `browserMediaRevisitKey` state from full 5.24 MB page `localStorage` into `chrome.storage.local` via async helpers; backfilled 968 `missing_revisit_url` and reset 36 `browser_storage_unavailable` queue rows. Live-verified 9 `browser_media_revisit_queue` Threads revisits completed in 30m with zero `browser_storage_unavailable` errors.
+- **X (`extension/src/inject.ts`)**: Updated `tweetFrom`/`userFrom` to read `core.screen_name` with `legacy.screen_name` fallback and replaced `/timeline/status/<id>` fallback with `https://x.com/i/status/<id>`. Live-verified 51 photos + 3 videos (82.5 MB, real author attribution like `SoonShengLiang`, `MKBHD`) and `posts` ingestion.
+- **Facebook (`extension/src/inject.ts`, `content.ts`, `src/bridges/ig_ingest/_posts.py`)**: Stripped `for (;;);` / NDJSON framing in `harvestText`, raised `scan` max depth to 32 with `WeakSet` cycle guard for Relay JSON, decoded base64 `feedback:<pfbid>`, extracted `videoDeliveryResponseResult.progressive_urls` / `playable_url*` + SSR `<script type="application/json">`, excluded `/stories/` links from `harvestFacebookPosts`, and added scroll-to-top recovery. Live-verified 6 FB MP4 videos (45.9 MB) + `pfbid0` `likes_count` rows and stopped Story tile false-positives.
+- **Pinterest (`src/collectors/pinterest/__init__.py`)**: Added `_download_pending_pin_media()` (upgrading to `/originals/` with `image_url` fallback, respecting `owner_verified='true'` / verified-exclusion, `write_atomic_artifact` + `insert_media_item`) and `#` fragment stripping in `_scrape_public_page`. Live-verified 3 `/originals/` pins stored on disk (`disk_ok: True`).
+- **`ucAutoTabs` restored**: Temporarily set `ucAutoTabs: false` during 6-platform live verification and **restored `ucAutoTabs: true`** in `chrome.storage.local`.
+- **Container restart note**: Host sandbox blocks `docker` CLI, so `ig_ingest` (for `_posts.py` `COALESCE` upsert) and `collector_pinterest` (for `_download_pending_pin_media`) have updated source files mounted at `/app/src` and need a container restart/recycle (`docker compose restart ig_ingest collector_pinterest` or 04:00 recycle) to load into running Python memory.
+- **Verification**: `pytest tests/extension/ tests/bridges/ tests/collectors/test_authenticated_feeds.py tests/collectors/test_native_platform_scrapers.py -q` -> 275 passed; `node extension/esbuild.config.mjs` built all 6 `dist/` entries; `python3 -m py_compile` passed on modified Python files.
+
+## Fixed: extension CORS errors on TikTok media (2026-12-03 earlier)
+Root cause: `extension/src/background/browser_upload.ts:41-48`
+(`tiktokBrowserUploadHostAllowed`) allowlists `v*-webapp*.tiktok.com` and
+`sf16-website-login.neutral.ttwstatic.com`, but `manifest.json` host_permissions
+only granted `https://www.tiktok.com/*`.
+Fix: added `https://*.tiktok.com/*` and `https://sf16-website-login.neutral.ttwstatic.com/*`
+to `manifest.json` `host_permissions` plus the main-world `blob:` URL relay above. Running v1.23.128.
+
+## Tabs closing by themselves (not a bug)
+`ensureScraperTabsOpen` (background/tab_selection.ts:582) removes every tab for
+any platform outside the current resident rotation (`BROWSER_RESIDENT_TAB_LIMIT`).
+Paused temporarily with `ucAutoTabs: false` during live testing; restored `ucAutoTabs: true`.
+Caveat: `runStartupRecovery(force:true)` on extension reload bypasses that flag.
+
+## FIXED 2026-12-03: options page "Background worker unreachable"
+`background.ts` message listener answered the slow-path switch from inside an
+`(async () => { ... sendResponse(...) })()` IIFE with `return false` (line 870).
+Fix: fast-path synchronous replies `return false` (line 252); async slow-path router `return true` (line 870).
+Verified post-reload from `popup.html`: `getPlatforms` returns 12 platforms, `diagnostics` returns `ok: true`.
+
+## VAULT PATH: two locations, one is stale
+Real vault (live, mounted as `/vault`):
+`/media/seagatefatgreenNADD046Gunified/unifiedcollector`
+Stale leftover: `/media/sg-ultra/unifiedcollector` (4.7G, nothing newer than
+2026-11-18). Auditing the stale path makes downloads look dead when they are
+fine. Always read the mount: `docker inspect <c> --format '{{range .Mounts}}...'`.
+
+## Lemon8 needs no login (confirmed 2026-12-03)
+3715 posts / 4706 profiles, 26161 media items (1154 MB), last media 0.0h ago
+with zero session cookie. Public scrape path works.
+
+## Remaining known-broken (out of scope for this pass)
+- whatsapp: `HTTP 503 bridge_unpaired` -> bridge needs re-pairing, media blocked (excluded from this pass).
+
+## HAZARD: rewriting Chrome Preferences wipes extension chrome.storage.local
+Deleting and recreating the extension entry in
+`~/.config/chrome-collector/Default/Preferences` (done earlier chasing the
+content-script injection problem) cleared the extension's `chrome.storage.local`,
+including `uc_bridge_secret`. Result: every bridge POST returned 401
+(`bridge_auth_middleware`, middleware.py:148-161 — fails closed) and nothing was
+stored, while the extension still looked healthy.
+
+Restore: set `uc_bridge_secret` in extension storage to the bridge container's
+`BRIDGE_SHARED_SECRET`. Verify by sha256 fingerprint on both sides, never by
+printing the value. `ingestBase`/`controlBase` can stay unset (defaults
+127.0.0.1:8765 / :8700 in shared/ingest_client.ts:20-21).
+
+Symptom to watch for: bridge access log full of `401` with the extension
+reporting no errors of its own.
+
+## Stack resumed 2026-12-03 (verified)
+Order: postgres+redis+rabbitmq -> wait healthy -> bridges/core -> collectors.
+All 35 containers healthy. One transient asyncpg `TimeoutError` in the scheduler
+during cold start (whole stack hitting a warming postgres); self-cleared, 0
+recurrences after.
+
+Post-fix evidence:
+- `POST /social/ingest-upload-binary` -> 200 (the CDN media path that was CORS-blocked)
+- bridge last 60s: 38 requests, all 200, zero 401
+- strict CORS/host-permission errors in extension log: 0
+- fresh rows in 10 min: tiktok_posts 8 following + 8 profile, instagram_posts 2
+
+Open issue (unrelated): X/Twitter tab reports `try_again_empty_state`, extension
+schedules its own reload (attempt 2/3). Self-healing, left alone.
+
+## Operator pause state (how to resume)
+- Collectors: whole docker stack stopped, including `unifiedcollector_postgres`.
+  Resume: start postgres first, then the rest.
+- Extension scraping: 24h throttle wall per platform in page localStorage
+  (`uc_wall_<platform>`, `uc_paused_by_operator`). Delete those keys to resume early.
+- Extension tab management: `ucAutoTabs=false` in chrome.storage.local.
+
+## Login verification method (use this, not DOM probes)
+DOM selector probes gave wrong answers repeatedly. Authoritative check is the
+Chrome cookie store (`~/.config/chrome-collector/Default/Cookies`; names and
+hosts are readable without decrypting values): 10/11 logged in, Lemon8 missing.
+Logins are cookie-backed, so they survive extension reloads and tab closures.
+
+---
+
 # 2026-12-02 TikTok API extraction fix
 
 ## Current task

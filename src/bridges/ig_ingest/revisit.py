@@ -230,6 +230,14 @@ async def browser_revisit_target(request):
         max_attempts = max(1, int(os.getenv("BROWSER_MEDIA_REVISIT_MAX_ATTEMPTS", "5")))
     except (TypeError, ValueError):
         max_attempts = 5
+    # Concurrent in-flight claims per platform. 1 reproduces the old serial
+    # behaviour where one stuck claim blocked the platform for claim_timeout.
+    try:
+        max_concurrent_claims = max(
+            1, int(os.getenv("BROWSER_MEDIA_REVISIT_MAX_CONCURRENT_CLAIMS", "3"))
+        )
+    except (TypeError, ValueError):
+        max_concurrent_claims = 3
     claim_timeout = _timeout
     claim_hold = _hold
     try:
@@ -274,14 +282,13 @@ async def browser_revisit_target(request):
                     hashtextextended('unifiedcollector:browser_media_revisit:' || $1, 0)
                   )
                 ), active AS MATERIALIZED (
-                  SELECT 1
+                  SELECT count(*) AS live
                   FROM browser_media_revisit_queue active
                   CROSS JOIN platform_lock
                   WHERE active.platform = $1
                     AND active.status = 'claimed'
                     AND COALESCE(active.last_attempt_at, active.updated_at, active.created_at)
                         > now() - ($3::int * interval '1 second')
-                  LIMIT 1
                 ), picked AS MATERIALIZED (
                   SELECT q.id, q.status AS previous_status
                   FROM browser_media_revisit_queue q
@@ -296,7 +303,13 @@ async def browser_revisit_target(request):
                       )
                     )
                     AND q.attempts < $2
-                    AND NOT EXISTS (SELECT 1 FROM active)
+                    -- Allow up to $5 live claims per platform instead of one.
+                    -- The old `NOT EXISTS (SELECT 1 FROM active)` gate meant a
+                    -- single stuck claim froze the whole platform for
+                    -- claim_timeout (1800s), so a 4k-row backlog could not
+                    -- drain. Payload per request is unchanged; only queue
+                    -- utilisation improves.
+                    AND (SELECT live FROM active) < $5
                   ORDER BY
                     CASE WHEN q.status = 'claimed' THEN 0 ELSE 1 END,
                     q.priority DESC,
@@ -325,6 +338,7 @@ async def browser_revisit_target(request):
                 max_attempts,
                 claim_timeout,
                 claim_hold,
+                max_concurrent_claims,
             )
         if exhausted:
             from src.core.extractor_fallback import handoff_browser_fallback

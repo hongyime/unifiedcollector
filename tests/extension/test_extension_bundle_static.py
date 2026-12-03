@@ -19,7 +19,8 @@ _BUNDLE_SIZE_BASELINE_BYTES = {
     # spread to background.js.
     # Reset after adding resident feed DOM harvesting for Instagram and silent-zero yield detection
     "content.js": 246_405,
-    "background.js": 139_670,
+    # Reset after adding content_injection safety net + main-world blob: URL relay + upload prioritization
+    "background.js": 155_772,
 }
 _BUNDLE_SIZE_BUDGET_MULTIPLIER = 1.10
 
@@ -99,7 +100,7 @@ def test_rotator_scrape_config_uses_the_dashboard_control_plane():
 
 def test_fast_message_reply_closes_the_response_channel():
     source = (ROOT / "extension/src/background.ts").read_text(encoding="utf-8")
-    fast_path = source.split('const fastReplyTypes = new Set', 1)[1].split('async function scrapeNow', 1)[0]
+    fast_path = source.split('const fastReplyTypes = new Set', 1)[1].split('  (async () => {\n    try {\n      const base = await ingestBase();', 1)[0]
 
     assert 'sendResponse({ ok: true });' in fast_path
     assert 'return false;' in fast_path
@@ -109,7 +110,7 @@ def test_async_message_router_keeps_response_channel_open():
     source = (ROOT / "extension/src/background.ts").read_text(encoding="utf-8")
     router = source.split('chrome.runtime.onMessage.addListener', 1)[1].split('async function scrapeNow', 1)[0]
 
-    assert router.rstrip().endswith('return false;\n});')
+    assert router.rstrip().endswith('return true;\n});')
 
 
 def test_tab_loop_uses_all_session_cookie_origins():
@@ -847,7 +848,8 @@ def test_browser_revisit_storage_failure_defers_without_aborting_the_scrape_cycl
     )[0]
 
     assert "browser_storage_unavailable" in revisit_block
-    assert "if (!lsSet(browserMediaRevisitKey(platform), JSON.stringify(state)))" in revisit_block
+    assert "chrome.storage.local" in revisit_block
+    assert "if (!await saveBrowserMediaRevisitState(platform, state))" in revisit_block
     assert "localStorage.setItem(browserMediaRevisitKey(platform)" not in revisit_block
 
 
@@ -878,7 +880,7 @@ def test_instagram_tuning_knobs_are_bounded_and_explicit():
     assert 'lsBoundedInt("ucIgDeepProfileCap", 3, 2, 5)' in content
     assert 'lsBoundedInt("ucIgRestWindowMinutes", 10, 8, 22)' in content
     assert 'lsBoundedInt("ucIgFamousFollowerCap", 2500, 500, 2500)' in content
-    assert 'lsBoundedInt("ucIgRevisitHourlyCap", 1, 0, 3)' in content
+    assert 'lsBoundedInt("ucIgRevisitHourlyCap", 11, 0, 11)' in content
     assert 'lsBoundedInt("ucIg429CooldownMinutes", DEFAULT_THROTTLE_BACKOFF_MINS.instagram, 45, 180)' in content
     assert "consumeInstagramRevisitBudget()" in content
     assert "pool.slice(0, igStorySweepCap())" in content
@@ -1118,4 +1120,19 @@ def test_content_script_includes_silent_zero_yield_detection():
     assert "SILENT_ZERO_STREAK" in content
     assert "isPopulatedFeed" in content
     assert "browser_content_silent_zero" in content
+
+
+def test_main_world_blob_relay_and_platform_fixes_bundled():
+    content = _read("extension/content.js")
+    background = _read("extension/background.js")
+    inject = _read("extension/inject.js")
+
+    assert "fetchBlobInMainWorld" in content
+    assert "blob_fetch_result" in content
+    assert "fetchBlobViaMainWorld" in background
+    assert "prioritizeBrowserUploadCandidates" in background
+    assert "main_world_blob_multipart" in background
+    assert "progressive_urls" in inject
+    assert "ures.core.screen_name" in inject
+    assert "fetch_blob" in inject
     assert "silent_zero_candidates" in content
