@@ -102,6 +102,12 @@ coverage/
 
 
 
+
+# Legacy Windows vault path (z:/) accidentally created as a relative dir on
+# Linux when COLLECTOR_DRIVE_PATH/COLLECTOR_VAULT_ROOT/MEDIA_BASE are unset.
+# Real vault lives on the external HDD mount, never in the repo. See docs/.
+/Z:/
+
 # AI / editor dot directories (managed via sourcerepo)
 .*
 !.github/
@@ -137,8 +143,3 @@ skills/
 skills-lock.json
 docs/
 # End AI / editor dot directories (managed via sourcerepo)
-
-# Legacy Windows vault path (z:/) accidentally created as a relative dir on
-# Linux when COLLECTOR_DRIVE_PATH/COLLECTOR_VAULT_ROOT/MEDIA_BASE are unset.
-# Real vault lives on the external HDD mount, never in the repo. See docs/.
-/Z:/
