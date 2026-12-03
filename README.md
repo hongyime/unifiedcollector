@@ -280,11 +280,14 @@ Runs also in CI on any PR that touches compose, `docker/env/**`,
 ```
 unifiedcollector/
 ├── AGENTS.md                        Cross-agent conventions (skills, state, sync)
-├── AUDIT.md                         Full audit output from the LIVE-scope pass
-├── PRD.md                           This document's sibling — product requirements
 ├── README.md                        You are here
-├── REPO_MAP.md                      Deep repo cartography
 ├── SECURITY.md                      Reporting + Dependabot policy
+├── docs/                            Project docs (moved here 2026-12-03)
+│   ├── AUDIT.md                     Full audit output from the LIVE-scope pass
+│   ├── PRD.md                       Product requirements
+│   ├── REPO_MAP.md                  Deep repo cartography
+│   ├── STANDARDS.md                 Engineering standards
+│   └── POLICY.md                    Collection / usage policy
 ├── .env.example                     Monolithic template with all env names
 ├── docker/                          Compose stack + Dockerfiles
 │   ├── docker-compose.yml           28 default services
