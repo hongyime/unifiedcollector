@@ -8,6 +8,11 @@ import { createTabInSocialGroup } from "./tab_selection.js";
 
   // don't re-nudge the same tab more often than this
 export const BROWSER_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
+// Images below this are favicons/thumbnails/emoji the bridge rejects at its own
+// 20KB floor (`_inspect_media_payload`). Skipping them before upload stops the
+// same junk thumbnail from burning a per-cycle upload slot (and spamming
+// invalid_media) every pass. Keep in step with the bridge's image minimum.
+export const BROWSER_UPLOAD_IMAGE_MIN_BYTES = 20000;
 
 export const BROWSER_UPLOAD_FETCH_TIMEOUT_MS = 45000;
 
@@ -236,6 +241,14 @@ export async function uploadMediaViaBrowserNow(base, msg, item, senderTabId = nu
 
     if (!blob) return { ok: false, reason: swFailureReason || "fetch_failed" };
 
+    // Sub-threshold images are favicons/thumbnails the bridge rejects anyway;
+    // skip them here so the caller can hand the upload slot to real media.
+    const isImage = String(item.content_type || "").toLowerCase() === "photo"
+      || /^image\//i.test(String(mimeType || ""));
+    if (isImage && blob.size < BROWSER_UPLOAD_IMAGE_MIN_BYTES) {
+      return { ok: false, skipped_below_min: true, reason: "below_image_min", bytes: blob.size };
+    }
+
     const payload = withExtensionVersion({
       platform,
       username: msg.username,
@@ -298,17 +311,24 @@ export function prioritizeBrowserUploadCandidates(items) {
 export async function uploadBrowserMediaCandidates(base, msg, items, senderTabId = null) {
   const candidates = prioritizeBrowserUploadCandidates(items);
   const limit = browserUploadAttemptLimit(msg.platform || "instagram");
-  const activeCandidates = candidates.slice(0, limit);
-  const deferredCandidates = candidates.slice(limit);
+  // Scan a few candidates past the attempt limit so sub-threshold junk images
+  // can be skipped (below) without burning a real upload slot; anything past the
+  // scan window is deferred to the next cycle as before.
+  const scanWindow = candidates.slice(0, limit * 3);
+  const deferredCandidates = candidates.slice(limit * 3);
   let accepted = 0;
   let saved = 0;
   let deduped = 0;
   let attempted = 0;
+  let skipped = 0;
   const failures = {};
   const failedCandidates = [];
-  for (const item of activeCandidates) {
-    attempted++;
+  for (const item of scanWindow) {
+    if (attempted >= limit) { deferredCandidates.push(item); continue; }
     const result = await uploadMediaViaBrowser(base, msg, item, senderTabId);
+    // A too-small image was skipped before upload: it did not consume a slot.
+    if (result && result.skipped_below_min) { skipped++; continue; }
+    attempted++;
     if (result.ok) {
       accepted += Number(result.accepted || 1);
       saved += Number(result.saved || 0);
@@ -337,7 +357,7 @@ export async function uploadBrowserMediaCandidates(base, msg, items, senderTabId
     if (Object.keys(failures).length) await log("warn", `browser-upload misses: ${JSON.stringify(failures)}`);
   }
   if (failedCandidates.length) await recordBrowserMediaCandidateResults(base, msg, failedCandidates);
-  return { attempted, deferred: deferredCandidates.length, stored: accepted, accepted, saved, deduped, failures };
+  return { attempted, skipped, deferred: deferredCandidates.length, stored: accepted, accepted, saved, deduped, failures };
 }
 
 export function hasActiveBrowserMediaRevisit(items) {

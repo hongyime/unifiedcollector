@@ -334,6 +334,10 @@ class YoutubeCollector(BaseCollector):
         # (7200s) so the ~15-channel community sweep + bounded enrichment run every
         # cycle (~2x/hour) instead of never; unprocessed targets resume next cycle.
         self._target_phase_max_seconds = int(os.getenv("YOUTUBE_TARGET_PHASE_MAX_SECONDS", "1800"))
+        # Set to a monotonic deadline while the explicit-target phase runs so a
+        # single huge channel's uploads-playlist pagination can bail mid-channel
+        # instead of overrunning the budget; None outside that phase.
+        self._target_phase_deadline = None
         # Wave 2 absorbed-from-toolkit settings
         self._subscription_cache_file = Path(
             os.getenv("YOUTUBE_SUBSCRIPTION_CACHE", "data/youtube_subscriptions.json")
@@ -493,7 +497,7 @@ class YoutubeCollector(BaseCollector):
             except Exception as e:
                 logger.warning("youtube: pre-cycle media backlog pass failed: %s", e)
 
-        _target_phase_deadline = (
+        self._target_phase_deadline = (
             time.monotonic() + self._target_phase_max_seconds
             if self._target_phase_max_seconds > 0
             else None
@@ -501,7 +505,7 @@ class YoutubeCollector(BaseCollector):
         _targets_done = 0
         for target in targets:
             if self._stop.is_set(): break
-            if _target_phase_deadline is not None and time.monotonic() >= _target_phase_deadline:
+            if self._target_phase_deadline is not None and time.monotonic() >= self._target_phase_deadline:
                 logger.info(
                     "YouTube: target-phase budget (%ds) reached after %d/%d targets; "
                     "yielding to enrichment + community tail (rest resume next cycle)",
@@ -532,6 +536,10 @@ class YoutubeCollector(BaseCollector):
                 )
                 await self._record_channel_error(target, safe_error)
                 await self.send_to_dlq(target, target, safe_error)
+
+        # Target phase done — clear the deadline so the enrichment/community/
+        # backfill phases (which also paginate) are not cut short by it.
+        self._target_phase_deadline = None
 
         # Rich enrichment runs after explicit channel targets so the source obeys
         # the shared priority policy instead of competing with freshness work.
@@ -2376,6 +2384,13 @@ class YoutubeCollector(BaseCollector):
         page_token = ""
         async with httpx.AsyncClient(timeout=30) as client:
             while not self._stop.is_set():
+                if self._target_phase_deadline is not None and time.monotonic() >= self._target_phase_deadline:
+                    logger.info(
+                        "YouTube: target-phase budget reached mid-channel %s after %d videos; "
+                        "stopping pagination (uploads are newest-first, rest resume next cycle)",
+                        channel_id, len(video_ids),
+                    )
+                    break
                 if await self._youtube_quota_budget_exhausted(
                     "playlistItems.list",
                     metadata={"channel_id": channel_id, "playlist_id": uploads_playlist},

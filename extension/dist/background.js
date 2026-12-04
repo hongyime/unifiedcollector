@@ -1818,6 +1818,7 @@
 
   // extension/src/background/browser_upload.ts
   var BROWSER_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
+  var BROWSER_UPLOAD_IMAGE_MIN_BYTES = 2e4;
   var BROWSER_UPLOAD_FETCH_TIMEOUT_MS = 45e3;
   var BROWSER_UPLOAD_POST_TIMEOUT_MS = 65e3;
   var BROWSER_UPLOAD_ATTEMPT_LIMIT_BY_PLATFORM = {
@@ -2021,6 +2022,10 @@
         }
       }
       if (!blob) return { ok: false, reason: swFailureReason || "fetch_failed" };
+      const isImage = String(item.content_type || "").toLowerCase() === "photo" || /^image\//i.test(String(mimeType || ""));
+      if (isImage && blob.size < BROWSER_UPLOAD_IMAGE_MIN_BYTES) {
+        return { ok: false, skipped_below_min: true, reason: "below_image_min", bytes: blob.size };
+      }
       const payload = withExtensionVersion({
         platform,
         username: msg.username,
@@ -2080,17 +2085,26 @@
   async function uploadBrowserMediaCandidates(base, msg, items, senderTabId = null) {
     const candidates = prioritizeBrowserUploadCandidates(items);
     const limit = browserUploadAttemptLimit(msg.platform || "instagram");
-    const activeCandidates = candidates.slice(0, limit);
-    const deferredCandidates = candidates.slice(limit);
+    const scanWindow = candidates.slice(0, limit * 3);
+    const deferredCandidates = candidates.slice(limit * 3);
     let accepted = 0;
     let saved = 0;
     let deduped = 0;
     let attempted = 0;
+    let skipped = 0;
     const failures = {};
     const failedCandidates = [];
-    for (const item of activeCandidates) {
-      attempted++;
+    for (const item of scanWindow) {
+      if (attempted >= limit) {
+        deferredCandidates.push(item);
+        continue;
+      }
       const result = await uploadMediaViaBrowser(base, msg, item, senderTabId);
+      if (result && result.skipped_below_min) {
+        skipped++;
+        continue;
+      }
+      attempted++;
       if (result.ok) {
         accepted += Number(result.accepted || 1);
         saved += Number(result.saved || 0);
@@ -2118,7 +2132,7 @@
       if (Object.keys(failures).length) await log("warn", `browser-upload misses: ${JSON.stringify(failures)}`);
     }
     if (failedCandidates.length) await recordBrowserMediaCandidateResults(base, msg, failedCandidates);
-    return { attempted, deferred: deferredCandidates.length, stored: accepted, accepted, saved, deduped, failures };
+    return { attempted, skipped, deferred: deferredCandidates.length, stored: accepted, accepted, saved, deduped, failures };
   }
   function hasActiveBrowserMediaRevisit(items) {
     return (items || []).some((it) => {
