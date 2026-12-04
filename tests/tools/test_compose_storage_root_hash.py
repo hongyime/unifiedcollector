@@ -27,7 +27,14 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # Reviewed Compose state after the source-health/capture rollout and Snapchat
 # native-public recovery. Further Compose changes must update this guard in the
 # same reviewed commit.
-FROZEN_COMPOSE_SHA256 = "1552d88fef27742f77764b31dfb95b3957967b15edf86896445a6f68c5c6486f"
+# Reconciled 2026-12-04: the frozen hash had gone stale against several reviewed
+# commits that tuned env only (Strava per-cycle cap, website timeout/retry +
+# per-domain politeness knobs, Telegram priority-accounts/DLQ consumer settings,
+# UC_EXTENSION_EXPECTED_VERSION 1.23.126->1.23.128). Full `git diff` audited:
+# env values + a comment only -- no command/port/volume/image/storage-root change
+# (the sg-ultra default is unchanged). Re-froze to the current reviewed state so
+# the guard again catches the next unreviewed byte change.
+FROZEN_COMPOSE_SHA256 = "5094329dab8df6b6e659fae76bd3af6a7cfb22e18a2b0b604f11b9e3e4425757"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

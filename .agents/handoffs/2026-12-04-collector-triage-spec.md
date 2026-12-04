@@ -133,18 +133,18 @@ collector's WhatsApp-Web bridge sessions. No code change. Once paired, confirm
   `src/collectors/snapchat/__init__.py` accepts both shapes. Container restarted; healthy
   (13 stories/10m post-restart). NB: per-profile `items:0` is mostly legitimate (profiles
   with no active/unexpired public story at scrape time), not a bug.
-- **SC-3 YouTube community — DIAGNOSED, fix needs a policy call (NOT yet applied).** The
-  endpoint/extraction works live (browse POST returns 12 `postRenderer`). Root cause is
-  starvation, not drift: the bounded 15-ch/cycle community sweep sits at the TAIL of
-  `collect()`, after a per-target yt-dlp loop that gets ~820 targets/cycle and never
-  finishes before the collector recycles — so the tail (enrichment AND community) is never
-  reached. `last_community_scan_at` froze exactly 2026-10-21. Moving the sweep to the front
-  fixes it BUT inverts an explicitly documented+tested "freshness-first" priority policy
-  (`test_collect_runs_targets_before_enrichment_and_discovery` asserts target→enrich→
-  community order). That inversion is Bryan's call. Recommended options:
-  (a) time-box the per-target loop so the tail always runs; (b) run a starvation catch-up
-  (front-run community only when `last_community_scan_at` is older than a threshold);
-  (c) accept front-ordering and update the test. Reorder was reverted pending the decision.
+- **SC-3 YouTube community — FIXED (option a, time-box) & deployed.** Endpoint/extraction
+  works live (browse POST returns 12 `postRenderer`). Root cause was starvation, not drift:
+  the bounded 15-ch/cycle community sweep sits at the TAIL of `collect()`, after a per-target
+  yt-dlp loop handed ~492–1498 channels that never finishes before the collector recycles,
+  so the tail (enrichment AND community) was never reached (`last_community_scan_at` froze
+  exactly 2026-10-21). Fix keeps the documented+tested freshness-first order (no reorder, so
+  `test_collect_runs_targets_before_enrichment_and_discovery` still passes): a wall-clock
+  budget `YOUTUBE_TARGET_PHASE_MAX_SECONDS` (default 1800s, 0 disables) breaks the target
+  loop early so the bounded enrichment + community tail always runs each cycle; unprocessed
+  targets resume next cycle via the freshness ordering. Deployed via `docker restart
+  unifiedcollector_collector_youtube` (bind-mounted src); container healthy, collect cycle
+  started. First budget-triggered community pass expected ~30 min after restart.
 - **SC-4 WhatsApp — operator action.** Bridge waiting for QR pairing (no saved session
   creds). Bryan re-scans a fresh QR in Link WhatsApp; no code change.
 - **Side fix (test regressions from ca63d7fe):** the vault fail-closed default
@@ -156,12 +156,36 @@ collector's WhatsApp-Web bridge sessions. No code change. Once paired, confirm
   the DLQ pending-media count (download is mocked, so pending is 0). All collector/bridge/
   extension tests green. Production unaffected (env is set before the process imports).
 
+## Second pass (2026-12-04, "do all now") — follow-ups + pre-existing failures
+
+- **SC-1 FB residual confirmed negligible.** After a clean extension+tab reload, the clean
+  window showed 15 browser-upload successes (all dedup, static feed) vs **2** `invalid_media`
+  (down from ~105/3h). Earlier "didn't drop" reading was a stale pre-reload content script.
+  Remaining ~2/window are FB-video edge cases via url-ingest — minor follow-up, not the P0.
+- **SC-2 verified-exclusion deepened.** The shape fix alone pointed at the right object but
+  the flag *names* were wrong for Snapchat's current schema: verified/official profiles
+  (kyliejenner, nba) carry `badge: 1` on `publicProfileInfo`, not a `verified` bool. Added
+  `badge`/`official` to `_VERIFIED_FLAGS` (int-1 handling already present) so celebs/brands
+  are excluded again. Regression test added (3 shapes) in `test_native_platform_scrapers.py`.
+- **Pre-existing test failures (unrelated to collectors) — FIXED.**
+  - `test_source_controls_route::test_route_is_mounted`: this FastAPI build keeps each
+    `include_router()` as one `_IncludedRouter` entry (path=None), so the `app.routes` path
+    scan could never match though the route is live (401). Re-pointed the assertion at real
+    reachability, per the file's own docstring.
+  - `test_compose_storage_root_hash`: the frozen hash was stale vs several reviewed env-only
+    commits (Strava cap, website timeout/politeness, Telegram priority/DLQ, ext 1.23.126→128).
+    Audited full diff (env + a comment only; storage-root unchanged) and re-froze to current.
+- **Dependabot (7 alerts) — FIXED.** react-router 8.3.0→8.5.1 (6 alerts; within `^8.3.0`,
+  frontend rebuilt clean) and ws 8.21.0→8.23.1 in the whatsapp bridge (1 alert). 0 vulns after.
+
 ## Checklist
 
 - [x] SC-1 Facebook: route FB media bytes through browser transport; live-verified on CDP 9223
-- [x] SC-2 Snapchat: userProfile shape-drift fix (restores verified-exclusion + handle); restarted
-- [ ] SC-3 YouTube community: pick de-starvation approach (a/b/c above), then implement
+- [x] SC-2 Snapchat: userProfile shape-drift fix + `badge`/`official` verified flags + regression test
+- [x] SC-3 YouTube community: time-box budget so enrichment+community tail always runs; deployed
 - [ ] SC-4 WhatsApp: operator re-pairs QR (Bryan)
 - [x] Agent 7-item media/video/post restoration (4d1ee824, tests green, verified)
-- [ ] Full `pytest` green after SC-1/SC-2 code changes (running)
+- [x] Dashboard route + compose-hash pre-existing test failures fixed
+- [x] Dependabot react-router + ws security bumps
+- [ ] Full `pytest` green after second-pass changes (running)
 - [x] No stray files / secrets; `.agents/` carries no real hostname

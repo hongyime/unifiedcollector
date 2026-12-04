@@ -323,6 +323,17 @@ class YoutubeCollector(BaseCollector):
         self._transcript_lang = os.getenv("YOUTUBE_TRANSCRIPT_LANG", "en")
         self._max_comments = int(os.getenv("YOUTUBE_MAX_COMMENTS", "200"))
         self._enrich_batch_limit = int(os.getenv("YOUTUBE_ENRICH_BATCH_LIMIT", "10"))
+        # Wall-clock budget for the explicit-target phase of collect(). The target
+        # loop can be handed ~800+ channels/cycle; left unbounded it never finishes
+        # before the collector recycles, so the enrichment + community-posts tail
+        # that follows it is permanently starved (community froze 2026-10-21). When
+        # the budget is hit the loop yields early so the bounded tail always runs;
+        # unprocessed targets resume next cycle via the freshness ordering. 0 or
+        # negative disables the cap (restores the old drain-everything behaviour).
+        # 1800s (30m) keeps the target phase well under COLLECTOR_HANG_TIMEOUT
+        # (7200s) so the ~15-channel community sweep + bounded enrichment run every
+        # cycle (~2x/hour) instead of never; unprocessed targets resume next cycle.
+        self._target_phase_max_seconds = int(os.getenv("YOUTUBE_TARGET_PHASE_MAX_SECONDS", "1800"))
         # Wave 2 absorbed-from-toolkit settings
         self._subscription_cache_file = Path(
             os.getenv("YOUTUBE_SUBSCRIPTION_CACHE", "data/youtube_subscriptions.json")
@@ -482,9 +493,23 @@ class YoutubeCollector(BaseCollector):
             except Exception as e:
                 logger.warning("youtube: pre-cycle media backlog pass failed: %s", e)
 
+        _target_phase_deadline = (
+            time.monotonic() + self._target_phase_max_seconds
+            if self._target_phase_max_seconds > 0
+            else None
+        )
+        _targets_done = 0
         for target in targets:
             if self._stop.is_set(): break
+            if _target_phase_deadline is not None and time.monotonic() >= _target_phase_deadline:
+                logger.info(
+                    "YouTube: target-phase budget (%ds) reached after %d/%d targets; "
+                    "yielding to enrichment + community tail (rest resume next cycle)",
+                    self._target_phase_max_seconds, _targets_done, len(targets),
+                )
+                break
             logger.info("Collecting youtube/%s", target)
+            _targets_done += 1
             try:
                 result = await self._collect_channel(target) or {}
                 status = "completed"

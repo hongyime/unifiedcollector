@@ -77,7 +77,12 @@ def _test_jwt_secret(monkeypatch):
 
 
 def test_route_is_mounted():
-    assert any(getattr(route, "path", None) == _PATH for route in app.routes)
+    # This FastAPI build keeps each include_router() as a single _IncludedRouter
+    # entry in app.routes (path=None) rather than flattening it into per-path
+    # APIRoutes, so a `route.path == _PATH` scan can never match even though the
+    # route is live. Assert what "mounted" actually means per this file's
+    # docstring: the path resolves and is auth-gated (401), not a 404/SPA fallback.
+    assert TestClient(app).get(_PATH).status_code == 401
 
 
 def test_route_requires_a_token():

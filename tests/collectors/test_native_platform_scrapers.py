@@ -1234,6 +1234,32 @@ def test_snapchat_story_page_parser_emits_each_public_content_type():
     }
 
 
+@pytest.mark.parametrize(
+    "user_profile_json",
+    [
+        # Flat legacy shape with the current `badge` verified marker.
+        '{"publicProfileInfo":{"username":"alice","badge":1}}',
+        # Discriminated-union shape Snapchat shipped later: the verified marker
+        # lives on the object named by `$case`. Before the shape fix the parser
+        # read an empty dict here and the exclusion silently went dead.
+        '{"$case":"publicProfileInfo","publicProfileInfo":{"username":"alice","badge":1}}',
+        # `official` bool as an alternative marker.
+        '{"publicProfileInfo":{"username":"alice","official":true}}',
+    ],
+)
+def test_snapchat_parser_excludes_verified_public_profiles(user_profile_json):
+    html = (
+        '<script id="__NEXT_DATA__" type="application/json">{'
+        '"props":{"pageProps":{'
+        f'"userProfile":{user_profile_json},'
+        '"story":{"storyId":{"value":"s"},"snapList":[{"snapId":{"value":"snap"},'
+        '"snapUrls":{"mediaUrl":"https://cf-st.sc-cdn.net/story.mp4"}}]}'
+        '}}}</script>'
+    )
+    items = _extract_public_snap_items(html, "https://story.snapchat.com/@alice", "alice")
+    assert items == []
+
+
 @pytest.mark.asyncio
 async def test_snapchat_native_scrape_falls_back_to_public_add_page_on_story_404(monkeypatch):
     profile_html = '''<script id="__NEXT_DATA__" type="application/json">{

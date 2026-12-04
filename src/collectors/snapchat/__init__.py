@@ -43,7 +43,13 @@ _NEXT_DATA_RE = re.compile(r'<script[^>]*id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</
 _PUBLIC_PATH_RE = re.compile(r"^/(?:discover|spotlight|@[A-Za-z0-9._-]{1,100}|add/[A-Za-z0-9._-]{1,100}|profile/[A-Za-z0-9._-]{1,100})/?$")
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_PUBLIC_REDIRECTS = 5
-_VERIFIED_FLAGS = ("verified", "isVerified", "is_verified", "is_blue_verified")
+_VERIFIED_FLAGS = (
+    "verified", "isVerified", "is_verified", "is_blue_verified",
+    # Snapchat's current public-profile schema marks official/creator profiles
+    # with `badge` (int 1) and sometimes `official` (bool) rather than a
+    # `verified` flag; recognise both so celebrity/brand profiles stay excluded.
+    "badge", "official",
+)
 
 
 def _explicitly_verified(value: Any) -> bool:
