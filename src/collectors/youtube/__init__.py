@@ -541,22 +541,30 @@ class YoutubeCollector(BaseCollector):
         # backfill phases (which also paginate) are not cut short by it.
         self._target_phase_deadline = None
 
-        # Rich enrichment runs after explicit channel targets so the source obeys
-        # the shared priority policy instead of competing with freshness work.
-        if self._use_yt_dlp and (self._fetch_transcripts or self._fetch_comments_enabled) and not self._stop.is_set():
-            try:
-                logger.info("YouTube: running enrichment phase (limit=%d)", self._enrich_batch_limit)
-                await self._enrich_transcripts_and_comments(limit=self._enrich_batch_limit)
-            except Exception as e:
-                logger.error("YouTube: enrichment phase failed: %s", e, exc_info=True)
+        # Enrichment and community both run after the explicit-target phase, but
+        # they hit DIFFERENT endpoints (enrichment = slow, 429-prone yt-dlp;
+        # community = fast API/browse) and are independent, so run them
+        # CONCURRENTLY. Otherwise the fast community sweep is gated behind a
+        # ~40-min throttled enrichment pass and barely advances (community froze
+        # 2026-10-21). Each keeps its own error boundary.
+        async def _run_enrichment():
+            if self._use_yt_dlp and (self._fetch_transcripts or self._fetch_comments_enabled) and not self._stop.is_set():
+                try:
+                    logger.info("YouTube: running enrichment phase (limit=%d)", self._enrich_batch_limit)
+                    await self._enrich_transcripts_and_comments(limit=self._enrich_batch_limit)
+                except Exception as e:
+                    logger.error("YouTube: enrichment phase failed: %s", e, exc_info=True)
 
-        # Community posts — BOUNDED sweep (15 channels/cycle, oldest first), not
-        # per-channel (that was 492 fetches/cycle -> 50% CPU). Covers all over time.
-        if os.getenv("YOUTUBE_COMMUNITY_ENABLED", "true").lower() == "true":
-            try:
-                await self._community_pass(batch_size=int(os.getenv("YOUTUBE_COMMUNITY_BATCH", "15")))
-            except Exception as e:
-                logger.debug("youtube community pass failed: %s", e)
+        async def _run_community():
+            # BOUNDED sweep (15 channels/cycle, oldest first), not per-channel
+            # (that was 492 fetches/cycle -> 50% CPU). Covers all over time.
+            if os.getenv("YOUTUBE_COMMUNITY_ENABLED", "true").lower() == "true":
+                try:
+                    await self._community_pass(batch_size=int(os.getenv("YOUTUBE_COMMUNITY_BATCH", "15")))
+                except Exception as e:
+                    logger.debug("youtube community pass failed: %s", e)
+
+        await asyncio.gather(_run_enrichment(), _run_community())
 
         if self._profile_queue_enabled and not self._stop.is_set():
             try:

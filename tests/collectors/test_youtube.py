@@ -1082,7 +1082,11 @@ async def test_collect_runs_targets_before_enrichment_and_discovery(monkeypatch)
 
     await coll.collect(["UC1"])
 
-    assert events == [("target", "UC1"), ("enrich", "3"), ("community", "15")]
+    # Targets run first; enrichment and community now run CONCURRENTLY (gather),
+    # so community is never gated behind slow enrichment. Assert targets precede
+    # both and that both phases ran — order between the two is not significant.
+    assert events[0] == ("target", "UC1")
+    assert set(events[1:]) == {("enrich", "3"), ("community", "15")}
 
 
 # ── collect_subscriptions ────────────────────────────────────────────────
