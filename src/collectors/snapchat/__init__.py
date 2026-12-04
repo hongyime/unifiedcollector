@@ -261,10 +261,22 @@ def _extract_public_snap_items(html: str, target_url: str, username: str | None)
     # Normalize every public Snap separately so multi-Snap stories are not
     # collapsed to the first media URL.
     user_profile = page.get("userProfile") if isinstance(page.get("userProfile"), dict) else {}
-    profile_info = (
-        user_profile.get("publicProfileInfo")
-        if isinstance(user_profile.get("publicProfileInfo"), dict) else {}
-    )
+    # Snapchat moved the public-profile block from a flat `publicProfileInfo` to a
+    # discriminated union `{"$case": "<case>", "<case>": {...}}` (seen live
+    # 2026-12: `{"$case": "userInfo", "userInfo": {...}}`). Accept both shapes so
+    # username attribution and the verified-account exclusion keep working instead
+    # of silently reading an empty dict (which disabled the verified guard).
+    profile_info: dict[str, Any] = {}
+    for key in ("publicProfileInfo", "userInfo", "publicProfile"):
+        candidate = user_profile.get(key)
+        if isinstance(candidate, dict):
+            profile_info = candidate
+            break
+    case_key = user_profile.get("$case")
+    if not profile_info and isinstance(case_key, str):
+        candidate = user_profile.get(case_key)
+        if isinstance(candidate, dict):
+            profile_info = candidate
     if any(_explicitly_verified(obj) for obj in (user_profile, profile_info)):
         return []
     page_username = _public_profile_handle(profile_info, username)

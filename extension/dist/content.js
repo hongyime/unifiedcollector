@@ -4226,6 +4226,7 @@
     }
     function harvestDom(entity, { imgRe, junkRe, platform }) {
       const sink = makeSink();
+      const fbPhotoUpload = platform === "facebook" ? { browser_upload: true, browser_upload_only: true } : null;
       const exceedsPostEngagement = (node) => (platform === "facebook" || platform === "threads" || platform === "instagram") && postEngagementExceedsLimit(node && node.closest && node.closest('[data-pressable-container],[role="article"],article'));
       const insideVerifiedThreadPost = (node) => platform === "threads" && threadsVerifiedBadge(
         node && node.closest && node.closest('[data-pressable-container],[role="article"],article')
@@ -4246,6 +4247,7 @@
               url: u,
               entity_name: entity,
               kind: "post",
+              ...fbPhotoUpload || {},
               meta: {
                 dom_asset_role: "image",
                 post_url: domPostUrlForElement(im, platform)
@@ -4276,6 +4278,7 @@
               url: u,
               entity_name: entity,
               kind: "post",
+              ...fbPhotoUpload || {},
               meta: { dom_asset_role: "background_image", post_url: domPostUrlForElement(el, platform) }
             });
           }
@@ -4292,6 +4295,7 @@
             url: v.poster,
             entity_name: entity,
             kind: "post",
+            ...fbPhotoUpload || {},
             meta: { dom_asset_role: "video_poster", post_url: domPostUrlForElement(v, platform) }
           });
         videoUrlsFromElement(v).forEach((u) => {

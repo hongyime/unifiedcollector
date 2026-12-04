@@ -1824,7 +1824,7 @@
     instagram: 4,
     threads: 3,
     tiktok: 2,
-    facebook: 2,
+    facebook: 6,
     x: 1,
     lemon8: 1
   };

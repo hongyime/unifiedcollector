@@ -46,6 +46,27 @@ from src.collectors.telegram import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _telegram_tmp_vault(tmp_path, monkeypatch):
+    """Point the vault root at a real tmp dir for every telegram test.
+
+    The drive/vault default is now the fail-closed non-existent sentinel, so a
+    media-writing test that does not set its own VAULT_ROOT would hit "vault root
+    missing". Tests that set their own VAULT_ROOT override this (their
+    monkeypatch applies after this fixture's); the reserve-active test patches
+    the write gate directly, so a valid root here does not affect it.
+    """
+    auto_vault = tmp_path / "_auto_vault"
+    (auto_vault / "media").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tg_mod, "VAULT_ROOT", auto_vault, raising=False)
+    # BaseCollector sets self.drive_ok = check_drive() at construction; the
+    # no-arg default resolves the fail-closed /nonexistent sentinel, so history
+    # traversals would defer every media download to the DLQ. Treat the drive as
+    # present for unit tests (the blob write itself only needs VAULT_ROOT above).
+    monkeypatch.setattr("src.core.base_collector.check_drive", lambda *a, **k: True, raising=False)
+    yield
+
+
 # ── shared helpers ────────────────────────────────────────────────────────
 
 
@@ -85,7 +106,17 @@ class _FakePool:
         import uuid as _uuid
         self.conn = MagicMock()
         self.conn.execute = AsyncMock()
-        self.conn.fetchval = AsyncMock(return_value=True)
+
+        async def _smart_fetchval(sql, *args, **kwargs):
+            # These unit tests mock media downloads away, so the per-chat
+            # DLQ pending-media count must read 0 — the generic True default
+            # would make the post-traversal DLQ guard raise spuriously.
+            sql_lc = str(sql).lower()
+            if "dead_letter_queue" in sql_lc and "count(" in sql_lc:
+                return 0
+            return True
+
+        self.conn.fetchval = AsyncMock(side_effect=_smart_fetchval)
 
         async def _smart_fetchrow(sql, *args, **kwargs):
             # Default behaviour: return a fake-id row for the common lookup
@@ -2185,7 +2216,9 @@ async def test_download_media_refreshes_expired_file_reference(monkeypatch, tmp_
 @pytest.mark.asyncio
 async def test_media_downloads_respect_configured_concurrency(monkeypatch, tmp_path):
     monkeypatch.setenv("TELEGRAM_MEDIA_CONCURRENCY", "1")
-    monkeypatch.setattr(tg_mod, "VAULT_ROOT", tmp_path / "vault")
+    vault_root = tmp_path / "vault"
+    vault_root.mkdir()
+    monkeypatch.setattr(tg_mod, "VAULT_ROOT", vault_root)
     coll = _make_collector(monkeypatch)
     coll.insert_media_item = AsyncMock(return_value=True)
     coll.send_to_dlq = AsyncMock()

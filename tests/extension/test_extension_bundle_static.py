@@ -765,7 +765,10 @@ def test_browser_upload_attempt_limits_prioritize_video_platforms():
     assert re.search(r"instagram:\s*4", limits_block)
     assert re.search(r"threads:\s*3", limits_block)
     assert re.search(r"tiktok:\s*2", limits_block)
-    assert re.search(r"facebook:\s*2", limits_block)
+    # Facebook raised 2 -> 6: FB feed photos are now routed through the
+    # browser-upload transport (session-bound fbcdn URLs fail a server-side
+    # fetch), and a 2/cycle cap throttled photo-heavy feeds.
+    assert re.search(r"facebook:\s*6", limits_block)
     assert re.search(r"x:\s*1", limits_block)
 
 

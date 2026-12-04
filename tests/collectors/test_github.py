@@ -39,6 +39,13 @@ from src.core.spider_discover import EdgeFetchUnavailable, EdgeType
 def _isolate_drive(tmp_path, monkeypatch):
     """Redirect DRIVE_PATH so media_dir lands somewhere writable per-test."""
     monkeypatch.setenv("COLLECTOR_DRIVE_PATH", str(tmp_path))
+    # media_dir reads the DRIVE_PATH constant bound at import time, so setenv
+    # alone does not redirect it (it only "worked" before because the legacy
+    # default resolved to a writable relative path; the fail-closed /nonexistent
+    # default now makes that latent gap fatal). Patch the real constant and the
+    # drive-present check so media_dir and drive-gated paths work per-test.
+    monkeypatch.setattr("src.core.base_collector.DRIVE_PATH", str(tmp_path), raising=False)
+    monkeypatch.setattr("src.core.base_collector.check_drive", lambda *a, **k: True, raising=False)
     # Disable Tor so _make_client returns a vanilla httpx (we never call it
     # for real anyway, but we don't want it to import the proxy plumbing).
     monkeypatch.setenv("GITHUB_USE_TOR", "0")

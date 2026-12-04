@@ -36,6 +36,12 @@ from src.collectors.youtube import (
 def _isolate_drive(tmp_path, monkeypatch):
     """Redirect DRIVE_PATH and ensure yt-dlp probe doesn't actually run."""
     monkeypatch.setenv("COLLECTOR_DRIVE_PATH", str(tmp_path))
+    # BaseCollector.media_dir reads the DRIVE_PATH constant bound at import time,
+    # so setenv alone does not redirect it (it only "worked" before because the
+    # legacy default resolved to a writable relative path; the fail-closed
+    # /nonexistent default now makes that latent gap fatal). Patch the actual
+    # constant media_dir uses so the drive is genuinely isolated to tmp_path.
+    monkeypatch.setattr("src.core.base_collector.DRIVE_PATH", str(tmp_path), raising=False)
     # Pretend yt-dlp is installed — we never call it.
     monkeypatch.setattr(
         YoutubeCollector, "_check_yt_dlp",
