@@ -1,24 +1,39 @@
 # CURRENT TASK (2026-12-05): Fix all masked secondary-feed failures
 
-Full brief: `.agents/handoffs/2026-12-05-masked-feed-triage.md` (READ IT FIRST).
+Full brief: `.agents/handoffs/2026-12-05-masked-feed-triage.md`.
 
-A fine-comb freshness sweep found several SECONDARY feeds silently dead while
-their primaries are healthy (same pattern that hid YouTube enrichment). Fix all.
+FIXED + deployed this session (containers restarted 2026-12-05 ~01:10 UTC):
+- `d5ce577e` youtube transcripts/comments: root cause was NOT 429 — yt-dlp
+  --skip-download + vault cookies aborted rc=1 "Requested format is not
+  available" before writing .vtt/.info.json. Added --ignore-no-formats-error.
+- `97cbf4ee` strava_activity_comments: author nested at comment.athlete.id;
+  parser read flat athleteId -> 0 rows ever. New parse_activity_comment().
+- `90319ea4` snapchat highlights/spotlights: Snapchat profile pages dropped
+  __NEXT_DATA__ (~12-01); extractor returned [] for all. JSON-LD fallback.
+  Note: the old producers were mostly verified celebs, now excluded by policy
+  (04a1242a), so expect a low but non-zero rate.
+- Earlier: `a4237e7e` youtube community || enrichment; NordVPN split-tunnel.
 
-DONE this session (verify, don't redo):
-- `a4237e7e` youtube community ∥ enrichment (asyncio.gather) — community no
-  longer gated behind slow enrichment.
-- YouTube 429 FIXED via NordVPN split-tunnel (Bryan-authorized): allowlisted
-  Google's 131 goog.json IPv4 ranges so YouTube egresses the physical residential
-  ISP IP, not the 429-throttled NordVPN exit. Tailscale/SSH/RDP UNAFFECTED
-  (100.64.0.0/10 allowlisted, killswitch off). Reversible via `nordvpn allowlist remove`.
+ALSO FIXED (commits pending tests at time of writing; see git log):
+- instagram_comments: extension harvests the server-rendered first comments
+  page from /p/ pages the revisit loop already loads (zero extra requests);
+  bridge links comments across post-key shapes (bare pk vs pk_owner) and
+  stubs a missing post (ON CONFLICT DO NOTHING). LIVE: rows 2026-12-05.
+- tiktok_comments: one GET /api/comment/list/ per video page (skipped when
+  walled). LIVE: first rows ever 2026-12-05, all linked to tiktok_posts.
+- telegram_message_locations: backfill query timed out (seq scan 98s > 60s
+  pool timeout); ORDER BY partial-index key -> 50ms. Runs once per container
+  start (realtime mode blocks after), so it drains at restart/04:00 recycle.
 
-TODO (worklist in the handoff): (1) verify youtube transcripts/comments resume
-writing post-2026-12-05; (2) strava_activity_comments (0 ever — write-path bug?);
-(3) snapchat highlights/spotlights (per-profile scrape timeouts); (4)
-instagram_comments (dead 2026-09-02, extension→bridge); (5) tiktok_comments (0
-ever, maybe never wired); (6) telegram_message_locations (verify-only, likely
-legit no-data). whatsapp_messages = SC-4 QR, Bryan's action.
+OPEN FOR BRYAN (not changed — ban-risk trade-offs):
+- IG extension loop is ~100% media detail-revisits; per-profile deep pass
+  (profiles/tagged/follow graph) has not run since 2026-09-07. Also ~464
+  duplicate re-uploads/24h vs 55 new saves from revisits.
+- whatsapp: SC-4 QR re-pair (operator action).
+
+VERIFY NEXT: youtube_transcripts/comments + strava_activity_comments fresh
+rows after their next enrichment/page-scrape cycles; snapchat_highlights
+(depends on non-verified public producers being revisited).
 
 ---
 
