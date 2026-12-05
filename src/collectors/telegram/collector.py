@@ -1132,14 +1132,40 @@ class TelegramCollector(
                 self._location_backfill_loop(),
                 name="telegram-location-backfill",
             )
+            join_task = asyncio.create_task(
+                self._join_queue_loop(),
+                name="telegram-join-queue",
+            )
             try:
                 await self.collect_realtime()
             finally:
                 poll_vote_refresh_task.cancel()
                 location_task.cancel()
-                await asyncio.gather(poll_vote_refresh_task, location_task, return_exceptions=True)
+                join_task.cancel()
+                await asyncio.gather(poll_vote_refresh_task, location_task, join_task, return_exceptions=True)
         else:
             await self._refresh_poll_vote_batch()
+
+    async def _join_queue_loop(self) -> None:
+        """Re-run the invite-link join queue while parked in realtime mode.
+
+        It only ran in the one-shot startup pass, where the allowed spider
+        accounts were often still cooling down (debug-logged skip): no
+        link_approvals row was ever written and telegram_invite_visits went
+        stale on 2026-10-16 while 12k+ t.me links were discovered. Joins stay
+        bounded by the hourly join budget and per-cycle cap.
+        """
+        interval = max(300, int(os.getenv("TELEGRAM_JOIN_QUEUE_INTERVAL", "1800")))
+        while True:
+            await asyncio.sleep(interval)
+            if not self._group_join_enabled:
+                continue
+            try:
+                await self._process_join_queue()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("[telegram.join] join queue iteration failed", exc_info=True)
 
     async def _location_backfill_loop(self) -> None:
         """Keep extracting shared/live locations while parked in realtime mode.
@@ -4589,9 +4615,9 @@ class TelegramCollector(
         ]
         if not workers:
             if configured_workers:
-                logger.debug("telegram join queue skipped: allowed spider accounts are cooling down")
+                logger.info("telegram join queue skipped: allowed spider accounts are cooling down")
             elif self._spider_accounts:
-                logger.debug("telegram join queue skipped: no allowed spider workers connected")
+                logger.info("telegram join queue skipped: no allowed spider workers connected")
             return 0
 
         async with self.pool.acquire() as conn:

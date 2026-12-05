@@ -2704,3 +2704,27 @@ async def test_location_backfill_loop_runs_while_parked(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await coll._location_backfill_loop()
     assert calls == [500] and sleeps == [900]
+
+
+@pytest.mark.asyncio
+async def test_join_queue_loop_reruns_join_queue_while_parked(monkeypatch):
+    coll = _make_collector(monkeypatch)
+    coll._group_join_enabled = True
+    calls = []
+
+    async def _join():
+        calls.append(1)
+        return 0
+
+    coll._process_join_queue = _join
+    sleeps = []
+
+    async def _sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", _sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await coll._join_queue_loop()
+    assert calls == [1] and sleeps == [1800, 1800]
