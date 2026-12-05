@@ -2864,7 +2864,7 @@ class YoutubeCollector(BaseCollector):
             return
         channel_url = f"https://www.youtube.com/channel/{channel_id}/videos"
         async with managed_tempdir("yt_thumb_") as tmpdir:
-            extra: list[str] = ["--skip-download", "--playlist-end", "50"]
+            extra: list[str] = ["--skip-download", "--ignore-no-formats-error", "--playlist-end", "50"]
             extra.extend(_youtube_extractor_args())
             extra.extend(_youtube_request_args())
             if self._cookie_browser:
@@ -2976,6 +2976,11 @@ class YoutubeCollector(BaseCollector):
                 "--sub-lang", self._transcript_lang,
                 "--sub-format", "vtt",
                 "--skip-download", "--no-warnings",
+                # Metadata-only fetch: with authenticated cookies yt-dlp's format
+                # selection can find no playable format and abort rc=1 BEFORE
+                # writing subs ("Requested format is not available"). That killed
+                # every transcript since 2026-10-21. Formats are irrelevant here.
+                "--ignore-no-formats-error",
                 *_youtube_request_args(subtitles=True),
                 "-o", output_tmpl,
                 "--retries", "2", "--socket-timeout", "30",
@@ -3071,6 +3076,9 @@ class YoutubeCollector(BaseCollector):
                 "yt-dlp", "--js-runtime", "node",
                 "--write-comments", "--write-info-json",
                 "--skip-download", "--no-warnings",
+                # See _fetch_transcript: without this, format selection aborts
+                # before the .info.json (and its comments) is ever written.
+                "--ignore-no-formats-error",
                 *_youtube_extractor_args(
                     f"max_comments={self._max_comments},all,all,all",
                     "comment_sort=top",

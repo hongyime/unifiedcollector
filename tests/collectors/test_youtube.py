@@ -1035,6 +1035,32 @@ async def test_fetch_comments_records_author_edges_and_mentions(monkeypatch, tmp
     assert any("INSERT INTO youtube_profile_queue" in c.args[0] for c in calls)
 
 
+@pytest.mark.asyncio
+async def test_metadata_only_fetches_ignore_no_formats_error(monkeypatch):
+    """Transcript + comment fetches are --skip-download; with auth cookies yt-dlp
+    can find no playable format and abort rc=1 before writing subs/info.json
+    ("Requested format is not available"), silently killing both feeds."""
+    coll = _new_collector(monkeypatch)
+    coll.pool._conn.fetchrow = AsyncMock(return_value=None)
+    cmds = []
+
+    def _fake_run(cmd, *args, **kwargs):
+        cmds.append(cmd)
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.stderr = ""
+        return proc
+
+    monkeypatch.setattr(youtube_mod.subprocess, "run", _fake_run)
+    await coll._fetch_transcript("video-uuid", "VID123")
+    await coll._fetch_comments("video-uuid", "VID123")
+
+    assert len(cmds) == 2
+    for cmd in cmds:
+        assert "--skip-download" in cmd
+        assert "--ignore-no-formats-error" in cmd
+
+
 # ── collect() error path ─────────────────────────────────────────────────
 
 
