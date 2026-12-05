@@ -3405,38 +3405,79 @@
         };
       });
     }
-    const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done";
+    const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done_v2";
+    const TIKTOK_COMMENTS_REFETCH_MS = 12 * 60 * 60 * 1e3;
+    const TIKTOK_COMMENTS_MAX_PER_CYCLE = 6;
+    function tiktokCommentsDoneMap() {
+      let done = {};
+      try {
+        done = JSON.parse(localStorage.getItem(TIKTOK_COMMENTS_DONE_KEY) || "{}");
+      } catch (e) {
+        done = {};
+      }
+      return done && typeof done === "object" && !Array.isArray(done) ? done : {};
+    }
+    function tiktokCommentsClaim(videoId) {
+      const done = tiktokCommentsDoneMap();
+      const now = Date.now();
+      if (Number(done[videoId] || 0) > now - TIKTOK_COMMENTS_REFETCH_MS) return false;
+      done[videoId] = now;
+      const entries = Object.entries(done).filter(([, t]) => Number(t) > now - TIKTOK_COMMENTS_REFETCH_MS).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 500);
+      try {
+        localStorage.setItem(TIKTOK_COMMENTS_DONE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      } catch (e) {
+      }
+      return true;
+    }
+    async function fetchAndSendTikTokComments(videoId, surface) {
+      const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=0&aweme_id=" + encodeURIComponent(videoId);
+      const resp = await fetch(url, { credentials: "include" });
+      if (!resp.ok) {
+        clog("warn", `tiktok comments HTTP ${resp.status} for video ${videoId}`, "tiktok");
+        return 0;
+      }
+      const text = await resp.text();
+      if (!text) {
+        clog("warn", `tiktok comments empty body for video ${videoId}`, "tiktok");
+        return 0;
+      }
+      const comments = tiktokCommentsFromApi(JSON.parse(text));
+      if (!comments.length) return 0;
+      await send({ type: "comments", platform: "tiktok", post_id: videoId, comments, collection_surface: surface }, { timeoutMs: 2e4 });
+      clog("info", `tiktok \xB7 +${comments.length} comment(s) for video ${videoId}`, "tiktok");
+      return comments.length;
+    }
     async function sendTikTokVideoPageComments(owner) {
       try {
         const m = (location.pathname || "").match(/^\/@[^/?#]+\/video\/(\d{6,25})/);
         if (!m) return 0;
         const videoId = m[1];
         if (wallLeftMs("tiktok", owner) > 0) return 0;
-        let done = [];
-        try {
-          done = JSON.parse(sessionStorage.getItem(TIKTOK_COMMENTS_DONE_KEY) || "[]");
-        } catch (e) {
-          done = [];
-        }
-        if (!Array.isArray(done)) done = [];
-        if (done.includes(videoId)) return 0;
-        done.push(videoId);
-        try {
-          sessionStorage.setItem(TIKTOK_COMMENTS_DONE_KEY, JSON.stringify(done.slice(-200)));
-        } catch (e) {
-        }
-        const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=0&aweme_id=" + encodeURIComponent(videoId);
-        const resp = await fetch(url, { credentials: "include" });
-        if (!resp.ok) return 0;
-        const comments = tiktokCommentsFromApi(await resp.json());
-        if (!comments.length) return 0;
-        await send({ type: "comments", platform: "tiktok", post_id: videoId, comments, collection_surface: "detail_page" }, { timeoutMs: 2e4 });
-        clog("info", `tiktok \xB7 +${comments.length} comment(s) for video ${videoId}`, "tiktok");
-        return comments.length;
+        if (!tiktokCommentsClaim(videoId)) return 0;
+        return await fetchAndSendTikTokComments(videoId, "detail_page");
       } catch (e) {
         clog("warn", `TikTok video comments skipped: ${e && e.message ? e.message : e}`, "tiktok");
         return 0;
       }
+    }
+    async function sendTikTokPostComments(owner, posts, surface) {
+      let total = 0;
+      let fetched = 0;
+      const candidates = (Array.isArray(posts) ? posts : []).filter((p) => p && /^\d{6,25}$/.test(String(p.platform_post_id || "")) && Number(p.comments_count || 0) > 0).sort((a, b) => Number(b.comments_count || 0) - Number(a.comments_count || 0));
+      for (const post of candidates) {
+        if (fetched >= TIKTOK_COMMENTS_MAX_PER_CYCLE) break;
+        if (wallLeftMs("tiktok", owner) > 0) break;
+        const videoId = String(post.platform_post_id);
+        if (!tiktokCommentsClaim(videoId)) continue;
+        if (fetched) await sleep(jitter(1500));
+        fetched += 1;
+        try {
+          total += await fetchAndSendTikTokComments(videoId, surface);
+        } catch (e) {
+          clog("warn", `TikTok post comments skipped for ${videoId}: ${e && e.message ? e.message : e}`, "tiktok");
+        }
+      }
+      return total;
     }
     const tiktok = {
       id: "tiktok",
@@ -3550,6 +3591,7 @@
           for (const [postId, comments] of structuredCommentsByPost) {
             if (comments.length) await send({ type: "comments", platform: "tiktok", post_id: postId, comments, collection_surface: "following" });
           }
+          await sendTikTokPostComments(owner, structuredPosts, /\/following\/?$/.test(location.pathname) ? "following" : "detail_page");
         }
         const videoIds = [];
         const collectVideoIds = (obj, depth = 0) => {

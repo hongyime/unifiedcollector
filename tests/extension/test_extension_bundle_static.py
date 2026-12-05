@@ -1212,7 +1212,29 @@ def test_comment_harvesters_are_wired_into_the_content_bundle():
     assert "await sendTikTokVideoPageComments(owner);" in tiktok_cycle
     harvester = content.split("async function sendTikTokVideoPageComments", 1)[1].split('id: "tiktok",', 1)[0]
     assert 'wallLeftMs("tiktok", owner) > 0' in harvester
-    assert "/api/comment/list/" in harvester
+    assert "fetchAndSendTikTokComments(videoId" in harvester
+    assert "/api/comment/list/" in content.split("async function fetchAndSendTikTokComments", 1)[1]
+
+
+def test_tiktok_feed_posts_fetch_their_comments():
+    """Most TikTok posts arrive via /following item_list, never a video page,
+    so comments gated on /@x/video/ alone stayed near zero (9 rows / 6h vs 68
+    posts). Harvested posts with comments now fetch /api/comment/list/ too,
+    bounded per cycle, wall-aware, deduped across tab rotation."""
+    content = _read("extension/content.js")
+    helper = content.split("async function sendTikTokPostComments", 1)[1].split('id: "tiktok",', 1)[0]
+    assert "comments_count" in helper
+    assert 'wallLeftMs("tiktok", owner) > 0' in helper
+    assert "TIKTOK_COMMENTS_MAX_PER_CYCLE" in helper
+    assert "tiktokCommentsClaim(videoId)" in helper
+    claim = content.split("function tiktokCommentsClaim", 1)[1].split("async function fetchAndSendTikTokComments", 1)[0]
+    assert "localStorage" in claim
+    fetcher = content.split("async function fetchAndSendTikTokComments", 1)[1].split("async function sendTikTokVideoPageComments", 1)[0]
+    assert "/api/comment/list/" in fetcher
+    assert "msToken" not in fetcher
+    tiktok_cycle = content.split('id: "tiktok",', 1)[1].split("Queue video IDs", 1)[0]
+    send_posts = tiktok_cycle.split("TikTok posts to bridge", 1)[1]
+    assert "await sendTikTokPostComments(owner, structuredPosts," in send_posts
 
 
 def test_instagram_revisits_yield_the_next_cycle_to_normal_passes():
