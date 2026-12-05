@@ -1857,41 +1857,7 @@ class GithubCollector(BaseCollector):
                 processed_counter["n"] < batch_limit
                 and not self._stop.is_set()
             ):
-                async with self.pool.acquire() as conn:
-                    row = await conn.fetchrow(
-                        """
-                        UPDATE github_spider_queue
-                        SET status = 'processing', claim_token = $2, claimed_at = NOW(),
-                            lease_expires_at = NOW() + INTERVAL '30 minutes'
-                        WHERE id = (
-                            SELECT q.id
-                            FROM github_spider_queue q
-                            LEFT JOIN LATERAL (
-                                SELECT MIN(ap.tier) AS proximity_tier
-                                FROM account_proximity_cache ap
-                                WHERE ap.platform = 'github'
-                                  AND q.target_type = 'user'
-                                  AND ap.account_id = lower(q.target_identifier)
-                            ) prox ON TRUE
-                            WHERE (q.status = 'pending'
-                                   OR (q.status = 'processing' AND q.lease_expires_at <= NOW()))
-                              AND q.priority <= $1
-                            ORDER BY
-                                CASE
-                                    WHEN prox.proximity_tier IN (1, 2) THEN 2
-                                    WHEN prox.proximity_tier = 3 THEN 1
-                                    ELSE 0
-                                END DESC,
-                                q.priority ASC,
-                                q.collected_at ASC
-                            FOR UPDATE OF q SKIP LOCKED
-                            LIMIT 1
-                        )
-                        RETURNING id, target_type, target_identifier, priority, claim_token
-                        """,
-                        self._spider_depth,
-                        uuid4(),
-                    )
+                row = await self._claim_spider_row()
                 if not row:
                     logger.info(
                         "Spider drain worker=%d: queue empty or depth-exhausted",
@@ -1925,6 +1891,63 @@ class GithubCollector(BaseCollector):
                 dict(sorted(outcome_counts.items())),
             )
         return processed_counter["n"]
+
+    # Claim candidates, tried in order. The old single query LEFT JOINed the
+    # proximity cache onto every queue row and sorted 1.7M rows per claim
+    # (~12 s each). Proximity rows are looked up from the small cache side;
+    # everything else walks idx_github_spider_queue_pending_order.
+    _CLAIM_CANDIDATE_SQL = (
+        # 1. Close contacts (proximity tiers 1-3), nearest tier first.
+        """
+        SELECT q.id
+        FROM account_proximity_cache ap
+        JOIN github_spider_queue q
+          ON q.target_type = 'user' AND q.target_identifier = ap.account_id
+        WHERE ap.platform = 'github' AND ap.tier IN (1, 2, 3)
+          AND q.status = 'pending' AND q.priority <= $1
+        ORDER BY CASE WHEN ap.tier IN (1, 2) THEN 0 ELSE 1 END,
+                 q.priority ASC, q.collected_at ASC
+        FOR UPDATE OF q SKIP LOCKED
+        LIMIT 1
+        """,
+        # 2. Rows whose worker died mid-crawl (lease expired).
+        """
+        SELECT q.id
+        FROM github_spider_queue q
+        WHERE q.status = 'processing' AND q.lease_expires_at <= NOW()
+          AND q.priority <= $1
+        FOR UPDATE OF q SKIP LOCKED
+        LIMIT 1
+        """,
+        # 3. Everything else: shallowest first, oldest first.
+        """
+        SELECT q.id
+        FROM github_spider_queue q
+        WHERE q.status = 'pending' AND q.priority <= $1
+        ORDER BY q.priority ASC, q.collected_at ASC
+        FOR UPDATE OF q SKIP LOCKED
+        LIMIT 1
+        """,
+    )
+
+    async def _claim_spider_row(self):
+        """Claim the next queue row under a fenced 30-minute lease, or None."""
+        for candidate_sql in self._CLAIM_CANDIDATE_SQL:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    f"""
+                    UPDATE github_spider_queue
+                    SET status = 'processing', claim_token = $2, claimed_at = NOW(),
+                        lease_expires_at = NOW() + INTERVAL '30 minutes'
+                    WHERE id = ({candidate_sql})
+                    RETURNING id, target_type, target_identifier, priority, claim_token
+                    """,
+                    self._spider_depth,
+                    uuid4(),
+                )
+            if row:
+                return row
+        return None
 
     async def _finish_spider_row(self, row, status: str, *, requeue: bool = False) -> None:
         """Release a claimed row into ``status``, fenced by its claim token.

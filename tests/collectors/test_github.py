@@ -1307,3 +1307,20 @@ async def test_collect_drains_spider_queue_while_targets_run(monkeypatch):
 
     assert batches == [1]
     coll._run_quota_pusher_spider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_claim_tries_proximity_then_expired_then_ordered_backlog(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    row = {"id": uuid4()}
+    coll.pool._conn.fetchrow = AsyncMock(side_effect=[None, None, row])
+
+    assert await coll._claim_spider_row() is row
+
+    sqls = [c.args[0] for c in coll.pool._conn.fetchrow.await_args_list]
+    assert "account_proximity_cache" in sqls[0]
+    assert "lease_expires_at <= NOW()" in sqls[1]
+    assert "ORDER BY q.priority ASC, q.collected_at ASC" in sqls[2]
+    # No full-queue LEFT JOIN onto the proximity cache any more.
+    assert all("LEFT JOIN LATERAL" not in s for s in sqls)
+    assert all("FOR UPDATE OF q SKIP LOCKED" in s for s in sqls)
