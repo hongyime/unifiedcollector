@@ -1058,11 +1058,15 @@ async def claim_native_target(pool: Any, platform: str) -> dict[str, Any] | None
                        )
                      -- Give never-tried pending identities a first pass before
                      -- due retries, so repeated failures cannot starve a
-                     -- followed-identity candidate.
+                     -- followed-identity candidate. After that, oldest-due
+                     -- first: ordering by attempts here let a large backlog of
+                     -- due 'completed' refreshes (attempts=0) starve every
+                     -- due 'failed' retry (attempts>=1) indefinitely; the
+                     -- retry backoff is already encoded in next_visit_at.
                      ORDER BY due.priority DESC,
                               CASE WHEN due.status='pending' THEN 0 ELSE 1 END,
-                              due.attempts,
                               due.next_visit_at,
+                              due.attempts,
                               due.id
                      LIMIT 1
                      FOR UPDATE SKIP LOCKED

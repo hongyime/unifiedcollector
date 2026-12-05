@@ -277,6 +277,36 @@ async def test_browser_ingest_completes_only_with_current_token(_pg_pool, monkey
     assert row["status"] == "completed"
 
 
+async def test_due_failed_retry_is_not_starved_by_due_completed_refreshes(_pg_pool):
+    """Snapchat had ~2.4k due 'failed' rows (attempts=1) that were never
+    re-claimed because ~9k due 'completed' refreshes (attempts=0) always
+    sorted ahead of them. Oldest-due must win among non-pending rows."""
+    pool = _pg_pool
+    async with pool.acquire() as conn:
+        failed_id = await conn.fetchval(
+            """
+            INSERT INTO browser_native_scrape_queue
+                (platform, target_url, username, source, status, attempts, last_error, next_visit_at)
+            VALUES ('pinterest', 'https://www.pinterest.com/old/', 'old',
+                    'followed_handle_candidate', 'failed', 1, 'public_request_timeout',
+                    now() - interval '5 days')
+            RETURNING id
+            """
+        )
+        await conn.execute(
+            """
+            INSERT INTO browser_native_scrape_queue
+                (platform, target_url, username, source, status, attempts, next_visit_at)
+            VALUES ('pinterest', 'https://www.pinterest.com/fresh/', 'fresh',
+                    'followed_handle_candidate', 'completed', 0, now() - interval '1 hour')
+            """
+        )
+
+    claim = await claim_native_target(pool, "pinterest")
+    assert claim is not None
+    assert claim["id"] == failed_id
+
+
 async def test_browser_ingest_rejects_malformed_claim_token(_pg_pool, monkeypatch):
     pool = _pg_pool
     target_id = await _seed_target(pool)
