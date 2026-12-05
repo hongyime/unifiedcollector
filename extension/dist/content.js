@@ -641,6 +641,117 @@
     return secret ? { "X-UC-Bridge-Secret": secret } : {};
   }
 
+  // extension/src/shared/social_comments.ts
+  var MAX_WALK_DEPTH = 64;
+  function numOrNull(value) {
+    const n = typeof value === "string" ? Number(value) : value;
+    return typeof n === "number" && Number.isFinite(n) ? n : null;
+  }
+  function strOrNull(value) {
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+    return null;
+  }
+  function findCommentsMedia(root) {
+    const found = [];
+    const seen = /* @__PURE__ */ new WeakSet();
+    const visit = (node, depth) => {
+      if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH) return;
+      if (seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (const el of node) visit(el, depth + 1);
+        return;
+      }
+      const obj = node;
+      const media = obj.comments_media;
+      if (media && typeof media === "object" && media.comments_connection) {
+        found.push(media);
+      }
+      for (const key of Object.keys(obj)) visit(obj[key], depth + 1);
+    };
+    visit(root, 0);
+    return found;
+  }
+  function igCommentsFromJsonTexts(jsonTexts) {
+    const batches = /* @__PURE__ */ new Map();
+    for (const text of jsonTexts) {
+      if (typeof text !== "string" || !text.includes("comments_connection")) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      for (const media of findCommentsMedia(parsed)) {
+        const pk = String(media.id || media.pk || "").replace(/^POLARIS_/, "");
+        const ownerPk = strOrNull(media.user && (media.user.id || media.user.pk));
+        if (!/^\d+$/.test(pk) || !ownerPk || !/^\d+$/.test(ownerPk)) continue;
+        const postId = `${pk}_${ownerPk}`;
+        const edges = media.comments_connection && Array.isArray(media.comments_connection.edges) ? media.comments_connection.edges : [];
+        const rows = batches.get(postId) || /* @__PURE__ */ new Map();
+        for (const edge of edges) {
+          const node = edge && edge.node;
+          if (!node || typeof node !== "object") continue;
+          const cid = strOrNull(node.pk || node.id);
+          const body = typeof node.text === "string" ? node.text : "";
+          if (!cid || !body.trim()) continue;
+          const user = node.user && typeof node.user === "object" ? node.user : {};
+          if (user.is_verified === true) continue;
+          const parent = strOrNull(node.parent_comment_id);
+          rows.set(cid, {
+            platform_comment_id: cid,
+            author_username: strOrNull(user.username),
+            author_platform_id: strOrNull(user.pk || user.id),
+            text: body,
+            like_count: numOrNull(node.comment_like_count),
+            created_at: numOrNull(node.created_at),
+            is_reply: Boolean(parent),
+            parent_comment_id: parent
+          });
+        }
+        if (rows.size) batches.set(postId, rows);
+      }
+    }
+    return [...batches].map(([post_id, rows]) => ({ post_id, comments: [...rows.values()] }));
+  }
+  function tiktokUserIsVerified(user) {
+    if (!user || typeof user !== "object") return false;
+    if (user.verified === true || user.is_verified === true) return true;
+    if (typeof user.custom_verify === "string" && user.custom_verify.trim()) return true;
+    if (typeof user.enterprise_verify_reason === "string" && user.enterprise_verify_reason.trim()) return true;
+    return Number(user.verification_type || 0) > 0;
+  }
+  function tiktokCommentsFromApi(data) {
+    const payload = data && typeof data === "object" ? data : {};
+    if (payload.status_code !== void 0 && Number(payload.status_code) !== 0) return [];
+    const list = Array.isArray(payload.comments) ? payload.comments : [];
+    const out = [];
+    for (const c of list) {
+      if (!c || typeof c !== "object") continue;
+      const cid = strOrNull(c.cid || c.comment_id);
+      const body = typeof c.text === "string" ? c.text : "";
+      if (!cid || !body.trim()) continue;
+      const user = c.user && typeof c.user === "object" ? c.user : {};
+      if (tiktokUserIsVerified(user)) continue;
+      const avatar = user.avatar_thumb;
+      const avatarUrl = typeof avatar === "string" ? avatar : avatar && Array.isArray(avatar.url_list) && typeof avatar.url_list[0] === "string" ? avatar.url_list[0] : null;
+      const replyTo = strOrNull(c.reply_id);
+      out.push({
+        platform_comment_id: cid,
+        author_username: strOrNull(user.unique_id || user.uniqueId),
+        author_nickname: strOrNull(user.nickname),
+        author_avatar_url: avatarUrl,
+        text: body,
+        like_count: numOrNull(c.digg_count),
+        reply_count: numOrNull(c.reply_comment_total),
+        parent_comment_id: replyTo && replyTo !== "0" ? replyTo : null,
+        created_at: numOrNull(c.create_time)
+      });
+    }
+    return out;
+  }
+
   // extension/src/content.ts
   (() => {
     const UC_CONTENT_VERSION = (() => {
@@ -2450,6 +2561,7 @@
         probe_reason: detailSink.items.length ? "detail_revisit_dom_media" : "detail_revisit_no_dom_media",
         probe_meta: { revisit_content_id: activeMediaRevisit.content_id }
       }, { timeoutMs: 45e3 });
+      await sendInstagramPageComments();
       await finishBrowserMediaRevisit(
         "instagram",
         activeMediaRevisit,
@@ -2458,6 +2570,22 @@
         username
       );
       return { observed: detailSink.items.length };
+    }
+    async function sendInstagramPageComments() {
+      try {
+        if (!/^\/(?:p|reel|reels|tv)\//i.test(location.pathname || "")) return 0;
+        const texts = Array.from(document.querySelectorAll('script[type="application/json"]')).map((el) => el.textContent || "").filter((t) => t.includes("comments_connection"));
+        let sent = 0;
+        for (const batch of igCommentsFromJsonTexts(texts)) {
+          await send({ type: "comments", platform: "instagram", post_id: batch.post_id, comments: batch.comments, collection_surface: "detail_page" }, { timeoutMs: 2e4 });
+          sent += batch.comments.length;
+        }
+        if (sent) clog("info", `instagram \xB7 +${sent} comment(s) from post page`, "instagram");
+        return sent;
+      } catch (e) {
+        clog("warn", `Instagram post-page comments skipped: ${e && e.message ? e.message : e}`, "instagram");
+        return 0;
+      }
     }
     function collectIgEmbeddedPostMedia(sink, username, activeMediaRevisit) {
       try {
@@ -3085,6 +3213,39 @@
         };
       });
     }
+    const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done";
+    async function sendTikTokVideoPageComments(owner) {
+      try {
+        const m = (location.pathname || "").match(/^\/@[^/?#]+\/video\/(\d{6,25})/);
+        if (!m) return 0;
+        const videoId = m[1];
+        if (wallLeftMs("tiktok", owner) > 0) return 0;
+        let done = [];
+        try {
+          done = JSON.parse(sessionStorage.getItem(TIKTOK_COMMENTS_DONE_KEY) || "[]");
+        } catch (e) {
+          done = [];
+        }
+        if (!Array.isArray(done)) done = [];
+        if (done.includes(videoId)) return 0;
+        done.push(videoId);
+        try {
+          sessionStorage.setItem(TIKTOK_COMMENTS_DONE_KEY, JSON.stringify(done.slice(-200)));
+        } catch (e) {
+        }
+        const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=0&aweme_id=" + encodeURIComponent(videoId);
+        const resp = await fetch(url, { credentials: "include" });
+        if (!resp.ok) return 0;
+        const comments = tiktokCommentsFromApi(await resp.json());
+        if (!comments.length) return 0;
+        await send({ type: "comments", platform: "tiktok", post_id: videoId, comments, collection_surface: "detail_page" }, { timeoutMs: 2e4 });
+        clog("info", `tiktok \xB7 +${comments.length} comment(s) for video ${videoId}`, "tiktok");
+        return comments.length;
+      } catch (e) {
+        clog("warn", `TikTok video comments skipped: ${e && e.message ? e.message : e}`, "tiktok");
+        return 0;
+      }
+    }
     const tiktok = {
       id: "tiktok",
       host: "www.tiktok.com",
@@ -3100,6 +3261,7 @@
           const scope = state2 && state2.__DEFAULT_SCOPE__;
           return scope && scope["webapp.app-context"] && scope["webapp.app-context"].user && scope["webapp.app-context"].user.uniqueId || state2 && state2.AppContext && state2.AppContext.user && state2.AppContext.user.uniqueId || "";
         });
+        await sendTikTokVideoPageComments(owner);
         let earlyTikTokApiData = null;
         if (/\/following\/?$/.test(location.pathname)) {
           const apiData = await fetchTikTokFollowingFeed(owner);

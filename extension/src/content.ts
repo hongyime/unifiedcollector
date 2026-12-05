@@ -38,6 +38,7 @@ import {
   nativePageUsername,
 } from "./native_scrapers.js";
 import { bridgeHeaders } from "./shared/ingest_client.js";
+import { igCommentsFromJsonTexts, tiktokCommentsFromApi } from "./shared/social_comments.js";
 
 
 (() => {
@@ -1903,6 +1904,7 @@ async function finishInstagramBrowserMediaRevisit(activeMediaRevisit, igOwner) {
     probe_reason: detailSink.items.length ? "detail_revisit_dom_media" : "detail_revisit_no_dom_media",
     probe_meta: { revisit_content_id: activeMediaRevisit.content_id },
   }, { timeoutMs: 45000 });
+  await sendInstagramPageComments();
   await finishBrowserMediaRevisit(
     "instagram",
     activeMediaRevisit,
@@ -1911,6 +1913,30 @@ async function finishInstagramBrowserMediaRevisit(activeMediaRevisit, igOwner) {
     username
   );
   return { observed: detailSink.items.length };
+}
+
+// Comments for the post page that is ALREADY loaded (zero extra requests).
+// The per-profile deep pass that used to call /api/v1/media/<id>/comments/ is
+// starved by detail revisits (instagram_comments dead since 2026-09-02), but
+// every revisit lands on a /p/ page whose first comments page is
+// server-rendered into application/json — harvest it there.
+async function sendInstagramPageComments() {
+  try {
+    if (!/^\/(?:p|reel|reels|tv)\//i.test(location.pathname || "")) return 0;
+    const texts = Array.from(document.querySelectorAll('script[type="application/json"]'))
+      .map((el) => el.textContent || "")
+      .filter((t) => t.includes("comments_connection"));
+    let sent = 0;
+    for (const batch of igCommentsFromJsonTexts(texts)) {
+      await send({ type: "comments", platform: "instagram", post_id: batch.post_id, comments: batch.comments, collection_surface: "detail_page" }, { timeoutMs: 20000 });
+      sent += batch.comments.length;
+    }
+    if (sent) clog("info", `instagram · +${sent} comment(s) from post page`, "instagram");
+    return sent;
+  } catch (e) {
+    clog("warn", `Instagram post-page comments skipped: ${e && e.message ? e.message : e}`, "instagram");
+    return 0;
+  }
 }
 
 function collectIgEmbeddedPostMedia(sink, username, activeMediaRevisit) {
@@ -2562,6 +2588,38 @@ function markBrowserMediaRevisitItems(platform, sink, active) {
     };
   });
 }
+// TikTok comments were never wired to a real source: item_list and the
+// rehydration state carry no comments, and the video page only calls
+// /api/comment/list/ when the comment panel is opened. On a video page, fetch
+// that first page once per video (one same-origin GET, as opening the panel
+// would) and send it. Skipped while TikTok is throttle-walled.
+const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done";
+async function sendTikTokVideoPageComments(owner) {
+  try {
+    const m = (location.pathname || "").match(/^\/@[^/?#]+\/video\/(\d{6,25})/);
+    if (!m) return 0;
+    const videoId = m[1];
+    if (wallLeftMs("tiktok", owner) > 0) return 0;
+    let done = [];
+    try { done = JSON.parse(sessionStorage.getItem(TIKTOK_COMMENTS_DONE_KEY) || "[]"); } catch (e) { done = []; }
+    if (!Array.isArray(done)) done = [];
+    if (done.includes(videoId)) return 0;
+    done.push(videoId);
+    try { sessionStorage.setItem(TIKTOK_COMMENTS_DONE_KEY, JSON.stringify(done.slice(-200))); } catch (e) {}
+    const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=0&aweme_id=" + encodeURIComponent(videoId);
+    const resp = await fetch(url, { credentials: "include" });
+    if (!resp.ok) return 0;
+    const comments = tiktokCommentsFromApi(await resp.json());
+    if (!comments.length) return 0;
+    await send({ type: "comments", platform: "tiktok", post_id: videoId, comments, collection_surface: "detail_page" }, { timeoutMs: 20000 });
+    clog("info", `tiktok · +${comments.length} comment(s) for video ${videoId}`, "tiktok");
+    return comments.length;
+  } catch (e) {
+    clog("warn", `TikTok video comments skipped: ${e && e.message ? e.message : e}`, "tiktok");
+    return 0;
+  }
+}
+
 const tiktok = {
   id: "tiktok", host: "www.tiktok.com", label: "TikTok",
   entity() { const m = location.pathname.match(/^\/@([^/?#]+)/); return m ? m[1] : "feed"; },
@@ -2575,6 +2633,8 @@ const tiktok = {
         || "";
     });
     
+    await sendTikTokVideoPageComments(owner);
+
     // EARLY API EXTRACTION: Extract posts from TikTok API BEFORE any blocking checks.
     // TikTok removed video data from embedded state (2026-11), so we must use the API.
     // This runs on /following pages regardless of sweep/revisit state.

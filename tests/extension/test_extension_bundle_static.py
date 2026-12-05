@@ -18,7 +18,9 @@ _BUNDLE_SIZE_BASELINE_BYTES = {
     # fetch now awaits bridgeHeaders(), which adds the storage read + header
     # spread to background.js.
     # Reset after adding resident feed DOM harvesting for Instagram and silent-zero yield detection
-    "content.js": 246_405,
+    # Reset after wiring IG post-page + TikTok video-page comment harvesting
+    # (shared/social_comments.ts; instagram_comments/tiktok_comments were dead).
+    "content.js": 276_760,
     # Reset after adding content_injection safety net + main-world blob: URL relay + upload prioritization
     "background.js": 155_772,
 }
@@ -1139,3 +1141,75 @@ def test_main_world_blob_relay_and_platform_fixes_bundled():
     assert "ures.core.screen_name" in inject
     assert "fetch_blob" in inject
     assert "silent_zero_candidates" in content
+
+
+def _run_social_comments(fn: str, arg) -> object:
+    """Import the pure TS module with Node's built-in type stripping."""
+    module = (ROOT / "extension/src/shared/social_comments.ts").as_uri()
+    script = (
+        "const [mod, fn, arg] = JSON.parse(process.argv[1]);"
+        "import(mod).then((m) => process.stdout.write(JSON.stringify(m[fn](arg))));"
+    )
+    result = subprocess.run(
+        ["node", "--no-warnings", "-e", script, json.dumps([module, fn, arg])],
+        capture_output=True, text=True, check=True, timeout=20,
+    )
+    return json.loads(result.stdout)
+
+
+def test_instagram_post_page_comments_parse_live_relay_shape():
+    """IG /p/ pages server-render comments under comments_media (2026-12-05);
+    the deep pass that fetched comments is starved by detail revisits, so
+    instagram_comments died 2026-09-02. Post id must match instagram_posts'
+    "<media_pk>_<owner_pk>" key so comments link to their post."""
+    node = {
+        "pk": "18000000000000001", "id": "18000000000000001", "text": "so good",
+        "created_at": 1796000000, "comment_like_count": 3, "parent_comment_id": None,
+        "user": {"pk": "111", "id": "111", "username": "friend", "is_verified": False},
+    }
+    verified = {**node, "pk": "18000000000000002", "id": "18000000000000002",
+                "user": {"pk": "222", "username": "celeb", "is_verified": True}}
+    blob = {"require": [["x", "y", None, [{"__bbox": {"result": {"data": {"comments_media": {
+        "id": "POLARIS_3890227435745144360", "user": {"id": "75047125914"},
+        "comments_connection": {"edges": [{"node": node}, {"node": verified}]},
+    }}}}}]]]}
+    out = _run_social_comments("igCommentsFromJsonTexts", [json.dumps(blob), "not json", "{}"])
+    assert out == [{
+        "post_id": "3890227435745144360_75047125914",
+        "comments": [{
+            "platform_comment_id": "18000000000000001", "author_username": "friend",
+            "author_platform_id": "111", "text": "so good", "like_count": 3,
+            "created_at": 1796000000, "is_reply": False, "parent_comment_id": None,
+        }],
+    }]
+
+
+def test_tiktok_comment_list_api_parse_live_shape():
+    """TikTok /api/comment/list/ is snake_case and avatar_thumb is an object;
+    verified/enterprise commenters are excluded like everywhere else."""
+    data = {"status_code": 0, "comments": [
+        {"cid": "761", "text": "nice", "create_time": 1796000000, "digg_count": 4,
+         "reply_comment_total": 1, "reply_id": "0",
+         "user": {"unique_id": "pal", "nickname": "Pal", "custom_verify": "",
+                  "enterprise_verify_reason": "",
+                  "avatar_thumb": {"url_list": ["https://p16.tiktokcdn.com/a.jpeg"]}}},
+        {"cid": "762", "text": "brand", "user": {"unique_id": "co", "enterprise_verify_reason": "Business"}},
+        {"cid": "763", "text": "  "},
+    ]}
+    assert _run_social_comments("tiktokCommentsFromApi", data) == [{
+        "platform_comment_id": "761", "author_username": "pal", "author_nickname": "Pal",
+        "author_avatar_url": "https://p16.tiktokcdn.com/a.jpeg", "text": "nice",
+        "like_count": 4, "reply_count": 1, "parent_comment_id": None, "created_at": 1796000000,
+    }]
+    assert _run_social_comments("tiktokCommentsFromApi", {"status_code": 10201, "comments": [data["comments"][0]]}) == []
+
+
+def test_comment_harvesters_are_wired_into_the_content_bundle():
+    content = _read("extension/content.js")
+    revisit = content.split("async function finishInstagramBrowserMediaRevisit", 1)[1].split("function collectIgEmbeddedPostMedia", 1)[0]
+    assert "await sendInstagramPageComments();" in revisit
+    tiktok_cycle = content.split('id: "tiktok",', 1)[1].split("EARLY API EXTRACTION", 1)[0]
+    assert "await sendTikTokVideoPageComments(owner);" in tiktok_cycle
+    harvester = content.split("async function sendTikTokVideoPageComments", 1)[1].split('id: "tiktok",', 1)[0]
+    assert 'wallLeftMs("tiktok", owner) > 0' in harvester
+    assert "/api/comment/list/" in harvester
