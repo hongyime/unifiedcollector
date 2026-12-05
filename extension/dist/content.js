@@ -4931,22 +4931,36 @@
     };
     const FB_WALK_EVERY = 4;
     const FB_RESERVED_PATHS = /* @__PURE__ */ new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
+    async function fbWalkGet(key, dflt) {
+      try {
+        const r = await chrome.storage.local.get(key);
+        return r[key] ?? dflt;
+      } catch (e) {
+        return dflt;
+      }
+    }
+    async function fbWalkSet(key, value) {
+      try {
+        await chrome.storage.local.set({ [key]: value });
+      } catch (e) {
+      }
+    }
     async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
       try {
         if (!isFeed) {
-          lsSet("uc_fb_walk_target", "");
+          await fbWalkSet("uc_fb_walk_target", "");
           clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
           await sleep(jitter(4e3));
           location.href = "https://www.facebook.com/";
           return true;
         }
         if (!isFeed || forcedRecovery) return false;
-        const n = Number(lsGet("uc_fb_walk_n", "0")) + 1;
-        lsSet("uc_fb_walk_n", String(n));
+        const n = Number(await fbWalkGet("uc_fb_walk_n", 0)) + 1;
+        await fbWalkSet("uc_fb_walk_n", n);
         if (n % FB_WALK_EVERY !== 0) return false;
         const resp = await send({ type: "getTargets", platform: "facebook" }) || [];
         const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || "") && !FB_RESERVED_PATHS.has(String(t.username).toLowerCase()));
-        let seen = lsGet("uc_fb_walk_seen", "").split(",").filter(Boolean);
+        let seen = String(await fbWalkGet("uc_fb_walk_seen", "")).split(",").filter(Boolean);
         let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
         if (!next) {
           seen = [];
@@ -4954,8 +4968,8 @@
         }
         if (!next) return false;
         seen.push(next);
-        lsSet("uc_fb_walk_seen", seen.slice(-300).join(","));
-        lsSet("uc_fb_walk_target", next);
+        await fbWalkSet("uc_fb_walk_seen", seen.slice(-300).join(","));
+        await fbWalkSet("uc_fb_walk_target", next);
         clog("info", `Facebook walk \u2192 visiting ${next} for its profile`, "facebook");
         await sleep(jitter(3e3));
         location.href = "https://www.facebook.com/" + encodeURIComponent(next);
@@ -5125,6 +5139,11 @@
         const person = this._isPerson();
         if (!person && !isFeed) {
           clog("info", "skip non-person Facebook surface " + entity, "facebook");
+          await sleep(jitter(2500));
+          const pageProfile = !this._isPerson() ? scrapeFacebookProfile(entity, false) : null;
+          if (pageProfile && pageProfile.display_name) {
+            sendSideEffect({ type: "profile", platform: "facebook", profile: pageProfile }, "facebook", `Facebook ${entity} non-person profile write`);
+          }
           await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
           if (!await facebookMaybeWalk(entity, isFeed, false)) {
             clog("info", `Facebook: non-person surface ${entity}, returning to feed`, "facebook");

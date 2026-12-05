@@ -1259,6 +1259,25 @@ def test_facebook_resident_tab_walks_one_person_profile_then_returns():
     assert "non-person surface" in fb
 
 
+def test_facebook_walk_state_survives_page_localstorage_eviction():
+    # facebook.com evicts unknown localStorage keys, which reset the walk
+    # counter and seen-list; the state must live in extension storage.
+    content = _read("extension/content.js")
+    walk = content.split("async function facebookMaybeWalk", 1)[1].split("function facebookHandleFromLocation", 1)[0]
+    assert 'lsGet("uc_fb_walk' not in walk and 'lsSet("uc_fb_walk' not in walk
+    assert 'await fbWalkGet("uc_fb_walk_n"' in walk
+    assert 'await fbWalkSet("uc_fb_walk_seen"' in walk
+    assert "chrome.storage.local" in content.split("async function fbWalkGet", 1)[1][:200]
+
+
+def test_facebook_non_person_page_recorded_with_is_person_false():
+    content = _read("extension/content.js")
+    fb = content.split("const facebook = {", 1)[1].split("Strava route capture driver", 1)[0]
+    branch = fb.split("skip non-person Facebook surface", 1)[1].split("return { targets: 1, saved: 0, discovered: 0 };", 1)[0]
+    assert "scrapeFacebookProfile(entity, false)" in branch
+    assert "non-person profile write" in branch
+
+
 def test_x_profile_target_page_is_not_preempted_by_new_media_revisit():
     content = _read("extension/content.js")
     x_block = content.split("const x = {", 1)[1].split("const facebook = {", 1)[0] if "const facebook = {" in content.split("const x = {", 1)[1] else content.split("const x = {", 1)[1]

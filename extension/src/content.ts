@@ -4391,33 +4391,42 @@ const threads = {
 // person, capture that page, then go straight back to the feed.
 const FB_WALK_EVERY = 4;
 const FB_RESERVED_PATHS = new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
+// Walk state lives in extension storage: facebook.com evicts unknown
+// localStorage keys (seen: counter reset every few cycles, seen-list never
+// persisted), so the walk kept re-picking the same first target.
+async function fbWalkGet(key, dflt) {
+  try { const r = await chrome.storage.local.get(key); return r[key] ?? dflt; } catch (e) { return dflt; }
+}
+async function fbWalkSet(key, value) {
+  try { await chrome.storage.local.set({ [key]: value }); } catch (e) {}
+}
 async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
   try {
     // Any non-feed page is a one-shot capture: go back to the feed even if
     // the walk flag was lost (seen: tab parked on one page, re-capturing it
     // every 2 min).
     if (!isFeed) {
-      lsSet("uc_fb_walk_target", "");
+      await fbWalkSet("uc_fb_walk_target", "");
       clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
       await sleep(jitter(4000));
       location.href = "https://www.facebook.com/";
       return true;
     }
     if (!isFeed || forcedRecovery) return false;
-    const n = Number(lsGet("uc_fb_walk_n", "0")) + 1;
-    lsSet("uc_fb_walk_n", String(n));
+    const n = Number(await fbWalkGet("uc_fb_walk_n", 0)) + 1;
+    await fbWalkSet("uc_fb_walk_n", n);
     if (n % FB_WALK_EVERY !== 0) return false;
     const resp = (await send({ type: "getTargets", platform: "facebook" })) || [];
     const pool = (Array.isArray(resp) ? resp : (resp.targets || []))
       .map((t) => (typeof t === "string" ? { username: t } : t))
       .filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || "") && !FB_RESERVED_PATHS.has(String(t.username).toLowerCase()));
-    let seen = lsGet("uc_fb_walk_seen", "").split(",").filter(Boolean);
+    let seen = String(await fbWalkGet("uc_fb_walk_seen", "")).split(",").filter(Boolean);
     let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
     if (!next) { seen = []; next = pool.length ? pool[0].username : null; }
     if (!next) return false;
     seen.push(next);
-    lsSet("uc_fb_walk_seen", seen.slice(-300).join(","));
-    lsSet("uc_fb_walk_target", next);
+    await fbWalkSet("uc_fb_walk_seen", seen.slice(-300).join(","));
+    await fbWalkSet("uc_fb_walk_target", next);
     clog("info", `Facebook walk → visiting ${next} for its profile`, "facebook");
     await sleep(jitter(3000));
     location.href = "https://www.facebook.com/" + encodeURIComponent(next);
@@ -4599,6 +4608,14 @@ const facebook = {
     const person = this._isPerson();
     if (!person && !isFeed) {
       clog("info", "skip non-person Facebook surface " + entity, "facebook");
+      // Record Pages / non-person handles with is_person=false: keeps their
+      // public header data and drops them from the facebook walk pool, which
+      // otherwise re-picked the same Page every walk.
+      await sleep(jitter(2500));
+      const pageProfile = !this._isPerson() ? scrapeFacebookProfile(entity, false) : null;
+      if (pageProfile && pageProfile.display_name) {
+        sendSideEffect({ type: "profile", platform: "facebook", profile: pageProfile }, "facebook", `Facebook ${entity} non-person profile write`);
+      }
       await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
       if (!(await facebookMaybeWalk(entity, isFeed, false))) {
         // Parked on a settings/privacy/page surface: nothing to collect here.
