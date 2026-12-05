@@ -1067,3 +1067,212 @@ async def test_spider_claim_locks_only_queue_row(monkeypatch):
 
     claim_sql = coll.pool._conn.fetchrow.await_args.args[0]
     assert "FOR UPDATE OF q SKIP LOCKED" in claim_sql
+
+
+# ── queue drain robustness (2026-12-05 spider queue triage) ────────────────
+
+
+def _quiet_api(coll, monkeypatch):
+    coll._api_delay = 0
+    coll._quota.consume = AsyncMock()
+    sleeps: list[float] = []
+
+    async def sleep_event(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(github_mod, "sleep_rate_limit", sleep_event)
+    monkeypatch.setattr(github_mod, "record_rate_limit_event", AsyncMock())
+    return sleeps
+
+
+@pytest.mark.asyncio
+async def test_api_get_retries_5xx_then_returns_response(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    sleeps = _quiet_api(coll, monkeypatch)
+    ok = _make_response(status=200, json_body=[])
+    http = MagicMock()
+    http.get = AsyncMock(side_effect=[_make_response(status=502), ok])
+
+    out = await coll._api_get(http, "https://api.github.com/repos/a/b/commits?page=6")
+
+    assert out is ok
+    assert http.get.await_count == 2
+    assert sleeps == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_api_get_skips_sub_endpoint_after_persistent_5xx(monkeypatch):
+    """A 5xx deep inside a repo used to raise and fail the whole spider row."""
+    monkeypatch.setenv("GITHUB_API_TRANSPORT_RETRIES", "1")
+    coll = _new_collector(monkeypatch)
+    _quiet_api(coll, monkeypatch)
+    http = MagicMock()
+    bad = _make_response(status=500)
+    bad.raise_for_status = MagicMock(side_effect=AssertionError("must not raise"))
+    http.get = AsyncMock(return_value=bad)
+
+    out = await coll._api_get(http, "https://api.github.com/repos/a/b/commits?page=3")
+
+    assert out is None
+    assert http.get.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410, 451])
+async def test_api_get_primary_gone_raises_terminal(monkeypatch, status):
+    coll = _new_collector(monkeypatch)
+    _quiet_api(coll, monkeypatch)
+    http = MagicMock()
+    http.get = AsyncMock(return_value=_make_response(status=status))
+
+    with pytest.raises(github_mod.GithubTargetUnavailable) as info:
+        await coll._api_get(http, "https://api.github.com/users/ghost", primary=True)
+    assert info.value.status == status
+
+
+@pytest.mark.asyncio
+async def test_api_get_primary_rate_limit_is_retryable_not_done(monkeypatch):
+    """A rate-limited profile fetch used to return None, marking the row done."""
+    coll = _new_collector(monkeypatch)
+    _quiet_api(coll, monkeypatch)
+    coll._pats = ["a", "b"]
+    http = MagicMock()
+    http.get = AsyncMock(return_value=_make_response(
+        status=403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000"},
+    ))
+
+    with pytest.raises(github_mod.GithubRetryableError):
+        await coll._api_get(http, "https://api.github.com/users/octocat", primary=True)
+
+
+@pytest.mark.asyncio
+async def test_paginate_strips_nul_characters(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    _quiet_api(coll, monkeypatch)
+    http = MagicMock()
+    http.get = AsyncMock(return_value=_make_response(
+        status=200,
+        json_body=[{"commit": {"message": "fix\x00 it"}, "list": ["a\x00b"]}],
+    ))
+
+    rows = await coll._paginate(http, "https://api.github.com/repos/a/b/commits")
+
+    assert rows == [{"commit": {"message": "fix it"}, "list": ["ab"]}]
+
+
+def test_effective_enqueue_depth_follows_crawl_depth(monkeypatch):
+    monkeypatch.setenv("GITHUB_SPIDER_DEPTH", "4")
+    monkeypatch.setenv("GITHUB_SPIDER_ENQUEUE_MAX_DEPTH", "2")
+    coll = _new_collector(monkeypatch)
+
+    # Operator target crawl: edge priorities pass through.
+    assert coll._effective_enqueue_depth(1) == 1
+    assert coll._effective_enqueue_depth(2) == 2
+    assert coll._effective_enqueue_depth(3) is None  # past the fan-out cap
+
+    token = github_mod._SPIDER_ROW_DEPTH.set(1)
+    try:
+        # A commit author of a depth-1 user is depth 2, not depth 1.
+        assert coll._effective_enqueue_depth(1) == 2
+    finally:
+        github_mod._SPIDER_ROW_DEPTH.reset(token)
+
+    token = github_mod._SPIDER_ROW_DEPTH.set(2)
+    try:
+        assert coll._effective_enqueue_depth(1) is None
+    finally:
+        github_mod._SPIDER_ROW_DEPTH.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_enqueue_user_drops_past_depth_and_over_pending_cap(monkeypatch):
+    monkeypatch.setenv("GITHUB_SPIDER_MAX_PENDING", "100")
+    coll = _new_collector(monkeypatch)
+    conn = coll.pool._conn
+    conn.fetchval = AsyncMock(return_value=100)
+
+    token = github_mod._SPIDER_ROW_DEPTH.set(2)
+    try:
+        assert await coll._enqueue_user("deep-user", 1) is False
+    finally:
+        github_mod._SPIDER_ROW_DEPTH.reset(token)
+    # Backlog at the cap: depth-2 discoveries are dropped, depth-1 kept.
+    assert await coll._enqueue_user("fan-out", 2) is False
+    assert await coll._enqueue_user("direct", 1) is True
+    inserts = [c for c in conn.execute.await_args_list if "INSERT INTO github_spider_queue" in c.args[0]]
+    assert [c.args[1] for c in inserts] == ["direct"]
+
+
+def _claimed_row(target="octocat", depth=1):
+    return {"id": uuid4(), "target_type": "user", "target_identifier": target,
+            "priority": depth, "claim_token": uuid4()}
+
+
+async def _run_row(coll, monkeypatch, exc):
+    @asynccontextmanager
+    async def _lease(*a, **k):
+        yield
+
+    monkeypatch.setattr(github_mod, "maintain_legacy_spider_lease", _lease)
+    coll._collect_user = AsyncMock(side_effect=exc)
+    coll._enqueue_neighbors = AsyncMock(return_value=0)
+    row = _claimed_row()
+    outcome = await coll._process_spider_row(MagicMock(), 0, row, "user", "octocat", 1)
+    sql = coll.pool._conn.execute.await_args.args[0]
+    return outcome, sql
+
+
+@pytest.mark.asyncio
+async def test_spider_row_gone_is_terminal(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    outcome, sql = await _run_row(
+        coll, monkeypatch, github_mod.GithubTargetUnavailable(404, "u"))
+    assert outcome == "gone"
+    assert "status='gone'" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc", [
+    github_mod.GithubRetryableError("rate limited"),
+    github_mod.httpx.ConnectError("boom"),
+    OSError(-2, "Name or service not known"),
+])
+async def test_spider_row_transient_failure_is_requeued(monkeypatch, exc):
+    coll = _new_collector(monkeypatch)
+    outcome, sql = await _run_row(coll, monkeypatch, exc)
+    assert outcome == "pending"
+    assert "status='pending'" in sql
+    assert "collected_at = NOW()" in sql
+
+
+@pytest.mark.asyncio
+async def test_spider_row_unexpected_error_fails_and_done_sets_completion(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    outcome, sql = await _run_row(coll, monkeypatch, ValueError("bug"))
+    assert outcome == "failed"
+    assert "status='failed'" in sql
+
+    outcome, sql = await _run_row(coll, monkeypatch, None)
+    assert outcome == "done"
+    assert "status='done'" in sql
+    assert "claimed_at=NOW()" in sql
+    # Depth-1 row with enqueue cap 2 still fans out one hop.
+    coll._enqueue_neighbors.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_api_delay_paces_each_token_separately(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    sleeps = _quiet_api(coll, monkeypatch)
+    coll._api_delay = 2.0
+    coll._pats = ["a", "b", "c"]
+    http = MagicMock()
+    http.get = AsyncMock(return_value=_make_response(status=200, json_body={}))
+
+    for _ in range(3):
+        await coll._api_get(http, "https://api.github.com/users/x")
+    # Three tokens, one request each: nobody waits.
+    assert sleeps == []
+    await coll._api_get(http, "https://api.github.com/users/x")
+    # Back on token_1 immediately: it waits out the rest of its own window.
+    assert len(sleeps) == 1 and 1.5 < sleeps[0] <= 2.0

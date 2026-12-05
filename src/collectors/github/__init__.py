@@ -92,6 +92,7 @@ import os
 import re
 import time
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from uuid import UUID, uuid4
@@ -151,6 +152,71 @@ def _parse_iso(ts: Any) -> Optional[datetime]:
         return parsed
     except (ValueError, AttributeError):
         return None
+
+
+def _strip_nul(value: Any) -> Any:
+    """Recursively drop NUL characters from API payloads.
+
+    Postgres text and jsonb columns reject U+0000 ("invalid byte sequence for
+    encoding UTF8: 0x00"); a single commit message or issue body containing
+    one used to abort the whole user crawl and fail its spider row.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, dict):
+        return {k: _strip_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_nul(v) for v in value]
+    return value
+
+
+def _json(resp: Any) -> Any:
+    """``resp.json()`` with NUL characters stripped (see ``_strip_nul``)."""
+    return _strip_nul(resp.json())
+
+
+class GithubTargetUnavailable(Exception):
+    """The primary user/repo is permanently gone (404/410/451/blocked)."""
+
+    def __init__(self, status: int, url: str) -> None:
+        super().__init__(f"github target unavailable (HTTP {status}) for {url}")
+        self.status = status
+
+
+class GithubRetryableError(Exception):
+    """The primary fetch failed transiently (rate limit, 5xx, transport)."""
+
+
+# HTTP statuses retried with backoff before an endpoint is given up on.
+_RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504})
+# Primary-entity statuses meaning "this user/repo will never be fetchable".
+_TERMINAL_HTTP_STATUSES = frozenset({403, 404, 409, 410, 422, 451})
+
+# Depth of the spider-queue row being processed (0 = operator target, not a
+# spider row). Drives the per-row crawl budget and the depth of anything the
+# row enqueues.
+_SPIDER_ROW_DEPTH: ContextVar[int] = ContextVar("github_spider_row_depth", default=0)
+
+
+def _is_retryable_exception(exc: BaseException) -> bool:
+    """True for transient faults where retrying the queue row later can help."""
+    if isinstance(
+        exc, (GithubRetryableError, httpx.TransportError, OSError, asyncio.TimeoutError)
+    ):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code if exc.response is not None else None
+        return status in _RETRYABLE_HTTP_STATUSES or status == 429
+    # asyncpg connection-level faults (pool reset, server restart), matched by
+    # name so this module does not import asyncpg.
+    return type(exc).__name__ in {
+        "ConnectionDoesNotExistError",
+        "InterfaceError",
+        "CannotConnectNowError",
+        "TooManyConnectionsError",
+        "ConnectionFailureError",
+        "PostgresConnectionError",
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -238,7 +304,39 @@ class GithubCollector(BaseCollector):
         self._spider_queue_recovered = False
         self._spider_batch_size = int(os.getenv("GITHUB_SPIDER_BATCH_SIZE", "20"))
         self._spider_user_delay = float(os.getenv("GITHUB_SPIDER_USER_DELAY", "2.0"))
+        # Drain strategy (bounded fan-out). Rows deeper than this are never
+        # enqueued, whatever edge discovered them; the effective cap is also
+        # bounded by GITHUB_SPIDER_DEPTH.
+        self._spider_enqueue_max_depth = self._env_int_range(
+            "GITHUB_SPIDER_ENQUEUE_MAX_DEPTH", "2", lower=1, upper=10
+        )
+        # Once this many rows are pending, only depth-1 (direct) discoveries
+        # are still enqueued.
+        self._spider_max_pending = self._env_int_range(
+            "GITHUB_SPIDER_MAX_PENDING", "1800000", lower=0
+        )
+        self._spider_pending_cache: tuple[float, int] | None = None
+        # Per spider-row crawl budget (operator targets keep the full crawl).
+        self._spider_max_repos_per_user = self._env_int_range(
+            "GITHUB_SPIDER_MAX_REPOS_PER_USER", "10", lower=0, upper=1000
+        )
+        self._spider_content_max_depth = self._env_int_range(
+            "GITHUB_SPIDER_CONTENT_MAX_DEPTH", "1", lower=0, upper=10
+        )
+        self._spider_max_commits_per_repo = self._env_int_range(
+            "GITHUB_SPIDER_MAX_COMMITS_PER_REPO", "100", lower=1, upper=10000
+        )
+        self._spider_max_issues_per_repo = self._env_int_range(
+            "GITHUB_SPIDER_MAX_ISSUES_PER_REPO", "30", lower=0, upper=10000
+        )
+        self._spider_max_neighbors = self._env_int_range(
+            "GITHUB_SPIDER_MAX_NEIGHBORS", "300", lower=0, upper=100000
+        )
         self._api_delay = float(os.getenv("GITHUB_API_DELAY", "0.1"))
+        # GITHUB_API_DELAY paces each token separately: the rate limit is per
+        # token, so with N tokens rotating round-robin the pool can make N
+        # requests per delay window without any single token going faster.
+        self._pat_last_request_at: dict[str, float] = {}
         self._anonymous_api_delay = self._env_float_min(
             "GITHUB_ANONYMOUS_API_DELAY_SECONDS", "60", lower=0.0
         )
@@ -733,15 +831,30 @@ class GithubCollector(BaseCollector):
 
     # ---- low-level API -------------------------------------------------
 
+    def _pacing_delay(self, pat_account: str) -> float:
+        """Seconds to wait so this token keeps to one request per GITHUB_API_DELAY."""
+        if pat_account == "anonymous":
+            return max(self._api_delay, self._anonymous_api_delay)
+        if self._api_delay <= 0:
+            return 0.0
+        last = self._pat_last_request_at.get(pat_account)
+        if last is None:
+            return 0.0
+        return max(0.0, self._api_delay - (time.monotonic() - last))
+
     async def _api_get(
-        self, client: httpx.AsyncClient, url: str
+        self, client: httpx.AsyncClient, url: str, *, primary: bool = False
     ) -> httpx.Response | None:
         """One authenticated API GET with rate-limit accounting + PAT rotation.
 
-        Returns None on 404 / rate-limited / exhausted transport retry. Raises
-        on 5xx after retry. Mirrors the toolkit's ``_request`` but
-        delegates persistence to ``account_quota`` for cross-collector
-        observability.
+        Sub-endpoints (``primary=False``): returns None on 4xx, rate limit,
+        exhausted transport retry or 5xx after retry, so one flaky commits page
+        never aborts a whole user crawl.
+
+        The entity's own profile (``primary=True``): raises
+        ``GithubTargetUnavailable`` for permanently gone targets and
+        ``GithubRetryableError`` for transient failures, so the spider queue
+        can tell "dead" from "try later" instead of marking both done.
         """
         async with self._sem:
             transport_retries = self._api_transport_retries
@@ -749,15 +862,12 @@ class GithubCollector(BaseCollector):
             for attempt in range(1, attempts + 1):
                 pat, pat_account = await self._select_available_pat()
                 try:
-                    delay = (
-                        max(self._api_delay, self._anonymous_api_delay)
-                        if pat_account == "anonymous"
-                        else self._api_delay
-                    )
+                    delay = self._pacing_delay(pat_account)
                     if delay > 0:
                         await sleep_rate_limit(delay)
+                    if pat_account != "anonymous":
+                        self._pat_last_request_at[pat_account] = time.monotonic()
                     resp = await client.get(url, headers=self._headers_for_pat(pat))
-                    break
                 except httpx.TransportError as exc:
                     if attempt >= attempts:
                         logger.warning(
@@ -772,6 +882,10 @@ class GithubCollector(BaseCollector):
                             attempts=attempts,
                         )
                         self._tick_progress()
+                        if primary:
+                            raise GithubRetryableError(
+                                f"transport error {type(exc).__name__} on {url}"
+                            ) from exc
                         return None
                     delay = min(
                         self._api_transport_retry_max_delay,
@@ -786,6 +900,26 @@ class GithubCollector(BaseCollector):
                         delay,
                     )
                     await sleep_rate_limit(delay)
+                    continue
+                if resp.status_code in _RETRYABLE_HTTP_STATUSES and attempt < attempts:
+                    # GitHub 5xx on deep commit/issue pages is usually
+                    # transient; retry instead of failing the whole crawl.
+                    delay = min(
+                        self._api_transport_retry_max_delay,
+                        float(2 ** (attempt - 1)),
+                    )
+                    logger.info(
+                        "GitHub API HTTP %s on %s; retry %d/%d after %.1fs",
+                        resp.status_code,
+                        url,
+                        attempt,
+                        transport_retries,
+                        delay,
+                    )
+                    self.requests_made += 1
+                    await sleep_rate_limit(delay)
+                    continue
+                break
             self.requests_made += 1
             self._tick_progress()
             self._update_rate_limit(resp.headers)
@@ -864,6 +998,8 @@ class GithubCollector(BaseCollector):
                         int(wait),
                     )
                     await sleep_rate_limit(sleep_for)
+                if primary:
+                    raise GithubRetryableError(f"rate limited ({pat_account}) on {url}")
                 return None
             self._pat_rate_limit_streaks.pop(pat_account, None)
             if adaptive_delay > 0:
@@ -881,14 +1017,27 @@ class GithubCollector(BaseCollector):
                 and self._pats
             ):
                 self._rotate_pat()
-            if resp.status_code in (404, 409, 410, 422, 451):
-                if resp.status_code == 409:
+            status = resp.status_code
+            if status == 401:
+                logger.error("GitHub auth failed (401) for %s", url)
+                if primary:
+                    raise GithubRetryableError(f"auth failed (401) on {url}")
+                return None
+            if primary and status in _TERMINAL_HTTP_STATUSES:
+                raise GithubTargetUnavailable(status, url)
+            if status in (404, 409, 410, 422, 451):
+                if status == 409:
                     logger.debug("GitHub endpoint returned 409 empty/conflict for %s; skipping", url)
                 return None
-            if resp.status_code == 401:
-                logger.error("GitHub auth failed (401) for %s", url)
+            if status >= 400:
+                if primary:
+                    raise GithubRetryableError(f"HTTP {status} on {url}")
+                # A sub-endpoint (one commits page, one PR's reviews...) that
+                # still fails after retries is skipped, not fatal: aborting
+                # here used to fail the whole spider row and drop every other
+                # repo's data for that user.
+                logger.warning("GitHub API HTTP %s on %s; skipping endpoint", status, url)
                 return None
-            resp.raise_for_status()
             return resp
 
     def _update_rate_limit(self, headers) -> None:
@@ -948,7 +1097,7 @@ class GithubCollector(BaseCollector):
             resp = await self._api_get(client, page_url)
             if resp is None:
                 break
-            batch = resp.json()
+            batch = _json(resp)
             if not batch:
                 break
             results.extend(batch)
@@ -1018,7 +1167,7 @@ class GithubCollector(BaseCollector):
             resp = await self._api_get(client, f"{API_BASE}/users/{username}")
             if resp is None:
                 return None
-            user = resp.json()
+            user = _json(resp)
             await self._upsert_user(user)
             repos = await self._paginate(client, f"{API_BASE}/users/{username}/repos")
             for repo in repos:
@@ -1129,6 +1278,40 @@ class GithubCollector(BaseCollector):
                     logger.debug("contributor fetch failed for %s: %s", full_name, e)
         return {"repos": repos_n, "contributors_enqueued": contrib_n}
 
+    def _effective_enqueue_depth(self, priority: int) -> int | None:
+        """Queue depth for a discovery, or None when it is past the fan-out cap.
+
+        ``priority`` is the queue's depth column. Edges found while crawling a
+        spider row at depth d are at least d+1 hops from the operator targets,
+        whatever edge kind found them. Before this, every commit author of a
+        depth-3 user went in at depth 1, so depth never grew and the queue
+        fanned out without bound.
+        """
+        depth = max(1, int(priority or 1), _SPIDER_ROW_DEPTH.get() + 1)
+        if depth > min(self._spider_depth, self._spider_enqueue_max_depth):
+            return None
+        return depth
+
+    async def _spider_pending_over_cap(self) -> bool:
+        """True when the pending backlog is at GITHUB_SPIDER_MAX_PENDING (cached 10 min)."""
+        if not self._spider_max_pending or self.pool is None:
+            return False
+        now = time.monotonic()
+        cached = self._spider_pending_cache
+        if cached is None or now - cached[0] > 600:
+            try:
+                async with self.pool.acquire() as conn:
+                    count = int(await conn.fetchval(
+                        "SELECT COUNT(*) FROM github_spider_queue WHERE status = 'pending'",
+                        timeout=30,
+                    ) or 0)
+            except Exception as exc:  # noqa: BLE001 - keep the last known count
+                logger.debug("github pending-count lookup failed: %s", type(exc).__name__)
+                count = cached[1] if cached else 0
+            self._spider_pending_cache = (now, count)
+            cached = self._spider_pending_cache
+        return cached[1] >= self._spider_max_pending
+
     async def _enqueue_user(self, login: str, priority: int, source: str = "discovered") -> bool:
         """Insert a single user into the legacy spider queue.
 
@@ -1137,6 +1320,11 @@ class GithubCollector(BaseCollector):
         """
         login = (login or "").strip().lstrip("@").lower()
         if not self._is_human_login(login):
+            return False
+        priority = self._effective_enqueue_depth(priority)
+        if priority is None:
+            return False
+        if priority > 1 and await self._spider_pending_over_cap():
             return False
         try:
             async with self.pool.acquire() as conn:
@@ -1578,6 +1766,8 @@ class GithubCollector(BaseCollector):
                             await self._record_owner_follow_graph(client, target)
                         if self._spider_depth > 0:
                             await self._spider_social_graph(client, target)
+                except GithubTargetUnavailable as e:
+                    logger.info("github/%s unavailable (HTTP %s); skipping", target, e.status)
                 except Exception as e:
                     logger.error("Failed github/%s: %s", target, e, exc_info=True)
                     await self.send_to_dlq(target, target, str(e))
@@ -1636,6 +1826,7 @@ class GithubCollector(BaseCollector):
         batch_limit = int(batch_size if batch_size is not None else self._spider_batch_size)
         spider_concurrency = int(concurrency if concurrency is not None else os.getenv("GITHUB_SPIDER_CONCURRENCY", "4"))
         processed_counter = {"n": 0}
+        outcome_counts: dict[str, int] = {}
 
         async def _drain_worker(worker_id: int, client: httpx.AsyncClient):
             while (
@@ -1685,7 +1876,6 @@ class GithubCollector(BaseCollector):
                     return
                 processed_counter["n"] += 1
                 slot = processed_counter["n"]
-                qid = row["id"]
                 ttype = row["target_type"]
                 tid = row["target_identifier"]
                 depth = row["priority"] or 1
@@ -1694,48 +1884,10 @@ class GithubCollector(BaseCollector):
                     worker_id, ttype, tid, depth,
                     slot, batch_limit,
                 )
-                try:
-                    async with maintain_legacy_spider_lease(
-                        self.pool, "github_spider_queue", qid, row["claim_token"],
-                    ):
-                        if ttype == "user":
-                            await self._collect_user(client, tid)
-                            if depth < self._spider_depth:
-                                await self._enqueue_neighbors(client, tid, depth + 1)
-                        else:
-                            await self._collect_repo(client, tid)
-                    async with self.pool.acquire() as conn:
-                        await conn.execute(
-                            "UPDATE github_spider_queue SET status='done', claim_token=NULL, "
-                            "claimed_at=NULL, lease_expires_at=NULL "
-                            "WHERE id = $1 AND status = 'processing' AND claim_token = $2",
-                            qid, row["claim_token"],
-                        )
-                except Exception as e:
-                    # GitHub returns 403 (rate limit), 404/410 (gone), 409 (empty
-                    # repo), 451 (DMCA/unavailable), 422 routinely while spidering —
-                    # these are EXPECTED, not faults. Logging them at WARNING flooded
-                    # the logs and tripped the worker's fatal-spin self-heal into
-                    # needless ~45-min restarts. Demote expected HTTP errors to debug;
-                    # only warn on genuinely unexpected failures.
-                    status = getattr(getattr(e, "response", None), "status_code", None)
-                    if status in (401, 403, 404, 409, 410, 422, 451, 502, 503):
-                        logger.debug(
-                            "Spider drain w=%d skip %s/%s (HTTP %s)",
-                            worker_id, ttype, tid, status,
-                        )
-                    else:
-                        logger.warning(
-                            "Spider drain w=%d failed for %s/%s: %s",
-                            worker_id, ttype, tid, e,
-                        )
-                    async with self.pool.acquire() as conn:
-                        await conn.execute(
-                            "UPDATE github_spider_queue SET status='failed', claim_token=NULL, "
-                            "claimed_at=NULL, lease_expires_at=NULL "
-                            "WHERE id = $1 AND status = 'processing' AND claim_token = $2",
-                            qid, row["claim_token"],
-                        )
+                outcome = await self._process_spider_row(
+                    client, worker_id, row, ttype, tid, depth,
+                )
+                outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
                 await asyncio.sleep(self._spider_user_delay)
 
         async with self._make_client() as client:
@@ -1744,9 +1896,80 @@ class GithubCollector(BaseCollector):
                 return_exceptions=True,
             )
             logger.info(
-                "Spider drain tick complete: mode=%s processed=%d (workers=%d)",
+                "Spider drain tick complete: mode=%s processed=%d (workers=%d) outcomes=%s",
                 mode, processed_counter["n"], spider_concurrency,
+                dict(sorted(outcome_counts.items())),
             )
+
+    async def _finish_spider_row(self, row, status: str, *, requeue: bool = False) -> None:
+        """Release a claimed row into ``status``, fenced by its claim token.
+
+        ``claimed_at`` is kept on terminal rows as the completion time so
+        throughput (rows finished per hour) is measurable. A requeued row
+        moves to the back of its depth band (``collected_at = NOW()``) so a
+        flaky target cannot be re-claimed in a tight retry loop.
+        """
+        tail = ", collected_at = NOW()" if requeue else ""
+        claimed = "NULL" if requeue else "NOW()"
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                f"UPDATE github_spider_queue SET status='{status}', claim_token=NULL, "
+                f"claimed_at={claimed}, lease_expires_at=NULL{tail} "
+                "WHERE id = $1 AND status = 'processing' AND claim_token = $2",
+                row["id"], row["claim_token"],
+            )
+
+    async def _process_spider_row(
+        self, client: httpx.AsyncClient, worker_id: int, row, ttype: str, tid: str, depth: int,
+    ) -> str:
+        """Crawl one claimed queue row and record its outcome.
+
+        Outcomes: ``done``; ``gone`` (404/410/451 etc. on the user/repo itself,
+        terminal, never retried); ``pending`` (transient: rate limit, 5xx,
+        transport, DB connection; retried later from the back of the band);
+        ``failed`` (unexpected error, kept for inspection).
+        """
+        token = _SPIDER_ROW_DEPTH.set(max(1, depth))
+        try:
+            async with maintain_legacy_spider_lease(
+                self.pool, "github_spider_queue", row["id"], row["claim_token"],
+            ):
+                if ttype == "user":
+                    await self._collect_user(client, tid)
+                    if depth < min(self._spider_depth, self._spider_enqueue_max_depth):
+                        await self._enqueue_neighbors(client, tid, depth + 1)
+                else:
+                    await self._collect_repo(client, tid)
+            outcome = "done"
+        except GithubTargetUnavailable as e:
+            logger.info(
+                "Spider drain w=%d: %s/%s is gone (HTTP %s); marking terminal",
+                worker_id, ttype, tid, e.status,
+            )
+            outcome = "gone"
+        except Exception as e:
+            if _is_retryable_exception(e):
+                logger.info(
+                    "Spider drain w=%d: %s/%s transient failure (%s: %s); requeued",
+                    worker_id, ttype, tid, type(e).__name__, str(e)[:200],
+                )
+                outcome = "pending"
+            else:
+                logger.warning(
+                    "Spider drain w=%d failed for %s/%s: %s: %s",
+                    worker_id, ttype, tid, type(e).__name__, str(e)[:300],
+                )
+                outcome = "failed"
+        finally:
+            _SPIDER_ROW_DEPTH.reset(token)
+        try:
+            await self._finish_spider_row(row, outcome, requeue=outcome == "pending")
+        except Exception as e:  # noqa: BLE001 - the lease expiry reclaims it
+            logger.warning(
+                "Spider drain w=%d: could not record %s for %s/%s: %s",
+                worker_id, outcome, ttype, tid, type(e).__name__,
+            )
+        return outcome
 
     async def _enqueue_neighbors(
         self, client: httpx.AsyncClient, username: str, depth: int
@@ -1755,8 +1978,15 @@ class GithubCollector(BaseCollector):
             return 0
         added = 0
         for endpoint in ("followers", "following"):
+            # Capped for spider rows: a popular account has 100k+ followers
+            # (1000+ pages) and the queue cannot drain that many anyway.
+            # Operator targets keep their full lists.
             users = await self._paginate(
-                client, f"{API_BASE}/users/{username}/{endpoint}"
+                client,
+                f"{API_BASE}/users/{username}/{endpoint}",
+                max_items=(
+                    self._spider_max_neighbors if _SPIDER_ROW_DEPTH.get() > 0 else None
+                ),
             )
             edge_type = "follower" if endpoint == "followers" else "following"
             for u in users:
@@ -1862,10 +2092,17 @@ class GithubCollector(BaseCollector):
         return counts
 
     async def _collect_user(self, client: httpx.AsyncClient, username: str):
-        resp = await self._api_get(client, f"{API_BASE}/users/{username}")
+        """Collect a user's profile, avatar, repos and repo content.
+
+        Raises ``GithubTargetUnavailable`` / ``GithubRetryableError`` when the
+        profile itself cannot be fetched (callers decide what that means).
+        Spider rows (``_SPIDER_ROW_DEPTH`` > 0) get a bounded crawl: the
+        most recently pushed repos only, and repo content only near the seed.
+        """
+        resp = await self._api_get(client, f"{API_BASE}/users/{username}", primary=True)
         if resp is None:
             return
-        user = resp.json()
+        user = _json(resp)
         uid = str(user["id"])
         login = user["login"]
 
@@ -1880,54 +2117,84 @@ class GithubCollector(BaseCollector):
         await self._upsert_user(user)
 
         if user.get("avatar_url"):
-            avatar_url = user["avatar_url"]
-            if self._avatar_size:
-                sep = "&" if "?" in avatar_url else "?"
-                avatar_url = f"{avatar_url}{sep}s={self._avatar_size}"
-            dest_dir = self.account_media_dir / "profiles"
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            changed, path = await self._photo_tracker.check_and_download(
-                avatar_url, uid, "github", dest_dir
-            )
-            if changed and path:
-                metadata = {"raw": user}
-                artifact_meta = self._photo_tracker.last_artifact_metadata()
-                if artifact_meta:
-                    metadata["vault_artifact"] = artifact_meta
-                await self.insert_media_item(
-                    entity_id=uid,
-                    entity_name=login,
-                    content_type="profile_photo",
-                    content_id=f"avatar_{uid}",
-                    filename=path.name,
-                    file_path=str(path),
-                    file_size=path.stat().st_size,
-                    sha256=self.sha256_bytes(path.read_bytes()),
-                    metadata=metadata,
-                    source_url=self._build_github_source_url(login),
+            try:
+                await self._store_user_avatar(user, uid, login)
+            except Exception as exc:  # noqa: BLE001 - the avatar is best-effort
+                logger.warning(
+                    "github: avatar download failed for %s: %s", login, type(exc).__name__,
                 )
 
-        repos = await self._paginate(client, f"{API_BASE}/users/{username}/repos")
+        spider_depth = _SPIDER_ROW_DEPTH.get()
+        if spider_depth > 0:
+            repos = await self._paginate(
+                client,
+                f"{API_BASE}/users/{username}/repos?type=owner&sort=pushed",
+                max_items=self._spider_max_repos_per_user,
+            )
+            collect_content = spider_depth <= self._spider_content_max_depth
+        else:
+            repos = await self._paginate(client, f"{API_BASE}/users/{username}/repos")
+            collect_content = True
         for repo in repos:
             if self._stop.is_set():
                 break
             await self._upsert_repo(repo)
+            if not collect_content:
+                continue
             # FAMOUS-FILTER: upsert the repo row (metadata) but collect NO content
             # from repos at/above the star cap.
             if self._famous_star_cap and int(repo.get("stargazers_count", 0) or 0) >= self._famous_star_cap:
                 logger.info("github: skipping famous repo %s (%s stars >= cap %d)",
                             repo.get("full_name"), repo.get("stargazers_count"), self._famous_star_cap)
                 continue
-            await self._collect_repo_content(
-                client, repo["full_name"], uid, login, repo.get("id"))
+            try:
+                await self._collect_repo_content(
+                    client, repo["full_name"], uid, login, repo.get("id"))
+            except Exception as exc:
+                if _is_retryable_exception(exc):
+                    raise
+                # One repo's bad row must not throw away the rest of the user.
+                logger.warning(
+                    "github: repo content failed for %s: %s: %s",
+                    repo.get("full_name"), type(exc).__name__, str(exc)[:200],
+                )
 
         await self.checkpoint.save_progress(username)
 
+    async def _store_user_avatar(self, user: dict, uid: str, login: str) -> None:
+        """Download the profile photo when it changed and record it as media."""
+        avatar_url = user["avatar_url"]
+        if self._avatar_size:
+            sep = "&" if "?" in avatar_url else "?"
+            avatar_url = f"{avatar_url}{sep}s={self._avatar_size}"
+        dest_dir = self.account_media_dir / "profiles"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        changed, path = await self._photo_tracker.check_and_download(
+            avatar_url, uid, "github", dest_dir
+        )
+        if changed and path:
+            metadata = {"raw": user}
+            artifact_meta = self._photo_tracker.last_artifact_metadata()
+            if artifact_meta:
+                metadata["vault_artifact"] = artifact_meta
+            await self.insert_media_item(
+                entity_id=uid,
+                entity_name=login,
+                content_type="profile_photo",
+                content_id=f"avatar_{uid}",
+                filename=path.name,
+                file_path=str(path),
+                file_size=path.stat().st_size,
+                sha256=self.sha256_bytes(path.read_bytes()),
+                metadata=metadata,
+                source_url=self._build_github_source_url(login),
+            )
+
     async def _collect_repo(self, client: httpx.AsyncClient, full_name: str):
-        resp = await self._api_get(client, f"{API_BASE}/repos/{full_name}")
+        resp = await self._api_get(client, f"{API_BASE}/repos/{full_name}", primary=True)
         if resp is None:
             return
-        repo = resp.json()
+        repo = _json(resp)
         await self._upsert_repo(repo)
         # FAMOUS-FILTER: skip content collection for repos at/above the star cap.
         if self._famous_star_cap and int(repo.get("stargazers_count", 0) or 0) >= self._famous_star_cap:
@@ -2000,6 +2267,21 @@ class GithubCollector(BaseCollector):
         max_issues = self._env_limit("GITHUB_MAX_ISSUES_PER_REPO")
         max_contributors = self._env_limit("GITHUB_MAX_CONTRIBUTORS_PER_REPO")
         weak_fanout_limit = self._env_limit("GITHUB_MAX_WEAK_FANOUT_PER_REPO", "500")
+        collect_branch_commits = (
+            os.getenv("GITHUB_COLLECT_BRANCH_COMMITS", "true").lower() == "true"
+        )
+        collect_weak_fanout = True
+        if _SPIDER_ROW_DEPTH.get() > 0:
+            # Spider rows get a bounded crawl: default-branch history and
+            # recent issues only. Branch walks and stargazer/fork/watcher
+            # fan-out are what made one spider user cost thousands of calls.
+            max_commits = min(max_commits or self._spider_max_commits_per_repo,
+                              self._spider_max_commits_per_repo)
+            max_issues = min(max_issues or self._spider_max_issues_per_repo,
+                             self._spider_max_issues_per_repo)
+            max_contributors = min(max_contributors or 100, 100)
+            collect_branch_commits = False
+            collect_weak_fanout = False
         repo_owner = self._repo_owner(full_name) or login
 
         # Resolve the internal repo UUID for foreign-key linking. Prefer the
@@ -2036,10 +2318,10 @@ class GithubCollector(BaseCollector):
         # 1. README
         readme_resp = await self._api_get(client, f"{API_BASE}/repos/{full_name}/readme")
         if readme_resp:
-            readme = readme_resp.json()
+            readme = _json(readme_resp)
             content = base64.b64decode(readme.get("content", "")).decode(
                 "utf-8", "ignore"
-            )
+            ).replace("\x00", "")
             await self._upsert_readme(
                 repo_uuid,
                 content,
@@ -2054,7 +2336,7 @@ class GithubCollector(BaseCollector):
         for c in commits:
             await self._store_commit_and_edges(repo_uuid, full_name, repo_owner, c)
 
-        if os.getenv("GITHUB_COLLECT_BRANCH_COMMITS", "true").lower() == "true":
+        if collect_branch_commits:
             branches = await self._paginate(
                 client,
                 f"{API_BASE}/repos/{full_name}/branches",
@@ -2079,8 +2361,12 @@ class GithubCollector(BaseCollector):
                     )
 
         # 3. Issues and PRs (unbounded when GITHUB_MAX_ISSUES_PER_REPO=0/unset)
-        issues = await self._paginate(
-            client, f"{API_BASE}/repos/{full_name}/issues?state=all", max_items=max_issues
+        issues = (
+            await self._paginate(
+                client, f"{API_BASE}/repos/{full_name}/issues?state=all", max_items=max_issues
+            )
+            if max_issues != 0
+            else []
         )
         for i in issues:
             issue_uuid = await self._upsert_issue(repo_uuid, i)
@@ -2125,16 +2411,20 @@ class GithubCollector(BaseCollector):
                 raw_payload=i,
                 texts=(i.get("title"), i.get("body")),
             )
+            # The issues payload carries the comment count; skip the request
+            # for the (common) zero-comment issue.
+            has_comments = i.get("comments") is None or int(i.get("comments") or 0) > 0
             if issue_number is not None:
-                await self._collect_issue_comments(
-                    client,
-                    full_name,
-                    repo_uuid,
-                    issue_uuid,
-                    int(issue_number),
-                    source_login=issue_author or repo_owner,
-                    is_pr=is_pr,
-                )
+                if has_comments:
+                    await self._collect_issue_comments(
+                        client,
+                        full_name,
+                        repo_uuid,
+                        issue_uuid,
+                        int(issue_number),
+                        source_login=issue_author or repo_owner,
+                        is_pr=is_pr,
+                    )
                 if is_pr:
                     await self._collect_pr_reviews(
                         client,
@@ -2156,8 +2446,12 @@ class GithubCollector(BaseCollector):
         _skip_assets = full_name.lower() not in {f"{login.lower()}/{r}" for r in []} and login.lower() not in {
             os.getenv("GITHUB_ASSET_OWNER_LOGIN", "hongyime").lower()
         }
-        releases = await self._paginate(
-            client, f"{API_BASE}/repos/{full_name}/releases"
+        # Releases are only read for their assets, which are only downloaded
+        # for the asset owner's repos; skip the request everywhere else.
+        releases = (
+            []
+            if _skip_assets
+            else await self._paginate(client, f"{API_BASE}/repos/{full_name}/releases")
         )
         for release in releases:
             for asset in release.get("assets", []):
@@ -2207,7 +2501,8 @@ class GithubCollector(BaseCollector):
             except Exception as e:
                 logger.debug("contributor fetch failed for %s: %s", full_name, e)
 
-        await self._collect_weak_repo_fanout(client, full_name, repo_owner, weak_fanout_limit)
+        if collect_weak_fanout:
+            await self._collect_weak_repo_fanout(client, full_name, repo_owner, weak_fanout_limit)
 
     async def _collect_issue_comments(
         self,
