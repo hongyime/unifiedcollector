@@ -1959,6 +1959,23 @@
       return false;
     }
     const IG_APP_ID = "936619743392459";
+    const IG_GQL = {
+      storyReels: "39989351314045574",
+      // PolarisStoriesV3ReelPageStandaloneQuery
+      profile: "29367295022924226",
+      // PolarisProfilePageContentQuery
+      profilePosts: "40324269663887674",
+      // PolarisProfilePostsQuery
+      highlightsTray: "26970053832668570"
+      // PolarisProfileStoryHighlightsTrayContentQuery
+    };
+    function igRelayProviders(names) {
+      const out = {};
+      names.forEach((n) => {
+        out["__relay_internal__pv__Polaris" + n + "relayprovider"] = false;
+      });
+      return out;
+    }
     const SPIDER_FOLLOWS_PER_SIDE = 35;
     const IG_MAX_ITEMS = 180;
     function igStorySweepCap() {
@@ -2020,6 +2037,103 @@
       headers() {
         return { "x-ig-app-id": IG_APP_ID, "x-csrftoken": this.csrf(), "x-requested-with": "XMLHttpRequest" };
       },
+      // Since ~2026-10-16 the web REST endpoints the deep pass used 404 or 500
+      // (web_profile_info, feed/user, highlights_tray, reels_media). The web app
+      // reads the same data through persisted GraphQL queries; call those with
+      // the page's own fb_dtsg/lsd tokens. REST stays as the fallback.
+      _gqlTokens() {
+        const html = document.documentElement ? document.documentElement.innerHTML : "";
+        const dtsg = (html.match(/"DTSGInitialData",\[\],\{"token":"([^"]+)"/) || [])[1] || "";
+        const lsd = (html.match(/"LSD",\[\],\{"token":"([^"]+)"/) || [])[1] || "";
+        return { dtsg, lsd };
+      },
+      async gql(docId, friendlyName, variables) {
+        const { dtsg, lsd } = this._gqlTokens();
+        if (!dtsg) throw new Error("ig graphql: no fb_dtsg on page");
+        const body = new URLSearchParams({
+          doc_id: docId,
+          variables: JSON.stringify(variables),
+          fb_dtsg: dtsg,
+          lsd,
+          fb_api_caller_class: "RelayModern",
+          fb_api_req_friendly_name: friendlyName,
+          server_timestamps: "true"
+        });
+        const j = await fetchJson("https://www.instagram.com/api/graphql", {
+          method: "POST",
+          credentials: "include",
+          body,
+          headers: { ...this.headers(), "content-type": "application/x-www-form-urlencoded", "x-fb-lsd": lsd, "x-fb-friendly-name": friendlyName }
+        });
+        if (!j || !j.data) throw new Error("ig graphql " + friendlyName + ": " + JSON.stringify(j && j.errors || j).slice(0, 120));
+        return j.data;
+      },
+      // Same shape as the REST reels_media response ({reels: {<reel id>: reel}}).
+      async reelsMedia(reelIds, isHighlight = false) {
+        try {
+          const d = await this.gql(IG_GQL.storyReels, "PolarisStoriesV3ReelPageStandaloneQuery", {
+            reel_ids_arr: reelIds.map(String),
+            media_id: null,
+            is_highlight: isHighlight,
+            ...igRelayProviders(["CommunityNoteStoriesLabelEnabled"])
+          });
+          const list = d.xdt_api__v1__feed__reels_media && d.xdt_api__v1__feed__reels_media.reels_media || [];
+          const reels = {};
+          list.forEach((r) => {
+            if (r && r.id != null) reels[String(r.id)] = r;
+          });
+          return { reels };
+        } catch (e) {
+          if (e instanceof WallError) throw e;
+          const qs = reelIds.map((id) => "reel_ids=" + encodeURIComponent(id)).join("&");
+          return fetchJson("https://www.instagram.com/api/v1/feed/reels_media/?" + qs, { headers: this.headers(), credentials: "include" });
+        }
+      },
+      async _profilePostsPage(username, after) {
+        const d = await this.gql(IG_GQL.profilePosts, "PolarisProfilePostsQuery", {
+          data: { count: 12, include_reel_media_seen_timestamp: true, include_relationship_info: true, latest_besties_reel_media: true, latest_reel_media: true },
+          username,
+          ...after ? { after, first: 12 } : {},
+          ...igRelayProviders(["ProductTagIndicatorEnabled", "MultiCaptionCarouselEnabled", "ShortDramaEnabled", "SEOIsCrawler", "ThreadsStyleCommentsEnabled", "ReelsRecoDebugOverlayEnabled"])
+        });
+        return d.xdt_api__v1__feed__user_timeline_graphql_connection || null;
+      },
+      // Profile via the profile page's GraphQL query, normalized to the old
+      // web_profile_info shape (edge_* counts + first timeline page).
+      async _getProfileGql(username) {
+        const res = await fetch("https://www.instagram.com/" + encodeURIComponent(username) + "/", { credentials: "include" });
+        if (res.status === 429) throw new WallError("HTTP 429");
+        if (!res.ok) return null;
+        const pk = ((await res.text()).match(/"profile_id":"(\d+)"/) || [])[1];
+        if (!pk) return null;
+        await hsleep(2e3);
+        const d = await this.gql(IG_GQL.profile, "PolarisProfilePageContentQuery", {
+          id: pk,
+          enable_integrity_filters: true,
+          ...igRelayProviders(["CannesGuardianExperienceEnabled", "CASB976ProfileEnabled", "ProfileInformTreatmentBannerEnabled", "WebSchoolsEnabled", "ProfileRingsGradientEnabled", "DSA16EntrypointEnabled", "RepostsConsumptionEnabled", "ShortDramaEnabled"])
+        });
+        const u = d && d.user;
+        if (!u || !u.username) return null;
+        const user = {
+          ...u,
+          id: String(u.pk || u.id || pk),
+          _gql: true,
+          edge_followed_by: { count: u.follower_count ?? null },
+          edge_follow: { count: u.following_count ?? null },
+          profile_pic_url_hd: u.hd_profile_pic_url_info && u.hd_profile_pic_url_info.url || u.profile_pic_url,
+          edge_owner_to_timeline_media: { count: u.media_count ?? null, edges: [], page_info: { has_next_page: false } }
+        };
+        if (u.is_verified !== true && !(u.is_private && !(u.friendship_status && u.friendship_status.following))) {
+          try {
+            await hsleep(2e3);
+            const c = await this._profilePostsPage(u.username);
+            if (c) user.edge_owner_to_timeline_media = { count: u.media_count ?? null, edges: c.edges || [], page_info: c.page_info || {} };
+          } catch (e) {
+            if (e instanceof WallError) throw e;
+          }
+        }
+        return user;
+      },
       async getProfile(username) {
         const url = "https://www.instagram.com/api/v1/users/web_profile_info/?username=" + encodeURIComponent(username);
         try {
@@ -2027,6 +2141,11 @@
           return j && j.data && j.data.user;
         } catch (e) {
           if (e && (e.status === 400 || e.status === 404)) {
+            const viaGql = await this._getProfileGql(username).catch((err) => {
+              if (err instanceof WallError) throw err;
+              return null;
+            });
+            if (viaGql) return viaGql;
             clog("info", `skip unavailable profile ${username}: HTTP ${e.status}`, "instagram");
             return null;
           }
@@ -2135,6 +2254,18 @@
         let hasNext = tl && tl.page_info && tl.page_info.has_next_page;
         while (hasNext && media.length < maxItems) {
           await hsleep(4e3);
+          if (user._gql) {
+            const c = await this._profilePostsPage(username, maxId);
+            if (!c) break;
+            (c.edges || []).forEach((e) => {
+              media.push(...this.extractMedia(e.node, username));
+              const post = this.buildPost(e.node);
+              if (post) posts.push(post);
+            });
+            maxId = c.page_info && c.page_info.end_cursor;
+            hasNext = !!(c.page_info && c.page_info.has_next_page && maxId);
+            continue;
+          }
           const url = "https://www.instagram.com/api/v1/feed/user/" + user.id + "/?count=33" + (maxId ? "&max_id=" + maxId : "");
           const j = await fetchJson(url, { headers: this.headers(), credentials: "include" });
           (j.items || []).forEach((it) => {
@@ -2165,8 +2296,7 @@
         return reel && reel.items || [];
       },
       async getStories(userId, username) {
-        const url = "https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=" + encodeURIComponent(userId);
-        const j = await fetchJson(url, { headers: this.headers(), credentials: "include" });
+        const j = await this.reelsMedia([String(userId)]);
         const media = [];
         this._reelItems(j, String(userId)).forEach((it) => media.push(...this.storyItemMedia(it, username, "story")));
         return media;
@@ -2188,10 +2318,9 @@
         let saved = 0;
         for (let i = 0; i < ids.length; i += 20) {
           const chunk = ids.slice(i, i + 20);
-          const qs = chunk.map((id) => "reel_ids=" + encodeURIComponent(id)).join("&");
           let j;
           try {
-            j = await fetchJson("https://www.instagram.com/api/v1/feed/reels_media/?" + qs, { headers: this.headers(), credentials: "include" });
+            j = await this.reelsMedia(chunk);
           } catch (e) {
             if (e instanceof WallError) throw e;
             continue;
@@ -2210,12 +2339,20 @@
         return saved;
       },
       async getHighlights(userId, username, maxReels = 5) {
-        const tray = await fetchJson("https://www.instagram.com/api/v1/highlights/" + userId + "/highlights_tray/", { headers: this.headers(), credentials: "include" });
-        const reels = (tray.tray || []).slice(0, maxReels);
+        let reels;
+        try {
+          const d = await this.gql(IG_GQL.highlightsTray, "PolarisProfileStoryHighlightsTrayContentQuery", { user_id: String(userId), first: maxReels, max_highlights_to_fetch_on_pagination: maxReels });
+          reels = (d.highlights && d.highlights.edges || []).map((e) => e && e.node).filter((n) => n && n.id);
+        } catch (e) {
+          if (e instanceof WallError) throw e;
+          const tray = await fetchJson("https://www.instagram.com/api/v1/highlights/" + userId + "/highlights_tray/", { headers: this.headers(), credentials: "include" });
+          reels = tray.tray || [];
+        }
+        reels = reels.slice(0, maxReels);
         const media = [];
         for (const r of reels) {
           await hsleep(4e3);
-          const j = await fetchJson("https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=" + encodeURIComponent(r.id), { headers: this.headers(), credentials: "include" });
+          const j = await this.reelsMedia([String(r.id)], true);
           this._reelItems(j, String(r.id)).forEach((it) => media.push(...this.storyItemMedia(it, username, "highlight")));
         }
         return media;

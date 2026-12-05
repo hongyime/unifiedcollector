@@ -1228,3 +1228,18 @@ def test_instagram_revisits_yield_the_next_cycle_to_normal_passes():
     finish = ig.split("finishInstagramBrowserMediaRevisit(mediaRevisit, igOwner);", 1)[1].split("return {", 1)[0]
     assert "localStorage.setItem(igYieldKey" in finish
     assert "localStorage.removeItem(igYieldKey)" in ig
+
+
+def test_instagram_uses_graphql_for_dead_rest_endpoints():
+    """web_profile_info/feed/user/highlights_tray 404 and reels_media 500 since
+    ~2026-10-16; stories, highlights, profiles and posts go through the web
+    app's persisted GraphQL queries with REST as fallback."""
+    content = _read("extension/content.js")
+    for doc_id in ("39989351314045574", "29367295022924226", "40324269663887674", "26970053832668570"):
+        assert doc_id in content
+    assert "https://www.instagram.com/api/graphql" in content
+    tray = content.split("async getStoryTray()", 1)[1].split("async getHighlights(", 1)[0]
+    assert "this.reelsMedia(chunk)" in tray
+    assert "feed/reels_media/?" not in tray
+    profile = content.split("async getProfile(username)", 1)[1].split("async _sendProfile(", 1)[0]
+    assert "this._getProfileGql(username)" in profile
