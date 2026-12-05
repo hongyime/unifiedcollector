@@ -25,9 +25,21 @@ ROUND 3 (2026-12-05 afternoon), all committed + deployed:
 - FB walk: app-surface paths (privacy, settings, onthisday...) excluded;
   tab returns to feed from any non-person surface.
 
-WAITING FOR FIRST LIVE ROWS: IG story/highlight/profile/tagged media,
-facebook_profiles, x_profiles, strava_segment_efforts from the normal page
-scrape. LIVE: telegram auto-join (120 approvals, invite visits resumed).
+ROUND 4 (2026-12-05 late), committed + deployed:
+- FB walk: facebook.com evicts unknown localStorage keys, so the walk
+  counter/seen-list kept resetting and every walk re-picked the same Page.
+  Walk state now in chrome.storage.local; non-person handles are saved
+  with is_person=false (drops them from the pool, keeps Page header data).
+- X: profile header captured before the "Try again" recovery navigates.
+  X itself throttles the account (try_again_empty_state on /home, then a
+  server cooldown), so profile visits only happen between cooldowns.
+
+LIVE: IG story/highlight/tagged/profile media, strava_segment_efforts from
+the organic scrape (44/h), telegram auto-join (120 approvals),
+facebook_profiles (7 in 45 min after the walk fix: 1 person, 6 Pages).
+OPEN: x_profiles still 0. X tab only exists during its scheduler rotation
+slot (last 11:32-13:34) and spent much of it in X's try_again cooldown;
+next step is to check queued-profile visits during the next X slot.
 
 BY DESIGN / OPERATOR: whatsapp QR re-pair (Bryan handling).
 
