@@ -144,3 +144,54 @@ def normalize_feed_activity(raw_item: dict) -> dict | None:
         "_athlete_name": athlete.get("name") or athlete.get("username") or
                          f"{athlete.get('firstname','')} {athlete.get('lastname','')}".strip() or None,
     }
+
+
+_TIME_DATETIME_RE = re.compile(r"""datetime=["']([^"']+)["']""")
+
+
+def parse_activity_comment(raw: dict) -> dict | None:
+    """Normalize one comment from the activity page's ADPKudosAndComments props.
+
+    Live shape (verified 2026-12-05): the author is NESTED —
+    ``{"comment_id", "comment", "timestamp": '<time ... datetime="...Z">',
+    "athlete": {"id", "name", "athlete_name", "firstname", ...}}``.
+    The old parser only read flat ``athleteId``/``athlete_id`` keys, so every
+    comment was dropped and strava_activity_comments stayed empty forever.
+    Returns ``{"athlete_id", "athlete_name", "text", "created_at"}`` (naive UTC)
+    or None when the comment has no author id or no text.
+    """
+    if not isinstance(raw, dict):
+        return None
+    athlete = raw.get("athlete") if isinstance(raw.get("athlete"), dict) else {}
+    cid = athlete.get("id") or raw.get("athleteId") or raw.get("athlete_id")
+    try:
+        cid = int(cid) if cid is not None else None
+    except (TypeError, ValueError):
+        cid = None
+    text = raw.get("comment") or raw.get("text") or raw.get("body") or ""
+    if not cid or not isinstance(text, str) or not text.strip():
+        return None
+    name = (
+        athlete.get("name") or athlete.get("athlete_name")
+        or raw.get("athleteName") or raw.get("athlete_name")
+        or f"{raw.get('firstname', '')} {raw.get('lastname', '')}".strip()
+    )
+    created_at = None
+    ts = raw.get("timestamp") or raw.get("created_at")
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        created_at = datetime.fromtimestamp(ts, tz=timezone.utc)
+    elif isinstance(ts, str) and ts:
+        m = _TIME_DATETIME_RE.search(ts)
+        iso = m.group(1) if m else ts
+        try:
+            created_at = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        except ValueError:
+            created_at = None
+    if created_at is not None and created_at.tzinfo is not None:
+        created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+    return {
+        "athlete_id": cid,
+        "athlete_name": (name or "")[:255],
+        "text": text,
+        "created_at": created_at,
+    }

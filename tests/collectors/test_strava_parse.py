@@ -1,7 +1,9 @@
 """Unit tests for strava pure normalize helpers (STAGE 2 safety net)."""
+from datetime import datetime
 from src.collectors.strava.parse import (
     normalize_training_activity,
     normalize_feed_activity,
+    parse_activity_comment,
 )
 
 
@@ -51,3 +53,29 @@ def test_feed_missing_id_returns_none():
     assert normalize_feed_activity({"activity": {"name": "no id"}}) is None
     assert normalize_feed_activity("notadict") is None
     assert normalize_feed_activity({"activity": {"id": 1}}) is None  # no start_date
+
+
+def test_activity_comment_nested_athlete_live_shape():
+    """Live ADPKudosAndComments shape (2026-12-05): author nested under
+    "athlete", timestamp is an HTML <time> fragment. The old flat-key parser
+    dropped every comment, so strava_activity_comments had 0 rows ever."""
+    out = parse_activity_comment({
+        "comment_id": 2616179211,
+        "comment": "Great ride!",
+        "timestamp": '<time class="timeago" datetime="2026-07-06T18:26:11Z">July 6, 2026</time>',
+        "athlete": {"id": 12345, "id_str": "12345", "name": "Ann B.", "firstname": "Ann"},
+    })
+    assert out == {
+        "athlete_id": 12345,
+        "athlete_name": "Ann B.",
+        "text": "Great ride!",
+        "created_at": datetime(2026, 7, 6, 18, 26, 11),
+    }
+
+
+def test_activity_comment_legacy_flat_and_rejects():
+    out = parse_activity_comment({"athleteId": "7", "athleteName": "X", "text": "hi", "timestamp": 86400})
+    assert out["athlete_id"] == 7 and out["created_at"] == datetime(1970, 1, 2)
+    assert parse_activity_comment({"comment": "no author"}) is None
+    assert parse_activity_comment({"athlete": {"id": 1}, "comment": "  "}) is None
+    assert parse_activity_comment("junk") is None

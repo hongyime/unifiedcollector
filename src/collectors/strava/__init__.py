@@ -18,6 +18,7 @@ from src.core.collection_surface import bounded_capture_limit, normalize_collect
 from src.collectors.strava.parse import (
     normalize_training_activity as _parse_normalize_training_activity,
     normalize_feed_activity as _parse_normalize_feed_activity,
+    parse_activity_comment as _parse_activity_comment,
 )
 from src.core.profile_photo_tracker import ProfilePhotoTracker
 from src.core.file_naming import sanitize_name
@@ -3656,43 +3657,31 @@ class StravaCollector(BaseCollector):
                     except Exception as e:
                         logger.debug("strava scrape: kudos fetch %s failed: %s", activity_id, e)
 
-                # Comments from the props JSON
+                # Comments from the props JSON (author nested under "athlete")
                 comments = props.get("comments", [])
                 if isinstance(comments, list):
                     for c in comments:
-                        if not isinstance(c, dict):
+                        parsed = _parse_activity_comment(c)
+                        if not parsed:
                             continue
-                        cid = c.get("athleteId") or c.get("athlete_id")
-                        cname = (c.get("athleteName") or c.get("athlete_name")
-                                 or f"{c.get('firstname', '')} {c.get('lastname', '')}".strip())
-                        ctext = c.get("comment") or c.get("text") or c.get("body") or ""
-                        if cid and ctext:
-                            try:
-                                ts = c.get("timestamp") or c.get("created_at")
-                                from datetime import datetime as _dt
-                                ts_val = None
-                                if ts:
-                                    if isinstance(ts, (int, float)):
-                                        ts_val = _dt.utcfromtimestamp(ts)
-                                    elif isinstance(ts, str):
-                                        try:
-                                            ts_val = _dt.fromisoformat(ts.replace("Z", "+00:00"))
-                                        except Exception:
-                                            pass
-                                async with self.pool.acquire() as conn:
-                                    await conn.execute("""
-                                        INSERT INTO strava_activity_comments
-                                            (platform_activity_id, platform_athlete_id,
-                                             athlete_name, comment_text, platform_created_at)
-                                        VALUES ($1, $2, $3, $4, $5)
-                                        ON CONFLICT (platform_activity_id, platform_athlete_id, platform_created_at)
-                                            DO NOTHING
-                                    """, activity_id, int(cid), cname or "", ctext, ts_val)
-                                result["comments"] += 1
-                                # SPIDER: enqueue the commenter (crawl out via comments).
-                                await self._enqueue_athlete(cid, cname, "comment")
-                            except Exception:
-                                pass
+                        try:
+                            async with self.pool.acquire() as conn:
+                                await conn.execute("""
+                                    INSERT INTO strava_activity_comments
+                                        (platform_activity_id, platform_athlete_id,
+                                         athlete_name, comment_text, platform_created_at)
+                                    VALUES ($1, $2, $3, $4, $5)
+                                    ON CONFLICT (platform_activity_id, platform_athlete_id, platform_created_at)
+                                        DO NOTHING
+                                """, activity_id, parsed["athlete_id"], parsed["athlete_name"],
+                                    parsed["text"], parsed["created_at"])
+                            result["comments"] += 1
+                            # SPIDER: enqueue the commenter (crawl out via comments).
+                            await self._enqueue_athlete(
+                                parsed["athlete_id"], parsed["athlete_name"], "comment")
+                        except Exception as e:
+                            logger.warning("strava scrape: comment insert %s failed: %s",
+                                           activity_id, e)
 
         # If polyline wasn't found in HTML props, try the web streams endpoint.
         # Strava removed polylines from HTML in 2024, but the web streams path
