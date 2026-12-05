@@ -1323,6 +1323,7 @@
         return true;
       }
       if (platformId === "x" && shell.reason === "try_again_empty_state") {
+        xCaptureProfileHeaderBeforeRecovery();
         return switchXHostForRecoverableShell(shell);
       }
       const key = `uc_recover_click_${platformId}_${shell.reason || "shell"}`;
@@ -4234,6 +4235,25 @@
         metadata: { source: "x_dom_profile", url: location.href }
       };
       return Object.values(profile).some((v) => v !== null && v !== "" && v !== false) ? profile : null;
+    }
+    function xCaptureProfileHeaderBeforeRecovery() {
+      try {
+        const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,20})\/?$/);
+        if (!m || /^(home|explore|notifications|messages|i|search|settings|compose)$/i.test(m[1])) return false;
+        if (!document.querySelector('[data-testid="UserName"]')) return false;
+        const key = "uc_x_hdr_" + m[1].toLowerCase();
+        if (sessionStorage.getItem(key)) return false;
+        sessionStorage.setItem(key, "1");
+        const profile = scrapeXProfile(m[1]);
+        if (!profile) return false;
+        const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
+        sendSideEffect({ type: "profile", platform: "x", profile, owner: { username: owner } }, "x", `X @${m[1]} header profile write`);
+        xReportProfileTarget(m[1], "success", "header_only_timeline_throttled", owner);
+        clog("info", `X @${m[1]}: profile header captured before timeline recovery`, "x");
+        return true;
+      } catch (e) {
+        return false;
+      }
     }
     function xIsStatusPage() {
       return /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(location.pathname);

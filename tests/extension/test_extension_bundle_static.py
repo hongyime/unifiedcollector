@@ -1270,3 +1270,11 @@ def test_instagram_tagged_posts_use_graphql_first():
     tagged = content.split("async getTagged(userId, username)", 1)[1].split("async getFollows(", 1)[0]
     assert tagged.index("PolarisProfileTaggedTabContentQuery") < tagged.index("api/v1/usertags/")
     assert "xdt_api__v1__usertags__user_id__feed_connection" in tagged
+
+
+def test_x_profile_header_saved_before_try_again_recovery():
+    content = _read("extension/content.js")
+    branch = content.split('shell.reason === "try_again_empty_state"', 1)[1][:400]
+    assert "xCaptureProfileHeaderBeforeRecovery()" in branch
+    helper = content.split("function xCaptureProfileHeaderBeforeRecovery()", 1)[1].split("function xIsStatusPage", 1)[0]
+    assert 'type: "profile", platform: "x"' in helper and "xReportProfileTarget(" in helper
