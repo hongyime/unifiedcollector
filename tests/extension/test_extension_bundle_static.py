@@ -1243,3 +1243,19 @@ def test_instagram_uses_graphql_for_dead_rest_endpoints():
     assert "feed/reels_media/?" not in tray
     profile = content.split("async getProfile(username)", 1)[1].split("async _sendProfile(", 1)[0]
     assert "this._getProfileGql(username)" in profile
+
+
+def test_facebook_resident_tab_walks_one_person_profile_then_returns():
+    content = _read("extension/content.js")
+    walk = content.split("async function facebookMaybeWalk", 1)[1].split("function facebookHandleFromLocation", 1)[0]
+    assert 'type: "getTargets", platform: "facebook"' in walk
+    assert 'location.href = "https://www.facebook.com/";' in walk
+    assert "FB_WALK_EVERY" in walk
+    fb = content.split("const facebook = {", 1)[1].split("Strava route capture driver", 1)[0]
+    assert fb.count("await facebookMaybeWalk(entity, isFeed") == 2
+
+
+def test_x_profile_target_page_is_not_preempted_by_new_media_revisit():
+    content = _read("extension/content.js")
+    x_block = content.split("const x = {", 1)[1].split("const facebook = {", 1)[0] if "const facebook = {" in content.split("const x = {", 1)[1] else content.split("const x = {", 1)[1]
+    assert 'maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget })' in x_block

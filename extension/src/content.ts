@@ -3758,7 +3758,11 @@ const x = {
       },
       homeUrl: "https://x.com/home",
     })) return { targets: 1, saved: 0, discovered: 0 };
-    const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner);
+    // A claimed profile page must be scraped before a NEW media revisit may
+    // navigate away: otherwise claims expire unreported (29 of 35 X target
+    // claims in 24h never reported; 3 x_profiles/day).
+    const xOnProfileTarget = entity !== "timeline" && !xIsStatusPage();
+    const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget });
     if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
     if (entity !== "timeline" && !xIsStatusPage() && xProfileUnavailable()) {
       await xReportProfileTarget(entity, "unavailable", "profile_missing", owner);
@@ -4325,6 +4329,43 @@ const threads = {
   },
 };
 
+// Facebook profiles were only captured when the resident tab happened to sit
+// on a person page; it lives on the home feed, so facebook_profiles stalled
+// (2 rows, last 2026-11-09). Every 4th feed cycle hop to ONE discovered
+// person, capture that page, then go straight back to the feed.
+const FB_WALK_EVERY = 4;
+async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
+  try {
+    const walking = lsGet("uc_fb_walk_target", "");
+    if (walking && !isFeed) {
+      lsSet("uc_fb_walk_target", "");
+      clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
+      await sleep(jitter(4000));
+      location.href = "https://www.facebook.com/";
+      return true;
+    }
+    if (!isFeed || forcedRecovery) return false;
+    const n = Number(lsGet("uc_fb_walk_n", "0")) + 1;
+    lsSet("uc_fb_walk_n", String(n));
+    if (n % FB_WALK_EVERY !== 0) return false;
+    const resp = (await send({ type: "getTargets", platform: "facebook" })) || [];
+    const pool = (Array.isArray(resp) ? resp : (resp.targets || []))
+      .map((t) => (typeof t === "string" ? { username: t } : t))
+      .filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || ""));
+    let seen = lsGet("uc_fb_walk_seen", "").split(",").filter(Boolean);
+    let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
+    if (!next) { seen = []; next = pool.length ? pool[0].username : null; }
+    if (!next) return false;
+    seen.push(next);
+    lsSet("uc_fb_walk_seen", seen.slice(-300).join(","));
+    lsSet("uc_fb_walk_target", next);
+    clog("info", `Facebook walk → visiting ${next} for its profile`, "facebook");
+    await sleep(jitter(3000));
+    location.href = "https://www.facebook.com/" + encodeURIComponent(next);
+    return true;
+  } catch (e) { return false; }
+}
+
 function facebookHandleFromLocation() {
   try {
     if (/^\/profile\.php/i.test(location.pathname)) {
@@ -4500,6 +4541,7 @@ const facebook = {
     if (!person && !isFeed) {
       clog("info", "skip non-person Facebook surface " + entity, "facebook");
       await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
+      await facebookMaybeWalk(entity, isFeed, false);
       return { targets: 1, saved: 0, discovered: 0 };
     }
     const forcedRecovery = forcedRecoveryMode("facebook");
@@ -4587,6 +4629,7 @@ const facebook = {
         scheduleOneShotReload(this, "zero content");
       }
     }
+    await facebookMaybeWalk(entity, isFeed, forcedRecovery);
     return { targets: 1, saved, discovered: 0 };
   },
 };

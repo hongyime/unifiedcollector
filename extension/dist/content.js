@@ -4341,7 +4341,8 @@
           },
           homeUrl: "https://x.com/home"
         })) return { targets: 1, saved: 0, discovered: 0 };
-        const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner);
+        const xOnProfileTarget = entity !== "timeline" && !xIsStatusPage();
+        const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget });
         if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
         if (entity !== "timeline" && !xIsStatusPage() && xProfileUnavailable()) {
           await xReportProfileTarget(entity, "unavailable", "profile_missing", owner);
@@ -4865,6 +4866,41 @@
         return { targets: 1, saved: sink.items.length, posts: posts.length, discovered: authors.length };
       }
     };
+    const FB_WALK_EVERY = 4;
+    async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
+      try {
+        const walking = lsGet("uc_fb_walk_target", "");
+        if (walking && !isFeed) {
+          lsSet("uc_fb_walk_target", "");
+          clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
+          await sleep(jitter(4e3));
+          location.href = "https://www.facebook.com/";
+          return true;
+        }
+        if (!isFeed || forcedRecovery) return false;
+        const n = Number(lsGet("uc_fb_walk_n", "0")) + 1;
+        lsSet("uc_fb_walk_n", String(n));
+        if (n % FB_WALK_EVERY !== 0) return false;
+        const resp = await send({ type: "getTargets", platform: "facebook" }) || [];
+        const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || ""));
+        let seen = lsGet("uc_fb_walk_seen", "").split(",").filter(Boolean);
+        let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
+        if (!next) {
+          seen = [];
+          next = pool.length ? pool[0].username : null;
+        }
+        if (!next) return false;
+        seen.push(next);
+        lsSet("uc_fb_walk_seen", seen.slice(-300).join(","));
+        lsSet("uc_fb_walk_target", next);
+        clog("info", `Facebook walk \u2192 visiting ${next} for its profile`, "facebook");
+        await sleep(jitter(3e3));
+        location.href = "https://www.facebook.com/" + encodeURIComponent(next);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     function facebookHandleFromLocation() {
       try {
         if (/^\/profile\.php/i.test(location.pathname)) {
@@ -5027,6 +5063,7 @@
         if (!person && !isFeed) {
           clog("info", "skip non-person Facebook surface " + entity, "facebook");
           await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
+          await facebookMaybeWalk(entity, isFeed, false);
           return { targets: 1, saved: 0, discovered: 0 };
         }
         const forcedRecovery = forcedRecoveryMode("facebook");
@@ -5115,6 +5152,7 @@
             scheduleOneShotReload(this, "zero content");
           }
         }
+        await facebookMaybeWalk(entity, isFeed, forcedRecovery);
         return { targets: 1, saved, discovered: 0 };
       }
     };
