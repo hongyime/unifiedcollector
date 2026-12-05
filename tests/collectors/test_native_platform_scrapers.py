@@ -1632,6 +1632,119 @@ def test_snapchat_jsonld_profile_page_yields_highlights_and_spotlights():
     assert {i["id"] for i in again} == {i["id"] for i in items}
 
 
+def test_snapchat_rsc_profile_tiles_yield_highlights_missing_from_jsonld():
+    """App-Router profiles list only *video* Highlights in JSON-LD (and only a
+    subset). Image-only Highlights and the rest of the shelf exist solely in
+    the RSC ``self.__next_f.push`` stream as {"tile","playback"} objects, so
+    eligible creators' Highlights were silently dropped."""
+    from src.collectors.snapchat import _extract_public_snap_items
+
+    cdn = "https://cf-st.sc-cdn.net/d/"
+    image_highlight = {
+        "playback": {
+            "kind": "story",
+            "sequence": {"items": [
+                {"kind": "image", "id": "s1", "src": cdn + "a.400", "dwellMs": 7000},
+                {"kind": "image", "id": "s2", "src": cdn + "b.400", "dwellMs": 7000},
+            ]},
+            "title": "Trip", "dateMs": 1787516950859,
+        },
+        "tile": {
+            "id": "t1", "title": "Trip", "creatorName": "creator",
+            "thumbnailUrl": cdn + "a.410", "href": "/@creator/highlight/HL_img1",
+            "contentType": "story",
+        },
+        "postedAtMs": 1787516950859,
+    }
+    video_highlight = {
+        "playback": {"kind": "story", "sequence": {"items": [
+            {"kind": "video", "id": "v1", "src": cdn + "rsc-video.1322", "posterSrc": cdn + "p.410"},
+        ]}},
+        "tile": {"id": "t2", "title": "Vid", "thumbnailUrl": cdn + "p.410",
+                 "href": "/@creator/highlight/5784a883-8216-49fc-84bd-028c64de5057"},
+        "postedAtMs": 1787516000000,
+    }
+    spotlight = {
+        "tile": {"id": "t3", "title": "Clip", "thumbnailUrl": cdn + "sp.410",
+                 "href": "/@creator/spotlight/W7_abc"},
+        "postedAtMs": 1771134617039,
+        "playback": {"kind": "spotlight", "video": {
+            "posterUrl": cdn + "sp.256", "videoUrl": cdn + "sp.27",
+            "uploadTimestampMs": "1771134617039",
+        }},
+    }
+    foreign = {**image_highlight, "tile": {**image_highlight["tile"], "href": "/@other/highlight/zz"}}
+    panel = [None, ["$", "$L24", None, {"content": {"all": {"itemCount": 4, "panel": [
+        "$", "$L25", None, {"tabId": "all", "items": [image_highlight, video_highlight, spotlight, foreign]},
+    ]}}}]]
+    rsc_line = "22:" + json.dumps(panel, separators=(",", ":")) + "\n"
+    # Real pages split the RSC stream across several escaped push() chunks.
+    cut = len(rsc_line) // 2
+    pushes = "".join(
+        f'<script>self.__next_f.push([1,{json.dumps(chunk)}])</script>'
+        for chunk in (rsc_line[:cut], rsc_line[cut:])
+    )
+    # JSON-LD lists only the video Highlight, with its canonical contentUrl.
+    ld = {"@context": "https://schema.org", "@type": "ItemList", "itemListElement": [{
+        "@type": "VideoObject",
+        "url": "https://www.snapchat.com/@creator/highlight/5784a883-8216-49fc-84bd-028c64de5057",
+        "name": "Vid", "thumbnailUrl": cdn + "p.410", "contentUrl": cdn + "ld-video.1322",
+        "uploadDate": "2026-08-23T00:00:00Z",
+    }]}
+    html = (
+        "<html><body>"
+        f'<script type="application/ld+json">{json.dumps(ld)}</script>'
+        f"{pushes}</body></html>"
+    )
+
+    items = _extract_public_snap_items(html, "https://www.snapchat.com/@creator", "creator")
+    by_provider = {i["metadata"]["provider_id"]: i for i in items}
+    assert set(by_provider) == {"HL_img1", "5784a883-8216-49fc-84bd-028c64de5057", "W7_abc"}
+
+    img = by_provider["HL_img1"]
+    assert img["metadata"]["content_type"] == "highlight"
+    assert img["username"] == "creator"
+    assert img["title"] == "Trip"
+    assert img["media_url"] == cdn + "a.400"
+    assert img["thumbnail_url"] == cdn + "a.410"
+    assert img["posted_at"].startswith("2026-08-23")
+    assert img["metadata"]["snap_count"] == 2
+    assert img["metadata"]["source_format"] == "rsc"
+
+    # Same highlight from both sources merges into one row; JSON-LD wins.
+    vid = by_provider["5784a883-8216-49fc-84bd-028c64de5057"]
+    assert vid["media_url"] == cdn + "ld-video.1322"
+    assert vid["metadata"]["source_format"] == "json_ld"
+    assert vid["metadata"]["snap_count"] == 1
+
+    sp = by_provider["W7_abc"]
+    assert sp["metadata"]["content_type"] == "spotlight"
+    assert sp["media_url"] == cdn + "sp.27"
+
+
+def test_snapchat_app_router_cap_is_per_content_type():
+    """A long Spotlight shelf must not starve Highlights out of the bounded batch."""
+    from src.collectors.snapchat import _extract_public_snap_items
+
+    cdn = "https://cf-st.sc-cdn.net/d/"
+    tiles = [
+        {"tile": {"href": f"/@creator/spotlight/sp{n}", "thumbnailUrl": cdn + f"s{n}"},
+         "playback": {"kind": "spotlight", "video": {"videoUrl": cdn + f"v{n}"}}}
+        for n in range(30)
+    ] + [
+        {"tile": {"href": f"/@creator/highlight/hl{n}", "thumbnailUrl": cdn + f"h{n}"},
+         "playback": {"kind": "story", "sequence": {"items": [{"kind": "image", "src": cdn + f"i{n}"}]}}}
+        for n in range(3)
+    ]
+    line = "9:" + json.dumps(tiles, separators=(",", ":")) + "\n"
+    html = f"<script>self.__next_f.push([1,{json.dumps(line)}])</script>"
+
+    items = _extract_public_snap_items(html, "https://www.snapchat.com/@creator", "creator")
+    kinds = [i["metadata"]["content_type"] for i in items]
+    assert kinds.count("highlight") == 3
+    assert kinds.count("spotlight") == 25
+
+
 def test_snapchat_media_helpers_sniff_allowlist_and_doubled_urls():
     """media_items had 0 snapchat rows ever; the new archiver only fetches
     Snapchat CDN hosts, keeps real image/video bytes, and Discover's doubled

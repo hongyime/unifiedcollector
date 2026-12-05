@@ -328,9 +328,143 @@ def _extract_jsonld_snap_items(html: str, target_url: str, username: str | None)
                     "source_format": "json_ld",
                 },
             }
-            if len(items) >= 25:
-                return list(items.values())
     return list(items.values())
+
+
+_RSC_PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
+_RSC_ITEM_START_RE = re.compile(r'\{"(?:tile|playback)":')
+_APP_ROUTER_MAX_ITEMS_PER_TYPE = 25
+
+
+def _rsc_payload(html: str) -> str:
+    """Concatenate the App Router's ``self.__next_f.push([1, "..."])`` chunks."""
+    parts: list[str] = []
+    for match in _RSC_PUSH_RE.finditer(html or ""):
+        try:
+            parts.append(json.loads(f'"{match.group(1)}"'))
+        except ValueError:
+            continue
+    return "".join(parts)
+
+
+def _extract_rsc_snap_items(html: str, target_url: str, username: str | None) -> list[dict[str, Any]]:
+    """Read profile Highlight/Spotlight tiles from the App Router RSC stream.
+
+    The JSON-LD ``ItemList`` only lists *video* Highlights and is truncated;
+    image-only Highlights (and most of a large Highlight shelf) exist solely
+    in the RSC content panels as ``{"tile": {...}, "playback": {...}}``
+    objects, where ``tile.href`` is ``/@handle/(highlight|spotlight)/<id>``.
+    Ids are derived exactly like the JSON-LD path so both sources merge.
+    """
+    payload = _rsc_payload(html)
+    if not payload:
+        return []
+    handle = (username or "").lstrip("@").lower() or None
+    decoder = json.JSONDecoder()
+    items: dict[str, dict[str, Any]] = {}
+    for match in _RSC_ITEM_START_RE.finditer(payload):
+        try:
+            obj, _ = decoder.raw_decode(payload, match.start())
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        tile, playback = obj.get("tile"), obj.get("playback")
+        if not isinstance(tile, dict) or not isinstance(playback, dict):
+            continue
+        href = _scalar(tile.get("href")) or ""
+        kind = _JSON_LD_KIND_RE.match(urlparse(href).path or "") if href.startswith("/@") else None
+        if not kind:
+            continue
+        owner, content_type, provider_id = kind.group(1), kind.group(2), kind.group(3)
+        if handle and owner.lower() != handle:
+            continue
+        snaps: list[dict[str, Any]] = []
+        sequence = playback.get("sequence")
+        seq_items = sequence.get("items") if isinstance(sequence, dict) else None
+        if isinstance(seq_items, list):
+            for snap in seq_items[:25]:
+                if not isinstance(snap, dict):
+                    continue
+                src = _public_media_url(snap.get("src"))
+                if src:
+                    snaps.append({
+                        "kind": _scalar(snap.get("kind")),
+                        "id": (_scalar(snap.get("id")) or "")[:200] or None,
+                        "media_url": src,
+                    })
+        video = playback.get("video") if isinstance(playback.get("video"), dict) else {}
+        media_url = snaps[0]["media_url"] if snaps else _public_media_url(video.get("videoUrl"))
+        thumbnail_url = (
+            _public_media_url(tile.get("thumbnailUrl"))
+            or _public_media_url(video.get("posterUrl"))
+        )
+        if not media_url and not thumbnail_url:
+            continue
+        posted_at = _to_timestamp(
+            obj.get("postedAtMs") or playback.get("dateMs") or video.get("uploadTimestampMs"),
+            milliseconds=True,
+        )
+        surface = f"profile_{content_type}"
+        stable_id = hashlib.sha256(
+            f"{surface}:{provider_id}:{provider_id}".encode("utf-8")
+        ).hexdigest()[:40]
+        title = _scalar(tile.get("title")) or _scalar(playback.get("title"))
+        metadata: dict[str, Any] = {
+            "content_type": content_type,
+            "surface": surface,
+            "provider_id": provider_id[:200],
+            "parent_id": provider_id[:200],
+            "item_url": f"https://www.snapchat.com{urlparse(href).path}"[:1000],
+            "source_format": "rsc",
+        }
+        if snaps:
+            metadata["snap_count"] = len(snaps)
+            metadata["snaps"] = snaps
+        items.setdefault(stable_id, {
+            "id": stable_id,
+            "username": owner[:100],
+            "title": title[:500] if title else None,
+            "url": target_url,
+            "media_url": media_url,
+            "thumbnail_url": thumbnail_url,
+            "posted_at": posted_at,
+            "expires_at": None,
+            "metadata": metadata,
+        })
+    return list(items.values())
+
+
+def _extract_app_router_snap_items(html: str, target_url: str, username: str | None) -> list[dict[str, Any]]:
+    """Merge JSON-LD and RSC tiles, bounded per content type.
+
+    JSON-LD wins on fields it carries (it has the canonical video
+    ``contentUrl``); RSC fills gaps and contributes the items JSON-LD omits.
+    The cap is per content type so a long Spotlight shelf cannot starve
+    Highlights (and vice versa).
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for item in _extract_jsonld_snap_items(html, target_url, username):
+        merged[item["id"]] = item
+    for item in _extract_rsc_snap_items(html, target_url, username):
+        existing = merged.get(item["id"])
+        if existing is None:
+            merged[item["id"]] = item
+            continue
+        for key, value in item.items():
+            if key == "metadata":
+                existing["metadata"] = {**value, **existing["metadata"]}
+            elif existing.get(key) is None:
+                existing[key] = value
+    per_type: dict[str, int] = {}
+    selected: list[dict[str, Any]] = []
+    for item in merged.values():
+        content_type = str(item["metadata"].get("content_type"))
+        if per_type.get(content_type, 0) >= _APP_ROUTER_MAX_ITEMS_PER_TYPE:
+            continue
+        per_type[content_type] = per_type.get(content_type, 0) + 1
+        selected.append(item)
+    return selected
 
 
 def _extract_public_snap_items(html: str, target_url: str, username: str | None) -> list[dict[str, Any]]:
@@ -338,7 +472,7 @@ def _extract_public_snap_items(html: str, target_url: str, username: str | None)
     if tag is None:
         match = _NEXT_DATA_RE.search(html)
         if not match:
-            return _extract_jsonld_snap_items(html, target_url, username)
+            return _extract_app_router_snap_items(html, target_url, username)
         raw_json = match.group(1)
     else:
         raw_json = tag.string or tag.get_text()
