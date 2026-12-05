@@ -1575,3 +1575,58 @@ async def test_pinterest_download_pending_pin_media_falls_back_from_originals_an
     assert inserted_calls[0]["entity_name"] == "alice"
     assert inserted_calls[0]["source_url"] == "https://www.pinterest.com/pin/123456789/"
     assert json.loads(conn.executes[-1][1][1])["media_download_status"] == "done"
+
+
+def test_snapchat_jsonld_profile_page_yields_highlights_and_spotlights():
+    """Snapchat's App-Router profile pages (2026-12) dropped __NEXT_DATA__ and
+    expose public Highlights/Spotlights only as schema.org VideoObject JSON-LD.
+    The extractor returned [] for every profile, silencing both tables."""
+    from src.collectors.snapchat import _extract_public_snap_items
+
+    def video(path, name, upload):
+        return {
+            "@type": "VideoObject",
+            "url": f"https://www.snapchat.com/@creator{path}",
+            "name": name,
+            "thumbnailUrl": "https://cf-st.sc-cdn.net/d/thumb.410",
+            "contentUrl": "https://cf-st.sc-cdn.net/d/media.1322",
+            "uploadDate": upload,
+            "encodingFormat": "video/mp4",
+        }
+
+    spotlight = {"@context": "https://schema.org", **video("/spotlight/W7_abc", "Clip", "2026-03-27T15:47:39.142Z")}
+    # Live: some Spotlights carry only thumbnail + embedUrl, no contentUrl.
+    del spotlight["contentUrl"]
+    spotlight["embedUrl"] = "https://www.snapchat.com/spotlight/W7_abc"
+    highlights = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "itemListElement": [
+            video("/highlight/5784a883-8216-49fc-84bd-028c64de5057", "Hl", "2026-10-15T00:21:05.420Z"),
+            # Foreign creator in the same list must be ignored.
+            {**video("/highlight/x", "Other", "2026-10-15T00:00:00Z"),
+             "url": "https://www.snapchat.com/@someoneelse/highlight/x"},
+        ],
+    }
+    profile = {"@context": "https://schema.org", "@type": "ProfilePage", "mainEntity": {"@type": "Person"}}
+    html = "<html><body>" + "".join(
+        f'<script type="application/ld+json">{json.dumps(b)}</script>'
+        for b in (profile, spotlight, highlights)
+    ) + "</body></html>"
+
+    items = _extract_public_snap_items(html, "https://www.snapchat.com/add/creator", "creator")
+    by_type = {i["metadata"]["content_type"]: i for i in items}
+    assert set(by_type) == {"spotlight", "highlight"}
+    assert len(items) == 2
+    hl = by_type["highlight"]
+    assert hl["username"] == "creator"
+    assert hl["media_url"] == "https://cf-st.sc-cdn.net/d/media.1322"
+    assert hl["posted_at"].startswith("2026-10-15T00:21:05")
+    assert hl["metadata"]["provider_id"] == "5784a883-8216-49fc-84bd-028c64de5057"
+    sp = by_type["spotlight"]
+    assert sp["media_url"] is None
+    assert sp["thumbnail_url"] == "https://cf-st.sc-cdn.net/d/thumb.410"
+    assert sp["metadata"]["embed_url"] == "https://www.snapchat.com/spotlight/W7_abc"
+    # Stable ids: re-extracting the same page upserts, never duplicates.
+    again = _extract_public_snap_items(html, "https://www.snapchat.com/add/creator", "creator")
+    assert {i["id"] for i in again} == {i["id"] for i in items}

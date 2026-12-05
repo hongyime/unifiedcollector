@@ -241,12 +241,97 @@ def _make_public_snap_item(
     }
 
 
+_JSON_LD_RE = re.compile(
+    r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S,
+)
+_JSON_LD_KIND_RE = re.compile(r"^/@([A-Za-z0-9._-]{1,100})/(highlight|spotlight)/([A-Za-z0-9_-]{1,200})/?$")
+
+
+def _extract_jsonld_snap_items(html: str, target_url: str, username: str | None) -> list[dict[str, Any]]:
+    """Fallback for Snapchat's App-Router profile pages (live since ~2026-12-01).
+
+    These pages no longer ship ``__NEXT_DATA__``; public Highlights and
+    Spotlights are exposed only as schema.org ``VideoObject`` JSON-LD (a bare
+    object per Spotlight, an ``ItemList`` for Highlights). Without this the
+    extractor returned ``[]`` for every profile and both tables went silent.
+    Only items whose URL is under the profile's own ``/@handle/`` are kept, and
+    the caller's raw-HTML verified-badge guard still runs first.
+    """
+    handle = (username or "").lstrip("@").lower() or None
+    items: dict[str, dict[str, Any]] = {}
+    for match in _JSON_LD_RE.finditer(html or ""):
+        try:
+            block = json.loads(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(block, dict):
+            continue
+        candidates = [block]
+        elements = block.get("itemListElement")
+        if isinstance(elements, list):
+            candidates.extend(el for el in elements[:50] if isinstance(el, dict))
+        for obj in candidates:
+            if obj.get("@type") != "VideoObject":
+                continue
+            url = _scalar(obj.get("url"))
+            parsed = urlparse(url or "")
+            if parsed.scheme != "https" or (parsed.hostname or "").lower() not in {"snapchat.com", "www.snapchat.com"}:
+                continue
+            kind = _JSON_LD_KIND_RE.match(parsed.path or "")
+            if not kind:
+                continue
+            owner, content_type, provider_id = kind.group(1), kind.group(2), kind.group(3)
+            if handle and owner.lower() != handle:
+                continue
+            media_url = _public_media_url(obj.get("contentUrl"))
+            thumbnail_url = _public_media_url(obj.get("thumbnailUrl"))
+            # Some Spotlights publish only a thumbnail + embedUrl (no
+            # contentUrl); keep them with media_url NULL rather than drop them.
+            if not media_url and not thumbnail_url:
+                continue
+            posted_at = None
+            upload = _scalar(obj.get("uploadDate"))
+            if upload:
+                try:
+                    posted_at = datetime.fromisoformat(str(upload).replace("Z", "+00:00")).isoformat()
+                except ValueError:
+                    posted_at = None
+            surface = f"profile_{content_type}"
+            stable_id = hashlib.sha256(
+                f"{surface}:{provider_id}:{provider_id}".encode("utf-8")
+            ).hexdigest()[:40]
+            title = _scalar(obj.get("name"))
+            items[stable_id] = {
+                "id": stable_id,
+                "username": owner[:100],
+                "title": title[:500] if title else None,
+                "url": target_url,
+                "media_url": media_url,
+                "thumbnail_url": thumbnail_url,
+                "posted_at": posted_at,
+                "expires_at": None,
+                "metadata": {
+                    "content_type": content_type,
+                    "surface": surface,
+                    "provider_id": provider_id[:200],
+                    "parent_id": provider_id[:200],
+                    "item_url": url[:1000],
+                    "embed_url": (_scalar(obj.get("embedUrl")) or "")[:1000] or None,
+                    "encoding_format": _scalar(obj.get("encodingFormat")),
+                    "source_format": "json_ld",
+                },
+            }
+            if len(items) >= 25:
+                return list(items.values())
+    return list(items.values())
+
+
 def _extract_public_snap_items(html: str, target_url: str, username: str | None) -> list[dict[str, Any]]:
     tag = BeautifulSoup(html, "html.parser").find("script", id="__NEXT_DATA__")
     if tag is None:
         match = _NEXT_DATA_RE.search(html)
         if not match:
-            return []
+            return _extract_jsonld_snap_items(html, target_url, username)
         raw_json = match.group(1)
     else:
         raw_json = tag.string or tag.get_text()
