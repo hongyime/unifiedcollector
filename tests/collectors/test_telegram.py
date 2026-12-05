@@ -2663,3 +2663,22 @@ async def test_cleanup_swallows_hub_and_bot_errors(monkeypatch):
     coll._workers = []
     # Must not propagate.
     await coll.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_location_backfill_walks_partial_geo_index_and_logs_failures(monkeypatch, caplog):
+    """The backfill must ORDER BY the idx_tg_messages_geo key: unordered, the
+    planner seq-scanned 2.3M rows (~98s) and every run hit the pool's 60s
+    command_timeout, silently (DEBUG) stranding locations after 2026-10-16."""
+    import re as _re
+
+    coll = _make_collector(monkeypatch)
+    coll.pool.conn.execute = AsyncMock(return_value="INSERT 0 3")
+    assert await coll._backfill_message_locations(batch=50) == 3
+    sql = " ".join(coll.pool.conn.execute.await_args.args[0].split())
+    assert _re.search(r"ORDER BY m\.collected_at DESC LIMIT \$1", sql)
+
+    coll.pool.conn.execute = AsyncMock(side_effect=TimeoutError())
+    with caplog.at_level("WARNING", logger=tg_mod.logger.name):
+        assert await coll._backfill_message_locations(batch=50) == 0
+    assert any("_backfill_message_locations failed: TimeoutError" in r.getMessage() for r in caplog.records)

@@ -3926,6 +3926,12 @@ class TelegramCollector(
                       AND NOT EXISTS (
                           SELECT 1 FROM telegram_message_locations l
                           WHERE l.platform_message_id = m.platform_message_id)
+                    -- ORDER BY the partial index key so the planner walks
+                    -- idx_tg_messages_geo. Without it, it misestimated the
+                    -- predicate as all 2.3M rows and seq-scanned (~98s), which
+                    -- always hit the pool's 60s command_timeout: no location
+                    -- was extracted after 2026-10-16. Now ~50ms.
+                    ORDER BY m.collected_at DESC
                     LIMIT $1
                     ON CONFLICT (platform_message_id) DO NOTHING
                     """,
@@ -3939,7 +3945,7 @@ class TelegramCollector(
                 logger.info("telegram: backfilled %d shared-location message(s)", n)
             return n
         except Exception as e:
-            logger.debug("_backfill_message_locations failed: %s", e)
+            logger.warning("_backfill_message_locations failed: %s: %s", type(e).__name__, e)
             return 0
 
     async def _backfill_message_mentions(self, batch: int | None = None) -> dict:
