@@ -160,3 +160,27 @@ CREATE INDEX IF NOT EXISTS idx_strava_activities_athlete ON strava_activities(at
 CREATE INDEX IF NOT EXISTS idx_strava_activity_photos_activity ON strava_activity_photos(platform_activity_id);
 CREATE INDEX IF NOT EXISTS idx_strava_activity_kudos_activity ON strava_activity_kudos(platform_activity_id);
 CREATE INDEX IF NOT EXISTS idx_strava_activity_comments_activity ON strava_activity_comments(platform_activity_id);
+
+-- One row per segment effort, parsed from the activity page's preloaded
+-- pageView.segmentEfforts() data (no API credentials needed).
+CREATE TABLE IF NOT EXISTS strava_segment_efforts (
+    platform_effort_id BIGINT PRIMARY KEY,
+    platform_activity_id BIGINT NOT NULL,
+    platform_segment_id BIGINT NOT NULL,
+    platform_athlete_id BIGINT,
+    segment_name VARCHAR(500),
+    elapsed_time_s INTEGER,
+    distance_m FLOAT,
+    avg_grade FLOAT,
+    avg_hr FLOAT,
+    max_hr FLOAT,
+    avg_watts FLOAT,
+    avg_cadence FLOAT,
+    start_index INTEGER,
+    end_index INTEGER,
+    effort_rank INTEGER,
+    achievement TEXT,
+    collected_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_strava_segment_efforts_activity ON strava_segment_efforts (platform_activity_id);
+CREATE INDEX IF NOT EXISTS idx_strava_segment_efforts_segment ON strava_segment_efforts (platform_segment_id);

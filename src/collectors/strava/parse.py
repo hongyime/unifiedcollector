@@ -195,3 +195,79 @@ def parse_activity_comment(raw: dict) -> dict | None:
         "text": text,
         "created_at": created_at,
     }
+
+
+# --- Segment efforts embedded in the activity page -------------------------
+# Verified live 2026-12-05: even for a non-subscriber (is_segments_restricted
+# true) the activity page HTML preloads every effort for the results bar:
+#   pageView.segmentEfforts().reset({"efforts":[{"id":"...","segment_id":N,
+#     "name":"...","distance":"2.63<abbr ...> km</abbr>","avg_grade_raw":0.0,
+#     "elapsed_time_raw":921,"start_index":98,"end_index":1019,...}], ...})
+_SEGMENT_EFFORTS_MARKER = "pageView.segmentEfforts().reset("
+_TAG_RE = re.compile(r"<[^>]+>")
+_UNIT_TO_M = {"km": 1000.0, "m": 1.0, "mi": 1609.344, "ft": 0.3048}
+_CLIMB_CATEGORY = {"NC": 0, "4": 1, "3": 2, "2": 3, "1": 4, "HC": 5}
+
+
+def _num(value) -> float | None:
+    try:
+        return float(value) if value is not None and value != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _plain(value) -> str:
+    return _TAG_RE.sub("", str(value or "")).strip()
+
+
+def parse_distance_m(value) -> float | None:
+    """'2.63<abbr ...> km</abbr>' -> 2630.0; supports km, m, mi, ft."""
+    m = re.match(r"^\s*([\d.,]+)\s*([a-z]+)\s*$", _plain(value).lower())
+    if not m:
+        return None
+    factor = _UNIT_TO_M.get(m.group(2))
+    num = _num(m.group(1).replace(",", ""))
+    return round(num * factor, 1) if factor and num is not None else None
+
+
+def parse_segment_efforts(html: str) -> list[dict]:
+    """Return normalized segment efforts preloaded in an activity page."""
+    import json
+
+    i = (html or "").find(_SEGMENT_EFFORTS_MARKER)
+    if i < 0:
+        return []
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(html[i + len(_SEGMENT_EFFORTS_MARKER):])
+    except ValueError:
+        return []
+    efforts = obj.get("efforts") if isinstance(obj, dict) else None
+    out: list[dict] = []
+    for e in efforts or []:
+        if not isinstance(e, dict):
+            continue
+        try:
+            effort_id = int(e.get("id"))
+            segment_id = int(e.get("segment_id"))
+        except (TypeError, ValueError):
+            continue
+        out.append({
+            "effort_id": effort_id,
+            "segment_id": segment_id,
+            "name": _plain(e.get("name") or e.get("display_name")) or None,
+            "distance_m": parse_distance_m(e.get("distance")),
+            "avg_grade": _num(e.get("avg_grade_raw")),
+            "climb_category": _CLIMB_CATEGORY.get(str(e.get("climb_category_desc") or "").strip().upper()),
+            "elapsed_time_s": int(_num(e.get("elapsed_time_raw")) or 0) or None,
+            "avg_hr": _num(e.get("avg_hr_raw")),
+            "max_hr": _num(e.get("max_hr")),
+            "avg_watts": _num(e.get("avg_watts_raw")),
+            "avg_cadence": _num(e.get("avg_cadence")),
+            "start_index": e.get("start_index") if isinstance(e.get("start_index"), int) else None,
+            "end_index": e.get("end_index") if isinstance(e.get("end_index"), int) else None,
+            "effort_rank": e.get("effort_rank") if isinstance(e.get("effort_rank"), int) else None,
+            "achievement": _plain(e.get("achievement_description")) or None,
+            "private_segment": bool(e.get("private_segment")),
+            "hazardous": bool(e.get("hazardous")),
+        })
+    return out

@@ -79,3 +79,26 @@ def test_activity_comment_legacy_flat_and_rejects():
     assert parse_activity_comment({"comment": "no author"}) is None
     assert parse_activity_comment({"athlete": {"id": 1}, "comment": "  "}) is None
     assert parse_activity_comment("junk") is None
+
+
+def test_parse_segment_efforts_from_activity_page_preload():
+    from src.collectors.strava.parse import parse_distance_m, parse_segment_efforts
+
+    html = (
+        "<script>pageView.segmentEfforts().reset({\"efforts\":[{\"id\":\"3560452611895373176\","
+        "\"segment_id\":21112752,\"name\":\"Otters and Lizards\","
+        "\"distance\":\"2.63<abbr class='unit' title='kilometers'> km</abbr>\","
+        "\"avg_grade_raw\":0.0,\"climb_category_desc\":\"NC\",\"elapsed_time_raw\":921,"
+        "\"avg_hr_raw\":149.67,\"max_hr\":\"162\",\"avg_watts_raw\":273.7,\"avg_cadence\":\"96\","
+        "\"start_index\":98,\"end_index\":1019,\"effort_rank\":null,\"private_segment\":false},"
+        "{\"id\":\"x\",\"segment_id\":1}],\"hidden_efforts\":[]}); more();</script>"
+    )
+    efforts = parse_segment_efforts(html)
+    assert len(efforts) == 1
+    e = efforts[0]
+    assert e["effort_id"] == 3560452611895373176 and e["segment_id"] == 21112752
+    assert e["name"] == "Otters and Lizards" and e["distance_m"] == 2630.0
+    assert e["climb_category"] == 0 and e["elapsed_time_s"] == 921
+    assert e["start_index"] == 98 and e["end_index"] == 1019 and e["max_hr"] == 162.0
+    assert parse_distance_m("1.5 mi") == 2414.0 and parse_distance_m("850 m") == 850.0
+    assert parse_segment_efforts("<html>no efforts</html>") == []

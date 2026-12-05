@@ -19,6 +19,7 @@ from src.collectors.strava.parse import (
     normalize_training_activity as _parse_normalize_training_activity,
     normalize_feed_activity as _parse_normalize_feed_activity,
     parse_activity_comment as _parse_activity_comment,
+    parse_segment_efforts as _parse_segment_efforts,
 )
 from src.core.profile_photo_tracker import ProfilePhotoTracker
 from src.core.file_naming import sanitize_name
@@ -3400,6 +3401,87 @@ class StravaCollector(BaseCollector):
             result.append([lat / 1e5, lng / 1e5])
         return result
 
+    async def _store_segment_efforts(self, activity_id: int, html: str) -> int:
+        """Persist segment efforts preloaded in the activity page.
+
+        strava_segments had 0 rows ever: the only writer was the API-only
+        starred-segments path and this deployment is cookie-only. The page
+        itself carries every effort (segment id/name/distance/grade/time).
+        """
+        efforts = _parse_segment_efforts(html)
+        if not efforts or self.pool is None:
+            return 0
+        m_type = re.search(r'"activity_type"\s*:\s*"([A-Za-z]+)"', html)
+        m_ath = re.search(r'"activity_athlete_id"\s*:\s*(\d+)', html)
+        activity_type = m_type.group(1) if m_type else None
+        athlete_id = int(m_ath.group(1)) if m_ath else None
+        stored = 0
+        async with self.pool.acquire() as conn:
+            for e in efforts:
+                if e["private_segment"]:
+                    continue
+                await conn.execute(
+                    """
+                    INSERT INTO strava_segments (platform_segment_id, name, activity_type,
+                                                 distance, average_grade, climb_category)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    ON CONFLICT (platform_segment_id) DO UPDATE SET
+                        name = COALESCE(EXCLUDED.name, strava_segments.name),
+                        activity_type = COALESCE(strava_segments.activity_type, EXCLUDED.activity_type),
+                        distance = COALESCE(EXCLUDED.distance, strava_segments.distance),
+                        average_grade = COALESCE(EXCLUDED.average_grade, strava_segments.average_grade),
+                        climb_category = COALESCE(EXCLUDED.climb_category, strava_segments.climb_category)
+                    """,
+                    e["segment_id"], e["name"], activity_type, e["distance_m"],
+                    e["avg_grade"], e["climb_category"],
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO strava_segment_efforts (
+                        platform_effort_id, platform_activity_id, platform_segment_id,
+                        platform_athlete_id, segment_name, elapsed_time_s, distance_m,
+                        avg_grade, avg_hr, max_hr, avg_watts, avg_cadence,
+                        start_index, end_index, effort_rank, achievement)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+                    ON CONFLICT (platform_effort_id) DO UPDATE SET
+                        effort_rank = EXCLUDED.effort_rank,
+                        achievement = EXCLUDED.achievement
+                    """,
+                    e["effort_id"], int(activity_id), e["segment_id"], athlete_id, e["name"],
+                    e["elapsed_time_s"], e["distance_m"], e["avg_grade"], e["avg_hr"],
+                    e["max_hr"], e["avg_watts"], e["avg_cadence"], e["start_index"],
+                    e["end_index"], e["effort_rank"], e["achievement"],
+                )
+                stored += 1
+        if stored:
+            logger.info("strava scrape: activity %s +%d segment effort(s)", activity_id, stored)
+        return stored
+
+    async def _fill_segment_endpoints(self) -> int:
+        """Fill segment start/end lat,lng from a stored GPS stream by effort index."""
+        if self.pool is None:
+            return 0
+        async with self.pool.acquire() as conn:
+            res = await conn.execute(
+                """
+                UPDATE strava_segments s
+                   SET start_latlng = (g.latlng->e.start_index->>0) || ',' || (g.latlng->e.start_index->>1),
+                       end_latlng = (g.latlng->e.end_index->>0) || ',' || (g.latlng->e.end_index->>1)
+                  FROM strava_segment_efforts e
+                  JOIN strava_activities a ON a.platform_activity_id = e.platform_activity_id
+                  JOIN strava_gps_streams g ON g.activity_id = a.id
+                 WHERE s.platform_segment_id = e.platform_segment_id
+                   AND s.start_latlng IS NULL
+                   AND e.start_index IS NOT NULL AND e.end_index IS NOT NULL
+                   AND jsonb_typeof(g.latlng) = 'array'
+                   AND jsonb_array_length(g.latlng) > e.end_index
+                """
+            )
+        try:
+            return int(str(res).split()[-1])
+        except (ValueError, IndexError):
+            return 0
+
     async def _scrape_activity_page(self, client: httpx.AsyncClient, activity_id: int,
                                     athlete_id: str, athlete_name: str) -> dict:
         """Scrape an individual activity page for photos, polyline, kudos, and comments.
@@ -3408,7 +3490,7 @@ class StravaCollector(BaseCollector):
         """
         from html import unescape as _unescape
 
-        result = {"photos": 0, "kudos": 0, "comments": 0, "polyline": False, "streams": 0}
+        result = {"photos": 0, "kudos": 0, "comments": 0, "polyline": False, "streams": 0, "segment_efforts": 0}
         url = f"{STRAVA_WEB}/activities/{activity_id}"
         try:
             resp = await client.get(url, headers={
@@ -3425,6 +3507,10 @@ class StravaCollector(BaseCollector):
         props_count = len(re.findall(r"data-react-props='", html))
         logger.info("strava scrape: activity %s status=%d size=%dKB props_blocks=%d",
                      activity_id, resp.status_code, len(html) // 1024, props_count)
+        try:
+            result["segment_efforts"] = await self._store_segment_efforts(activity_id, html)
+        except Exception as e:
+            logger.warning("strava scrape: segment efforts %s failed: %s", activity_id, e)
 
         # --- Extract GPS from inline JavaScript (pageView factory pattern) ---
         # Strava embeds map bounding box and streams flag in the ViewFactory call:
@@ -3810,6 +3896,7 @@ class StravaCollector(BaseCollector):
                 if r["polyline"]:
                     totals["polylines"] += 1
                 totals["streams"] += r.get("streams", 0)
+                totals["segment_efforts"] = totals.get("segment_efforts", 0) + r.get("segment_efforts", 0)
                 if self._gps_stream_cooling_down():
                     logger.info("strava: stopping page GPS scrape early due to stream cooldown")
                     break
@@ -3820,6 +3907,11 @@ class StravaCollector(BaseCollector):
                             aid)
                 except Exception:
                     pass
+        totals["segment_efforts"] = totals.get("segment_efforts", 0)
+        try:
+            totals["segment_endpoints"] = await self._fill_segment_endpoints()
+        except Exception as e:
+            logger.warning("strava: segment endpoint fill failed: %s", e)
         logger.info("strava: scraped %d pages -> %d photos, %d kudos, %d comments, %d polylines, %d streams",
                     len(rows), totals["photos"], totals["kudos"], totals["comments"], totals["polylines"], totals["streams"])
         return totals
