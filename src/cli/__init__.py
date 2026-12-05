@@ -18,7 +18,6 @@ from src.cli.commands import (
     backfill_discovered_links,
     core_ops,
     coverage,
-    dm_purge,
     handoff_freshness,
     media_repair,
     optional_rollout,
@@ -32,7 +31,6 @@ from src.cli.commands import (
 _MODULES = [
     core_ops,
     coverage,
-    dm_purge,
     handoff_freshness,
     recon,
     optional_rollout,

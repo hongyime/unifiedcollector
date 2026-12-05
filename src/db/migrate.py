@@ -62,6 +62,13 @@ SKIP: frozenset[str] = frozenset({
 # Dated and older descriptive filenames coexist. Preserve names/checksums in
 # existing ledgers; move only declared prerequisites ahead of their dependants.
 MIGRATION_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "20261205_drop_tiktok_dm_tables.sql": (
+        "20261104_disable_dm_capture_and_repair_revisits.sql",
+        "add_tiktok_dm.sql",
+        "add_tiktok_dm_media_url.sql",
+        "add_dm_probe_log.sql",
+        "add_dm_hook_heartbeat.sql",
+    ),
     "20261104_disable_dm_capture_and_repair_revisits.sql": (
         "add_tiktok_dm.sql",
         "add_dm_probe_log.sql",

@@ -358,71 +358,6 @@ async def build_status(pool, freshness: list[tuple[str, str, int]]) -> dict:
                 pass
 
             try:
-                if await conn.fetchval("SELECT to_regclass('dm_hook_heartbeat')", timeout=5) is not None:
-                    expected_ext_version = _expected_extension_version()
-                    probe_counts: dict[str, dict[str, int]] = {}
-                    if await conn.fetchval("SELECT to_regclass('dm_probe_log')", timeout=5) is not None:
-                        for row in await conn.fetch(
-                            """
-                            SELECT platform,
-                                   count(*) FILTER (
-                                     WHERE event_type = 'probe'
-                                       AND seen_at >= date_trunc('hour', now())
-                                   )::int AS probes_current_hour,
-                                   count(*) FILTER (
-                                     WHERE event_type = 'sample'
-                                       AND seen_at >= date_trunc('hour', now())
-                                   )::int AS samples_current_hour,
-                                   max(seen_at) AS last_frame_seen_at
-                            FROM dm_probe_log
-                            WHERE platform = 'tiktok'
-                            GROUP BY platform
-                            """,
-                            timeout=10,
-                        ):
-                            probe_counts[str(row["platform"])] = {
-                                "probes_current_hour": int(row["probes_current_hour"] or 0),
-                                "samples_current_hour": int(row["samples_current_hour"] or 0),
-                                "last_frame_age_seconds": int(
-                                    (
-                                        datetime.now(timezone.utc) - row["last_frame_seen_at"]
-                                    ).total_seconds()
-                                ) if row["last_frame_seen_at"] else None,
-                            }
-                    hooks = []
-                    for row in await conn.fetch(
-                        """
-                        SELECT platform,
-                               max(last_seen) AS last_seen_at,
-                               extract(epoch FROM now() - max(last_seen))::int AS age_seconds,
-                               sum(probes_sent)::int AS probes_sent,
-                               sum(samples_shipped)::int AS samples_shipped,
-                               (array_agg(extension_version ORDER BY last_seen DESC))[1] AS extension_version,
-                               count(*) FILTER (WHERE COALESCE(owner_account, '') <> '')::int AS owner_count
-                        FROM dm_hook_heartbeat
-                        WHERE platform = 'tiktok'
-                        GROUP BY platform
-                        ORDER BY last_seen_at DESC
-                        """,
-                        timeout=10,
-                    ):
-                        platform = str(row["platform"])
-                        counts = probe_counts.get(platform, {})
-                        hooks.append({
-                            "platform": platform,
-                            "age_seconds": int(row["age_seconds"] or 0),
-                            "probes_sent": int(row["probes_sent"] or 0),
-                            "samples_shipped": int(row["samples_shipped"] or 0),
-                            "extension_version": row["extension_version"],
-                            "expected_extension_version": expected_ext_version,
-                            "owner_count": int(row["owner_count"] or 0),
-                            **counts,
-                        })
-                    snap["extension_hooks"] = hooks
-            except Exception:
-                pass
-
-            try:
                 if await conn.fetchval("SELECT to_regclass('browser_ingest_events')", timeout=5) is not None:
                     snap["browser_ingest_events"] = [dict(r) for r in await conn.fetch(
                     # Exclude heartbeat rows: they fire every few seconds with observed_count=0
@@ -1040,7 +975,6 @@ async def build_status_delta(pool, interval_minutes: int) -> dict | None:
             snap["per_source"] = await delta_per_source_counts(conn, previous_tick)
             snap["new_cooldowns"] = await delta_new_cooldowns(conn, previous_tick)
             snap["new_dead_sources"] = await delta_new_dead_sources(conn, previous_tick)
-            snap["extension_hooks"] = await delta_extension_hooks(conn)
 
             totals = {"posts": 0, "media": 0, "messages": 0}
             for row in snap["per_source"].values():
@@ -1192,39 +1126,10 @@ async def delta_new_dead_sources(conn, since) -> list[str]:
     return [str(r["source"]) for r in fetched if str(r["source"] or "") in STATUS_SOURCES]
 
 
-async def delta_extension_hooks(conn) -> list[dict]:
-    """Compact per-platform extension hook state for the delta 1-liner."""
-    try:
-        if await conn.fetchval("SELECT to_regclass('dm_hook_heartbeat')", timeout=5) is None:
-            return []
-        fetched = await conn.fetch(
-            """
-            SELECT platform,
-                   extract(epoch FROM now() - max(last_seen))::int AS age_seconds,
-                   (array_agg(extension_version ORDER BY last_seen DESC))[1] AS extension_version
-            FROM dm_hook_heartbeat
-            WHERE platform = 'tiktok'
-            GROUP BY platform
-            """,
-            timeout=10,
-        )
-    except Exception:
-        return []
-    return [
-        {
-            "platform": str(r["platform"]),
-            "age_seconds": int(r["age_seconds"] or 0),
-            "extension_version": r["extension_version"],
-        }
-        for r in fetched
-    ]
-
-
 __all__ = [
     "build_status",
     "build_status_delta",
     "delta_per_source_counts",
     "delta_new_cooldowns",
     "delta_new_dead_sources",
-    "delta_extension_hooks",
 ]

@@ -288,13 +288,12 @@ async def test_build_status_delta_snapshot_shape():
     assert per_source["telegram"]["messages"] == 3
     assert per_source["whatsapp"]["messages"] == 5
     assert per_source["beeper"]["messages"] == 1
-    # New cooldowns / dead sources / extension hooks all populated.
+    # New cooldowns / dead sources populated. The TikTok DM hook heartbeat
+    # table was deleted 2026-12-05, so the delta carries no extension_hooks.
     assert len(snapshot["new_cooldowns"]) == 1
     assert snapshot["new_cooldowns"][0]["service"] == "instagram"
     assert snapshot["new_dead_sources"] == ["whatsapp"]
-    assert snapshot["extension_hooks"] == [
-        {"platform": "instagram", "age_seconds": 20, "extension_version": "1.23.33"},
-    ]
+    assert "extension_hooks" not in snapshot
 
     # Cursor persists after building.
     executed_kinds = [call[0] for call in conn.executed]

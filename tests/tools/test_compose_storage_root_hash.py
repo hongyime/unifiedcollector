@@ -36,7 +36,9 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # the guard again catches the next unreviewed byte change.
 # 2026-12-05: BLUESKY_STREAM_CANARY_ENABLED default 0->1 (+ comment) after the
 # canary produced a ready receipt; env-only, no other byte changed.
-FROZEN_COMPOSE_SHA256 = "21c44de1a1a77080fdf824a17f849c8138636ccb28ffeeaca04c77afff2e77a4"
+# 2026-12-05: removed unused SOCIAL_INGEST_DM_SAMPLE_CONCURRENCY (TikTok DM
+# capture deleted); env-only.
+FROZEN_COMPOSE_SHA256 = "99592949361556d48a71007e85ffc936598021d9bf75aee94d21cd416465ceb7"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"
