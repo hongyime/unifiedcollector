@@ -3824,14 +3824,26 @@ async function xReportProfileTarget(username, status, reason, owner) {
   }).catch(() => {});
 }
 
-async function xMaybeVisitQueuedProfile(owner, cycle) {
-  if (cycle % 3 !== 0) return false;
+// Media revisits and the follow sweep pre-empt most timeline cycles, so the
+// every-3rd-cycle visit almost never fired (0 queued profile claims in a 2h
+// X slot). On the timeline, a queued profile is also due by wall-clock time,
+// checked before the media revisit may navigate away.
+const X_PROFILE_VISIT_EVERY_MS = 8 * 60 * 1000;
+async function xQueuedProfileDue() {
+  try {
+    const r = await chrome.storage.local.get("uc_x_last_profile_visit");
+    return Date.now() - Number(r.uc_x_last_profile_visit || 0) >= X_PROFILE_VISIT_EVERY_MS;
+  } catch (e) { return false; }
+}
+async function xMaybeVisitQueuedProfile(owner, cycle, { due = false } = {}) {
+  if (!due && cycle % 3 !== 0) return false;
   const resp = await send({ type: "getXProfileTarget", owner: owner || "" }).catch(() => null);
   const target = resp && resp.target && resp.target.username;
   if (!target) return false;
   const handle = String(target).replace(/^@/, "");
   if (!/^[A-Za-z0-9_]{1,20}$/.test(handle)) return false;
   clog("info", `X → visiting queued @${handle} profile/media`, "x");
+  try { await chrome.storage.local.set({ uc_x_last_profile_visit: Date.now() }); } catch (e) {}
   await sleep(jitter(2500));
   location.href = "https://x.com/" + encodeURIComponent(handle);
   return true;
@@ -3871,6 +3883,10 @@ const x = {
     // navigate away: otherwise claims expire unreported (29 of 35 X target
     // claims in 24h never reported; 3 x_profiles/day).
     const xOnProfileTarget = entity !== "timeline" && !xIsStatusPage();
+    if (!forcedRecovery && entity === "timeline" && await xQueuedProfileDue()
+        && await xMaybeVisitQueuedProfile(owner, cycle, { due: true })) {
+      return { targets: 1, saved: 0, discovered: 0 };
+    }
     const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget });
     if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
     if (entity !== "timeline" && !xIsStatusPage() && xProfileUnavailable()) {

@@ -1319,3 +1319,16 @@ def test_x_profile_header_saved_before_try_again_recovery():
     assert "xCaptureProfileHeaderBeforeRecovery()" in branch
     helper = content.split("function xCaptureProfileHeaderBeforeRecovery()", 1)[1].split("function xIsStatusPage", 1)[0]
     assert 'type: "profile", platform: "x"' in helper and "xReportProfileTarget(" in helper
+
+
+def test_x_queued_profile_visit_is_time_due_before_media_revisit():
+    # Media revisits pre-empted the cycle%3 visit, so queued X profiles were
+    # never claimed; on the timeline a due visit must run before the revisit.
+    content = _read("extension/content.js")
+    x_block = content.split("const x = {", 1)[1].split("const facebook = {", 1)[0]
+    due = x_block.index("xQueuedProfileDue()")
+    revisit = x_block.index('maybeStartBrowserMediaRevisit("x"')
+    assert due < revisit
+    assert "xMaybeVisitQueuedProfile(owner, cycle, { due: true })" in x_block
+    fn = content.split("async function xMaybeVisitQueuedProfile", 1)[1][:900]
+    assert "uc_x_last_profile_visit" in fn
