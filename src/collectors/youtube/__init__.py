@@ -113,6 +113,9 @@ _YOUTUBE_PROGRESSIVE_FORMAT = (
 # only the audio stream lands). Such a file is not a full video; the row is
 # marked with this skip reason so it is not re-selected and re-downloaded.
 _YOUTUBE_PARTIAL_STREAM_REASON = "partial_stream_only"
+_YOUTUBE_OVER_MAX_FILESIZE_REASON = "over_max_filesize"
+_YTDLP_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[KMGT]?i?B?$", re.IGNORECASE)
+_YTDLP_FILESIZE_FILTER_SKIP_RE = re.compile(r"does not pass filter \([^)]*filesize", re.IGNORECASE)
 _YTDLP_FORMAT_FRAGMENT_RE = re.compile(r"^(?P<vid>.+?)\.f[0-9A-Za-z_-]+$")
 
 
@@ -2636,8 +2639,9 @@ class YoutubeCollector(BaseCollector):
                     extra = self._yt_dlp_extra_args()
                     extra.extend(_youtube_extractor_args())
                     extra.extend(_youtube_request_args())
-                    if self._max_duration:
-                        extra.extend(["--match-filter", f"duration<={self._max_duration * 60}"])
+                    match_filter = self._yt_dlp_match_filter()
+                    if match_filter:
+                        extra.extend(["--match-filter", match_filter])
                     if "watch?v=" not in url:
                         extra.extend(["--playlist-end", "50"])
 
@@ -2688,6 +2692,20 @@ class YoutubeCollector(BaseCollector):
                                 retry_delay_hours=retry_delay_hours,
                             )
                         self._progress_count += 1  # tick watchdog so metadata-only runs don't look hung
+                    elif (result.ok and "watch?v=" in url
+                            and _YTDLP_FILESIZE_FILTER_SKIP_RE.search(f"{result.stdout}\n{result.stderr}")):
+                        # The selected formats exceed YOUTUBE_MAX_FILESIZE. yt-dlp
+                        # skipped it before downloading; settle the row so the
+                        # backlog does not pick it again.
+                        m = re.search(r"watch\?v=([\w-]+)", url)
+                        if m:
+                            logger.info("youtube yt-dlp skipped %s: over max filesize %s", url, self._ytdlp_max_filesize)
+                            await self._mark_video_media_attempt(
+                                m.group(1),
+                                status="skipped",
+                                reason=_YOUTUBE_OVER_MAX_FILESIZE_REASON,
+                            )
+                        self._progress_count += 1
                     eligible_files = 0
                     stored_files = 0
                     skipped_known = 0
@@ -2735,6 +2753,21 @@ class YoutubeCollector(BaseCollector):
 
         results = await asyncio.gather(*(_download_one(url) for url in urls))
         return sum(results)
+
+    def _yt_dlp_match_filter(self) -> str:
+        """One yt-dlp --match-filter (repeated flags are OR-ed, so combine with &).
+
+        The filesize clause makes yt-dlp skip a video whose selected formats
+        exceed the cap before downloading anything. Relying on --max-filesize
+        alone drops only the oversize video stream and still spends minutes
+        downloading the audio stream, which is then stored as a partial file.
+        """
+        clauses: list[str] = []
+        if self._max_duration:
+            clauses.append(f"duration<={self._max_duration * 60}")
+        if self._ytdlp_max_filesize and _YTDLP_SIZE_RE.match(self._ytdlp_max_filesize):
+            clauses.append(f"filesize_approx<?{self._ytdlp_max_filesize}")
+        return " & ".join(clauses)
 
     def _yt_dlp_extra_args(self) -> list[str]:
         """Build yt-dlp args.
@@ -2881,18 +2914,19 @@ class YoutubeCollector(BaseCollector):
                     content_ids,
                     timeout=10,
                 )
-                # Videos whose earlier download only yielded a single format
-                # stream (stored as "video_<id>.f<fmt>") are settled too.
+                # Videos settled as over the filesize cap, or whose earlier
+                # download only yielded a single format stream (stored as
+                # "video_<id>.f<fmt>"), are not worth another download.
                 partial_rows = await conn.fetch(
                     """
                     SELECT platform_video_id
                     FROM youtube_videos
                     WHERE platform_video_id = ANY($1::text[])
                       AND media_status = 'skipped'
-                      AND media_skip_reason = $2
+                      AND media_skip_reason = ANY($2::text[])
                     """,
                     [vid for vid in video_ids if vid],
-                    _YOUTUBE_PARTIAL_STREAM_REASON,
+                    [_YOUTUBE_PARTIAL_STREAM_REASON, _YOUTUBE_OVER_MAX_FILESIZE_REASON],
                     timeout=10,
                 )
         except Exception:
@@ -3327,7 +3361,7 @@ class YoutubeCollector(BaseCollector):
                   )
                   AND NOT (
                     v.media_status = 'skipped'
-                    AND v.media_skip_reason = 'partial_stream_only'
+                    AND v.media_skip_reason IN ('partial_stream_only', 'over_max_filesize')
                   )
                   AND NOT (
                     v.media_status = 'skipped'

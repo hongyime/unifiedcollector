@@ -2207,8 +2207,8 @@ async def test_filter_video_ids_already_archived_drops_partial_stream_rows(monke
 
     assert kept == ["v3"]
     assert skipped == 2
-    partial_sql = coll.pool._conn.fetch.await_args_list[1].args
-    assert "partial_stream_only" in partial_sql
+    partial_args = coll.pool._conn.fetch.await_args_list[1].args
+    assert partial_args[2] == ["partial_stream_only", "over_max_filesize"]
 
 
 @pytest.mark.asyncio
@@ -2219,7 +2219,7 @@ async def test_video_backfill_groups_exclude_partial_stream_rows(monkeypatch):
     await coll._get_video_backfill_groups(2)
 
     sql = coll.pool._conn.fetch.await_args.args[0]
-    assert "v.media_skip_reason = 'partial_stream_only'" in sql
+    assert "v.media_skip_reason IN ('partial_stream_only', 'over_max_filesize')" in sql
 
 
 @pytest.mark.asyncio
@@ -2243,3 +2243,38 @@ def test_ytdlp_stem_video_id():
     assert youtube_mod._ytdlp_stem_video_id("Md9jASLXHMk") == ("Md9jASLXHMk", False)
     assert youtube_mod._ytdlp_stem_video_id("Md9jASLXHMk.f251") == ("Md9jASLXHMk", True)
     assert youtube_mod._ytdlp_stem_video_id("-0rYr1k1hyw.f398") == ("-0rYr1k1hyw", True)
+
+
+def test_ytdlp_match_filter_combines_duration_and_filesize(monkeypatch):
+    coll = _new_collector(monkeypatch, YOUTUBE_MAX_FILESIZE="900M", YOUTUBE_MAX_VIDEO_DURATION_MINUTES="0")
+    assert coll._yt_dlp_match_filter() == "filesize_approx<?900M"
+    coll._max_duration = 10
+    assert coll._yt_dlp_match_filter() == "duration<=600 & filesize_approx<?900M"
+    coll._ytdlp_max_filesize = "900M; rm"
+    assert coll._yt_dlp_match_filter() == "duration<=600"
+
+
+@pytest.mark.asyncio
+async def test_download_videos_settles_over_max_filesize_skip(monkeypatch, tmp_path):
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0", YOUTUBE_MAX_FILESIZE="900M")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["v1"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["v1"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    ytdlp = AsyncMock(return_value=DownloadResult(
+        returncode=0,
+        stdout="[download] Some long video does not pass filter (filesize_approx<?900M), skipping ..",
+        stderr="", files=[], tempdir=tmp_path, elapsed=8.0,
+    ))
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", ytdlp)
+
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+
+    args = ytdlp.await_args.kwargs["extra_args"]
+    assert args[args.index("--match-filter") + 1] == "filesize_approx<?900M"
+    coll._mark_video_media_attempt.assert_awaited_once_with(
+        "v1", status="skipped", reason="over_max_filesize",
+    )
