@@ -1,3 +1,27 @@
+# CURRENT TASK (2026-12-05): Fix all masked secondary-feed failures
+
+Full brief: `.agents/handoffs/2026-12-05-masked-feed-triage.md` (READ IT FIRST).
+
+A fine-comb freshness sweep found several SECONDARY feeds silently dead while
+their primaries are healthy (same pattern that hid YouTube enrichment). Fix all.
+
+DONE this session (verify, don't redo):
+- `a4237e7e` youtube community ∥ enrichment (asyncio.gather) — community no
+  longer gated behind slow enrichment.
+- YouTube 429 FIXED via NordVPN split-tunnel (Bryan-authorized): allowlisted
+  Google's 131 goog.json IPv4 ranges so YouTube egresses the physical residential
+  ISP IP, not the 429-throttled NordVPN exit. Tailscale/SSH/RDP UNAFFECTED
+  (100.64.0.0/10 allowlisted, killswitch off). Reversible via `nordvpn allowlist remove`.
+
+TODO (worklist in the handoff): (1) verify youtube transcripts/comments resume
+writing post-2026-12-05; (2) strava_activity_comments (0 ever — write-path bug?);
+(3) snapchat highlights/spotlights (per-profile scrape timeouts); (4)
+instagram_comments (dead 2026-09-02, extension→bridge); (5) tiktok_comments (0
+ever, maybe never wired); (6) telegram_message_locations (verify-only, likely
+legit no-data). whatsapp_messages = SC-4 QR, Bryan's action.
+
+---
+
 # 2026-12-03 Completed: 6-Platform Media/Video & Post Collection Restoration
 
 ## Completed 2026-12-03: TikTok, Instagram, Threads, X, Facebook, Pinterest
