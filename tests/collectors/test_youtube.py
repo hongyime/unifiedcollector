@@ -1686,9 +1686,9 @@ async def test_filter_video_ids_for_download_respects_duration_cap(monkeypatch):
 @pytest.mark.asyncio
 async def test_filter_video_ids_already_archived_uses_db(monkeypatch):
     coll = _new_collector(monkeypatch)
-    coll.pool._conn.fetch.return_value = [
-        {"content_id": "video_v1"},
-        {"content_id": "video_v3"},
+    coll.pool._conn.fetch.side_effect = [
+        [{"content_id": "video_v1"}, {"content_id": "video_v3"}],
+        [],
     ]
 
     kept, skipped = await coll._filter_video_ids_already_archived(["v1", "v2", "v3"])
@@ -2111,3 +2111,135 @@ async def test_download_videos_tries_anonymous_before_cookies(monkeypatch, tmp_p
     monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", ytdlp)
     await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
     assert [c.kwargs["cookies_file"] for c in ytdlp.await_args_list] == [None]
+
+
+# ── partial-stream (yt-dlp "<id>.f<fmt>") re-download loop ──────────────────
+
+
+@pytest.mark.asyncio
+async def test_download_videos_marks_partial_stream_by_real_video_id(monkeypatch, tmp_path):
+    """A lone "<id>.f251.webm" (video stream over --max-filesize, audio only)
+    must settle the row for "<id>", not "<id>.f251"; otherwise the backlog
+    re-selects and re-downloads the same video every pass."""
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["Md9jASLXHMk"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["Md9jASLXHMk"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+    coll.download_media = AsyncMock(return_value=True)
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    files = [tmp_path / "Md9jASLXHMk.webp", tmp_path / "Md9jASLXHMk.f251.webm"]
+    for f in files:
+        f.write_bytes(b"x")
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", AsyncMock(return_value=DownloadResult(
+        returncode=0, stdout="", stderr="", files=files, tempdir=tmp_path, elapsed=1.0,
+    )))
+
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["Md9jASLXHMk"])
+
+    marked = [(c.args[0], c.kwargs.get("status"), c.kwargs.get("reason"))
+              for c in coll._mark_video_media_attempt.await_args_list]
+    assert ("Md9jASLXHMk", "skipped", "partial_stream_only") in marked
+    assert all(vid == "Md9jASLXHMk" for vid, _, _ in marked)
+    assert all(status != "stored" for _, status, _ in marked)
+
+
+@pytest.mark.asyncio
+async def test_download_videos_marks_known_partial_stream_as_settled(monkeypatch, tmp_path):
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["v1"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["v1"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+    coll.download_media = AsyncMock(return_value=True)
+    coll._known_ids.add("video_v1.f251")
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    f = tmp_path / "v1.f251.webm"
+    f.write_bytes(b"x")
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", AsyncMock(return_value=DownloadResult(
+        returncode=0, stdout="", stderr="", files=[f], tempdir=tmp_path, elapsed=1.0,
+    )))
+
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+
+    coll.download_media.assert_not_awaited()
+    coll._mark_video_media_attempt.assert_awaited_once_with(
+        "v1", status="skipped", reason="partial_stream_only",
+    )
+
+
+@pytest.mark.asyncio
+async def test_full_video_still_marked_stored(monkeypatch, tmp_path):
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["v1"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["v1"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+    coll.download_media = AsyncMock(return_value=True)
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    f = tmp_path / "v1.mp4"
+    f.write_bytes(b"x")
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", AsyncMock(return_value=DownloadResult(
+        returncode=0, stdout="", stderr="", files=[f], tempdir=tmp_path, elapsed=1.0,
+    )))
+
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+
+    assert coll.download_media.await_args.args[0]["content_id"] == "video_v1"
+    coll._mark_video_media_attempt.assert_awaited_once_with("v1", status="stored")
+
+
+@pytest.mark.asyncio
+async def test_filter_video_ids_already_archived_drops_partial_stream_rows(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll.pool._conn.fetch.side_effect = [
+        [{"content_id": "video_v1"}],
+        [{"platform_video_id": "v2"}],
+    ]
+
+    kept, skipped = await coll._filter_video_ids_already_archived(["v1", "v2", "v3"])
+
+    assert kept == ["v3"]
+    assert skipped == 2
+    partial_sql = coll.pool._conn.fetch.await_args_list[1].args
+    assert "partial_stream_only" in partial_sql
+
+
+@pytest.mark.asyncio
+async def test_video_backfill_groups_exclude_partial_stream_rows(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll.pool._conn.fetch.return_value = []
+
+    await coll._get_video_backfill_groups(2)
+
+    sql = coll.pool._conn.fetch.await_args.args[0]
+    assert "v.media_skip_reason = 'partial_stream_only'" in sql
+
+
+@pytest.mark.asyncio
+async def test_mark_partial_stream_videos_repairs_by_real_id(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll.pool._conn.fetch.return_value = [
+        {"content_id": "video_Md9jASLXHMk.f251"},
+        {"content_id": "video_a-b_c.f398"},
+    ]
+    coll.pool._conn.fetchval.return_value = 2
+
+    out = await coll._mark_partial_stream_videos()
+
+    assert out == 2
+    args = coll.pool._conn.fetchval.await_args.args
+    assert args[1] == ["Md9jASLXHMk", "a-b_c"]
+    assert args[2] == "partial_stream_only"
+
+
+def test_ytdlp_stem_video_id():
+    assert youtube_mod._ytdlp_stem_video_id("Md9jASLXHMk") == ("Md9jASLXHMk", False)
+    assert youtube_mod._ytdlp_stem_video_id("Md9jASLXHMk.f251") == ("Md9jASLXHMk", True)
+    assert youtube_mod._ytdlp_stem_video_id("-0rYr1k1hyw.f398") == ("-0rYr1k1hyw", True)

@@ -108,6 +108,20 @@ _YOUTUBE_PROGRESSIVE_FORMAT = (
     "best[ext=webm][vcodec!=none][acodec!=none]/"
     "best[vcodec!=none][acodec!=none]/best"
 )
+# yt-dlp leaves per-format stream files named "<id>.f<format_id>.<ext>" when a
+# merge does not happen (e.g. the video stream is rejected by --max-filesize and
+# only the audio stream lands). Such a file is not a full video; the row is
+# marked with this skip reason so it is not re-selected and re-downloaded.
+_YOUTUBE_PARTIAL_STREAM_REASON = "partial_stream_only"
+_YTDLP_FORMAT_FRAGMENT_RE = re.compile(r"^(?P<vid>.+?)\.f[0-9A-Za-z_-]+$")
+
+
+def _ytdlp_stem_video_id(stem: str) -> tuple[str, bool]:
+    """Return ``(video_id, is_format_fragment)`` for a yt-dlp output file stem."""
+    m = _YTDLP_FORMAT_FRAGMENT_RE.match(stem or "")
+    if m:
+        return m.group("vid"), True
+    return stem, False
 
 
 def _write_private_oauth_json(path: Path, content: str) -> None:
@@ -2688,16 +2702,26 @@ class YoutubeCollector(BaseCollector):
                         eligible_files += 1
                         cid = f.stem
                         is_video = ext in ("mp4", "webm", "mkv")
+                        video_id, is_fragment = _ytdlp_stem_video_id(f.stem)
                         if is_video:
                             cid = f"video_{cid}"
+                        if is_video and is_fragment:
+                            # Only one stream of the video landed (no merged
+                            # file). Key the status on the real video id so the
+                            # backlog stops re-selecting and re-downloading it.
+                            await self._mark_video_media_attempt(
+                                video_id,
+                                status="skipped",
+                                reason=_YOUTUBE_PARTIAL_STREAM_REASON,
+                            )
                         if self.is_known(cid):
                             skipped_known += 1
                             continue
-                        inserted = await self.download_media({"entity_id": channel_id, "entity_name": channel_name, "content_type": "video" if is_video else "thumbnail", "content_id": cid, "source_path": str(f), "extension": ext if ext != "jpeg" else "jpg", "source_url": url if "watch?v=" in url else f"https://www.youtube.com/watch?v={f.stem}"})
+                        inserted = await self.download_media({"entity_id": channel_id, "entity_name": channel_name, "content_type": "video" if is_video else "thumbnail", "content_id": cid, "source_path": str(f), "extension": ext if ext != "jpeg" else "jpg", "source_url": url if "watch?v=" in url else f"https://www.youtube.com/watch?v={video_id}"})
                         if inserted:
                             stored_files += 1
-                            if is_video:
-                                await self._mark_video_media_attempt(f.stem, status="stored")
+                            if is_video and not is_fragment:
+                                await self._mark_video_media_attempt(video_id, status="stored")
                     logger.info(
                         "youtube yt-dlp media ingest for %s: result_files=%d eligible=%d stored=%d skipped_known=%d skipped_ext=%d",
                         url,
@@ -2857,15 +2881,33 @@ class YoutubeCollector(BaseCollector):
                     content_ids,
                     timeout=10,
                 )
+                # Videos whose earlier download only yielded a single format
+                # stream (stored as "video_<id>.f<fmt>") are settled too.
+                partial_rows = await conn.fetch(
+                    """
+                    SELECT platform_video_id
+                    FROM youtube_videos
+                    WHERE platform_video_id = ANY($1::text[])
+                      AND media_status = 'skipped'
+                      AND media_skip_reason = $2
+                    """,
+                    [vid for vid in video_ids if vid],
+                    _YOUTUBE_PARTIAL_STREAM_REASON,
+                    timeout=10,
+                )
         except Exception:
             logger.debug("youtube: DB archived-video filter failed", exc_info=True)
             return list(video_ids), 0
 
         archived = {str(row["content_id"]) for row in rows}
-        if not archived:
+        partial = {str(row["platform_video_id"]) for row in partial_rows or []}
+        if not archived and not partial:
             return list(video_ids), 0
         self._known_ids.update(archived)
-        kept = [vid for vid in video_ids if f"video_{vid}" not in archived]
+        kept = [
+            vid for vid in video_ids
+            if f"video_{vid}" not in archived and vid not in partial
+        ]
         return kept, len(video_ids) - len(kept)
 
     async def _select_live_download_video_ids(self, video_ids: list[str], limit: int) -> tuple[list[str], int, int]:
@@ -3285,6 +3327,10 @@ class YoutubeCollector(BaseCollector):
                   )
                   AND NOT (
                     v.media_status = 'skipped'
+                    AND v.media_skip_reason = 'partial_stream_only'
+                  )
+                  AND NOT (
+                    v.media_status = 'skipped'
                     AND v.media_skip_reason = 'over_duration_cap'
                     AND $3::int > 0
                   )
@@ -3455,10 +3501,72 @@ class YoutubeCollector(BaseCollector):
             logger.debug("youtube: restore over-duration candidates failed", exc_info=True)
             return 0
 
+    async def _mark_partial_stream_videos(self) -> int:
+        """Mark videos archived only as a single format stream as settled.
+
+        Older runs stored "video_<id>.f<fmt>" rows (audio-only when the video
+        stream exceeded --max-filesize) but updated the status of "<id>.f<fmt>"
+        instead of "<id>", so the backlog query kept re-selecting the same
+        videos and re-downloading them for nothing.
+        """
+        if not self.pool:
+            return 0
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT content_id
+                    FROM media_items
+                    WHERE source = 'youtube'
+                      AND content_type = 'video'
+                      AND content_id ~ '^video_.+[.]f[0-9A-Za-z_-]+$'
+                    """,
+                    timeout=20,
+                )
+                ids = sorted({
+                    vid
+                    for vid, is_fragment in (
+                        _ytdlp_stem_video_id(str(r["content_id"])[len("video_"):])
+                        for r in rows
+                    )
+                    if is_fragment and vid
+                })
+                if not ids:
+                    return 0
+                updated = await conn.fetchval(
+                    """
+                    WITH updated AS (
+                        UPDATE youtube_videos
+                        SET media_status = 'skipped',
+                            media_skip_reason = $2,
+                            last_media_attempt_at = COALESCE(last_media_attempt_at, NOW())
+                        WHERE platform_video_id = ANY($1::text[])
+                          AND media_status <> 'skipped'
+                          AND NOT EXISTS (
+                            SELECT 1 FROM media_items mi
+                            WHERE mi.source = 'youtube'
+                              AND mi.content_id = 'video_' || youtube_videos.platform_video_id
+                          )
+                        RETURNING 1
+                    )
+                    SELECT count(*)::int FROM updated
+                    """,
+                    ids,
+                    _YOUTUBE_PARTIAL_STREAM_REASON,
+                    timeout=20,
+                )
+            return int(updated or 0)
+        except Exception:
+            logger.debug("youtube: partial-stream status repair failed", exc_info=True)
+            return 0
+
     async def run_backfill(self):
         thumbnail_count = await super().run_backfill()
         if not self._download_videos or not self._use_yt_dlp or self._video_backfill_batch_size <= 0:
             return thumbnail_count
+        settled = await self._mark_partial_stream_videos()
+        if settled:
+            logger.info("youtube: marked %d partial-stream-only video(s) as settled", settled)
         restored = await self._restore_over_duration_candidates()
         if restored:
             logger.info("youtube: restored %d old over-duration video candidate(s)", restored)
