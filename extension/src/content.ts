@@ -1449,10 +1449,18 @@ const instagram = {
       doc_id: docId, variables: JSON.stringify(variables), fb_dtsg: dtsg, lsd,
       fb_api_caller_class: "RelayModern", fb_api_req_friendly_name: friendlyName, server_timestamps: "true",
     });
-    const j = await fetchJson("https://www.instagram.com/api/graphql", {
+    // /api/graphql answers "text/javascript", which fetchJson rejects as
+    // non-JSON; parse the body here instead.
+    const res = await fetch("https://www.instagram.com/api/graphql", {
       method: "POST", credentials: "include", body,
       headers: { ...this.headers(), "content-type": "application/x-www-form-urlencoded", "x-fb-lsd": lsd, "x-fb-friendly-name": friendlyName },
     });
+    if (res.status === 429 || res.status === 401 || res.status === 403) throw new WallError("HTTP " + res.status);
+    if (!res.ok) { const err = new Error("HTTP " + res.status); err.status = res.status; throw err; }
+    const text = (await res.text()).replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, "");
+    if (/^\s*</.test(text)) throw new WallError("login/throttle wall");
+    let j;
+    try { j = JSON.parse(text); } catch (e) { throw new Error("ig graphql " + friendlyName + ": unparseable response"); }
     if (!j || !j.data) throw new Error("ig graphql " + friendlyName + ": " + JSON.stringify((j && j.errors) || j).slice(0, 120));
     return j.data;
   },
@@ -4334,6 +4342,7 @@ const threads = {
 // (2 rows, last 2026-11-09). Every 4th feed cycle hop to ONE discovered
 // person, capture that page, then go straight back to the feed.
 const FB_WALK_EVERY = 4;
+const FB_RESERVED_PATHS = new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
 async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
   try {
     const walking = lsGet("uc_fb_walk_target", "");
@@ -4351,7 +4360,7 @@ async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
     const resp = (await send({ type: "getTargets", platform: "facebook" })) || [];
     const pool = (Array.isArray(resp) ? resp : (resp.targets || []))
       .map((t) => (typeof t === "string" ? { username: t } : t))
-      .filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || ""));
+      .filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || "") && !FB_RESERVED_PATHS.has(String(t.username).toLowerCase()));
     let seen = lsGet("uc_fb_walk_seen", "").split(",").filter(Boolean);
     let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
     if (!next) { seen = []; next = pool.length ? pool[0].username : null; }
@@ -4541,7 +4550,12 @@ const facebook = {
     if (!person && !isFeed) {
       clog("info", "skip non-person Facebook surface " + entity, "facebook");
       await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
-      await facebookMaybeWalk(entity, isFeed, false);
+      if (!(await facebookMaybeWalk(entity, isFeed, false))) {
+        // Parked on a settings/privacy/page surface: nothing to collect here.
+        clog("info", `Facebook: non-person surface ${entity}, returning to feed`, "facebook");
+        await sleep(jitter(3000));
+        location.href = "https://www.facebook.com/";
+      }
       return { targets: 1, saved: 0, discovered: 0 };
     }
     const forcedRecovery = forcedRecoveryMode("facebook");

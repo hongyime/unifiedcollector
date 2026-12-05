@@ -1238,6 +1238,9 @@ def test_instagram_uses_graphql_for_dead_rest_endpoints():
     for doc_id in ("39989351314045574", "29367295022924226", "40324269663887674", "26970053832668570"):
         assert doc_id in content
     assert "https://www.instagram.com/api/graphql" in content
+    gql = content.split("async gql(docId", 1)[1].split("async reelsMedia(", 1)[0]
+    assert "fetchJson(" not in gql  # graphql replies text/javascript
+    assert "JSON.parse(text)" in gql
     tray = content.split("async getStoryTray()", 1)[1].split("async getHighlights(", 1)[0]
     assert "this.reelsMedia(chunk)" in tray
     assert "feed/reels_media/?" not in tray
@@ -1253,6 +1256,7 @@ def test_facebook_resident_tab_walks_one_person_profile_then_returns():
     assert "FB_WALK_EVERY" in walk
     fb = content.split("const facebook = {", 1)[1].split("Strava route capture driver", 1)[0]
     assert fb.count("await facebookMaybeWalk(entity, isFeed") == 2
+    assert "non-person surface" in fb
 
 
 def test_x_profile_target_page_is_not_preempted_by_new_media_revisit():

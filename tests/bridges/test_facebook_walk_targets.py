@@ -43,3 +43,7 @@ async def test_facebook_targets_come_from_discovered_people_missing_profiles():
     assert names == ["jane.doe", "john.smith"]
     fb_query = next(q for q in pool.conn.queries if "FROM social_users su" in q)
     assert "facebook_profiles" in fb_query and "platform = 'facebook'" in fb_query
+
+
+def test_facebook_reserved_paths_are_excluded():
+    assert {"privacy", "settings", "onthisday", "recover"} <= targets_mod.FB_RESERVED_PATHS

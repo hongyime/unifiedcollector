@@ -2700,7 +2700,8 @@ async def test_location_backfill_loop_runs_while_parked(monkeypatch):
         sleeps.append(seconds)
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(tg_mod.asyncio, "sleep", _sleep)
+    import src.collectors.telegram.collector as tg_collector_mod
+    monkeypatch.setattr(tg_collector_mod, "_maintenance_sleep", _sleep)
     with pytest.raises(asyncio.CancelledError):
         await coll._location_backfill_loop()
     assert calls == [500] and sleeps == [900]
@@ -2724,7 +2725,14 @@ async def test_join_queue_loop_reruns_join_queue_while_parked(monkeypatch):
         if len(sleeps) > 1:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(tg_mod.asyncio, "sleep", _sleep)
+    import src.collectors.telegram.collector as tg_collector_mod
+    monkeypatch.setattr(tg_collector_mod, "_maintenance_sleep", _sleep)
     with pytest.raises(asyncio.CancelledError):
         await coll._join_queue_loop()
-    assert calls == [1] and sleeps == [1800, 1800]
+    assert calls == [1] and sleeps == [300, 1800]
+
+
+def test_maintenance_loops_start_independently_of_realtime(monkeypatch):
+    src = open(tg_mod.__file__.replace("__init__.py", "collector.py")).read() if tg_mod.__file__.endswith("__init__.py") else open(tg_mod.__file__).read()
+    collect = src.split("    async def collect(self, targets", 1)[1].split("\n    async def ", 1)[0]
+    assert collect.index("self._start_maintenance_loops()") < collect.index("asyncio.gather")

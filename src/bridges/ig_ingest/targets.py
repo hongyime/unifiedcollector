@@ -44,6 +44,10 @@ _SOCIAL_TARGET_RESPONSE_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _SOCIAL_TARGET_RESPONSE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
+# Facebook first-path segments that are app surfaces, not people; visiting
+# them parks the resident tab on settings/privacy pages.
+FB_RESERVED_PATHS = frozenset(['privacy', 'business', 'onthisday', 'settings', 'careers', 'recover', 'commerce', 'photo', 'photos', 'birthday', 'help', 'ads', 'adchoices', 'policies', 'policy', 'login', 'logout', 'marketplace', 'watch', 'gaming', 'events', 'groups', 'friends', 'notifications', 'messages', 'reels', 'bookmarks', 'stories', 'pages', 'memories', 'saved', 'fundraisers', 'jobs', 'live', 'games', 'legal', 'terms', 'about', 'hashtag', 'search', 'people', 'sharer', 'dialog', 'plugins', 'media', 'video', 'videos', 'places', 'offers', 'weather', 'community', 'checkpoint', 'security', 'support', 'feeds', 'latest', 'story', 'permalink', 'profile', 'home', 'share', 'reel', 'composer', 'notes', 'pay', 'shops', 'news', 'climatescienceinfo', 'coronavirus_info', 'l.php', 'lite', 'mobile', 'developers', 'brand', 'facebook', 'meta', 'instagram', 'messenger', 'whatsapp'])
+
 async def _refresh_target_side_caches(pool) -> None:
     """Refresh target ranking side caches at most once per TTL.
 
@@ -265,12 +269,14 @@ async def _targets_for(pool, platform):
                     LEFT JOIN facebook_profiles fp ON lower(fp.username) = lower(su.username)
                     WHERE su.platform = 'facebook'
                       AND su.username ~ '^[A-Za-z0-9.]{5,40}$'
+                      AND lower(su.username) <> ALL($2::text[])
                       AND (fp.username IS NULL OR fp.updated_at < now() - interval '14 days')
                       AND COALESCE(fp.is_person, true)
                     ORDER BY (fp.username IS NULL) DESC, su.times_seen DESC NULLS LAST, su.last_seen DESC NULLS LAST
                     LIMIT $1
                     """,
                     IG_SPIDER_TARGETS_LIMIT,
+                    list(FB_RESERVED_PATHS),
                 )
                 for r in fb:
                     u = (r["username"] or "").strip()

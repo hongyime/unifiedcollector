@@ -98,6 +98,9 @@ from src.collectors.telegram.helpers import (  # noqa: F401 — re-export
     _tier1_raw_archives_enabled,
 )
 
+# Captured at import so tests that patch asyncio.sleep cannot turn the
+# maintenance loops into busy loops.
+_maintenance_sleep = asyncio.sleep
 logger = logging.getLogger("src.collectors.telegram")
 
 _LINK_JOIN_EXCLUDED_ACCOUNTS = frozenset({"bryanseah234", "shotsbyseah234"})
@@ -907,6 +910,10 @@ class TelegramCollector(
         # the entire asyncio event loop.
         logger.info("[telegram.collect] waiting 30s for other collectors to settle...")
         await asyncio.sleep(30)
+        # Periodic maintenance runs as independent tasks from the start: the
+        # worker backfill/spider gathers below can block for many hours, so
+        # anything placed after them (or at realtime entry) never ran.
+        self._start_maintenance_loops()
 
         # Rate-limit full reconnect cycles — Telegram revokes auth keys when
         # all accounts reconnect rapidly in a short window (e.g. container restarts).
@@ -1128,23 +1135,22 @@ class TelegramCollector(
                 self._poll_vote_refresh_loop(),
                 name="telegram-poll-vote-refresh",
             )
-            location_task = asyncio.create_task(
-                self._location_backfill_loop(),
-                name="telegram-location-backfill",
-            )
-            join_task = asyncio.create_task(
-                self._join_queue_loop(),
-                name="telegram-join-queue",
-            )
             try:
                 await self.collect_realtime()
             finally:
                 poll_vote_refresh_task.cancel()
-                location_task.cancel()
-                join_task.cancel()
-                await asyncio.gather(poll_vote_refresh_task, location_task, join_task, return_exceptions=True)
+                await asyncio.gather(poll_vote_refresh_task, return_exceptions=True)
         else:
             await self._refresh_poll_vote_batch()
+
+    def _start_maintenance_loops(self) -> None:
+        tasks = getattr(self, "_maintenance_tasks", None) or []
+        if any(not t.done() for t in tasks):
+            return
+        self._maintenance_tasks = [
+            asyncio.create_task(self._location_backfill_loop(), name="telegram-location-backfill"),
+            asyncio.create_task(self._join_queue_loop(), name="telegram-join-queue"),
+        ]
 
     async def _join_queue_loop(self) -> None:
         """Re-run the invite-link join queue while parked in realtime mode.
@@ -1156,8 +1162,11 @@ class TelegramCollector(
         bounded by the hourly join budget and per-cycle cap.
         """
         interval = max(300, int(os.getenv("TELEGRAM_JOIN_QUEUE_INTERVAL", "1800")))
+        first = True
         while True:
-            await asyncio.sleep(interval)
+            # Short warmup on the first pass so workers have connected.
+            await _maintenance_sleep(300 if first else interval)
+            first = False
             if not self._group_join_enabled:
                 continue
             try:
@@ -1184,7 +1193,7 @@ class TelegramCollector(
                     raise
                 except Exception:
                     logger.warning("[telegram.location] backfill loop iteration failed", exc_info=True)
-            await asyncio.sleep(interval)
+            await _maintenance_sleep(interval)
 
     async def _poll_vote_refresh_loop(self) -> None:
         """Refresh a small, hourly batch of existing public group polls.
