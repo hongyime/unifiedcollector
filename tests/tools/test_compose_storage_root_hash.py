@@ -34,7 +34,9 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # env values + a comment only -- no command/port/volume/image/storage-root change
 # (the sg-ultra default is unchanged). Re-froze to the current reviewed state so
 # the guard again catches the next unreviewed byte change.
-FROZEN_COMPOSE_SHA256 = "5094329dab8df6b6e659fae76bd3af6a7cfb22e18a2b0b604f11b9e3e4425757"
+# 2026-12-05: BLUESKY_STREAM_CANARY_ENABLED default 0->1 (+ comment) after the
+# canary produced a ready receipt; env-only, no other byte changed.
+FROZEN_COMPOSE_SHA256 = "21c44de1a1a77080fdf824a17f849c8138636ccb28ffeeaca04c77afff2e77a4"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

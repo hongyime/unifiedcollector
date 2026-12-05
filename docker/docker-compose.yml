@@ -831,9 +831,10 @@ services:
       COLLECTOR_STARTUP_DELAY_SECONDS: "75"
       COLLECTOR_VAULT_ROOT: /vault
       BLUESKY_PROBE_ENABLED: "${BLUESKY_PROBE_ENABLED:-1}"
-      # Disabled until a controlled capability canary has a durable
-      # cursor/reconnect/readback receipt; this alone never enables live mode.
-      BLUESKY_STREAM_CANARY_ENABLED: "${BLUESKY_STREAM_CANARY_ENABLED:-0}"
+      # Canary passed on 2026-12-05 (cursor persisted, reconnect + DB
+      # readback receipt state=ready); enables the Jetstream profile-change
+      # stream that refreshes tracked profiles between round-robin probes.
+      BLUESKY_STREAM_CANARY_ENABLED: "${BLUESKY_STREAM_CANARY_ENABLED:-1}"
       BLUESKY_STREAM_CANARY_INTERVAL_SECONDS: "${BLUESKY_STREAM_CANARY_INTERVAL_SECONDS:-21600}"
       PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
   collector_pinterest:
