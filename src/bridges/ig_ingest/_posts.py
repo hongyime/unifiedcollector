@@ -215,12 +215,62 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
     return n
 
 
+_IG_PK_OWNER_RE = re.compile(r"^\d+_\d+$")
+
+
+async def _resolve_ig_comment_post(conn, post_pid: str):
+    """Find the instagram_posts row a comment batch belongs to.
+
+    instagram_posts is keyed both as "<media_pk>_<owner_pk>" (older/API rows)
+    and as a bare "<media_pk>" (newer feed rows). Match either shape. If the
+    post has never been stored (post-page comments harvested during a media
+    revisit), create a minimal row keyed "<media_pk>_<owner_pk>" with its author
+    profile stub — ON CONFLICT DO NOTHING, so it never clobbers a real post and
+    the regular post path enriches it later. Without a post row the comment has
+    no post context at all (instagram_comments has no post-key column)."""
+    pid = (post_pid or "").strip()
+    if not pid:
+        return None
+    pk = pid.split("_", 1)[0]
+    post_uuid = await conn.fetchval(
+        """
+        SELECT id FROM instagram_posts
+         WHERE platform_post_id = $1
+            OR platform_post_id = $2
+            OR (platform_post_id LIKE $2 || '!_%' ESCAPE '!' AND $1 = $2)
+         ORDER BY (platform_post_id = $1) DESC
+         LIMIT 1
+        """,
+        pid, pk,
+    )
+    if post_uuid or not _IG_PK_OWNER_RE.match(pid):
+        return post_uuid
+    profile_id = await _ensure_ig_profile(conn, pid, {})
+    await conn.execute(
+        """
+        INSERT INTO instagram_posts
+          (id, platform_post_id, profile_id, collected_at, metadata, collection_surface)
+        VALUES (gen_random_uuid(), $1, $2::uuid, now(), $3::jsonb, $4)
+        ON CONFLICT (platform_post_id) DO NOTHING
+        """,
+        pid, profile_id, json.dumps({"source": "comment_post_stub"}),
+        normalize_collection_surface("detail_page"),
+    )
+    return await conn.fetchval("SELECT id FROM instagram_posts WHERE platform_post_id = $1", pid)
+
+
 async def _save_comments(pool, platform, post_pid, comments) -> int:
     """Upsert browser-visible comment threads, linked to their post."""
     if platform not in ("instagram", "tiktok"):
         return 0
     n = 0
     async with pool.acquire() as conn:
+        ig_post_uuid = None
+        if platform == "instagram":
+            try:
+                ig_post_uuid = await _resolve_ig_comment_post(conn, str(post_pid or ""))
+            except Exception:
+                logger.warning("instagram comment post resolve failed %s", post_pid, exc_info=True)
         for c in comments:
             cpid = str(c.get("platform_comment_id") or "")
             if not cpid:
@@ -248,13 +298,13 @@ async def _save_comments(pool, platform, post_pid, comments) -> int:
                         INSERT INTO instagram_comments
                       (id, platform_comment_id, post_id, author_username, author_platform_id,
                        text, like_count, parent_comment_id, is_reply, platform_created_at, collected_at)
-                    VALUES (gen_random_uuid(),$1,
-                       (SELECT id FROM instagram_posts WHERE platform_post_id=$2),
+                    VALUES (gen_random_uuid(),$1,$2::uuid,
                        $3,$4,$5,$6,$7,$8,to_timestamp($9),now())
                     ON CONFLICT (platform_comment_id) DO UPDATE SET
+                       post_id = COALESCE(instagram_comments.post_id, EXCLUDED.post_id),
                        text = EXCLUDED.text, like_count = EXCLUDED.like_count, collected_at = now()
                         """,
-                        cpid, str(post_pid or ""), c.get("author_username"), c.get("author_platform_id"),
+                        cpid, ig_post_uuid, c.get("author_username"), c.get("author_platform_id"),
                         c.get("text"), _int(c.get("like_count")), c.get("parent_comment_id"),
                         bool(c.get("is_reply")), _num(c.get("created_at")),
                     )
