@@ -26,6 +26,7 @@ from bs4 import BeautifulSoup
 import httpx
 
 from src.core.profile_only_collector import ProfileOnlyCollector, ProfileResult
+from src.core.vault import VAULT_ROOT, write_atomic_artifact
 from src.collectors.native_platform_scrape import (
     claim_native_target,
     finish_native_target,
@@ -138,6 +139,12 @@ def _to_timestamp(value: Any, *, milliseconds: bool = False) -> str | None:
 
 def _public_media_url(value: Any) -> str | None:
     if isinstance(value, str):
+        # Discover payloads sometimes carry a doubled URL such as
+        # "https://app.snapchat.comhttps://cf-st.sc-cdn.net/..."; keep the
+        # innermost real URL instead of storing an unfetchable string.
+        inner = value.rfind("https://")
+        if inner > 0:
+            value = value[inner:]
         parsed = urlparse(value)
         if parsed.scheme == "https" and parsed.hostname:
             return value[:4000]
@@ -540,6 +547,40 @@ def _extract_public_snap_items(html: str, target_url: str, username: str | None)
     return selected
 
 
+_SNAP_MEDIA_HOST_SUFFIXES = (".sc-cdn.net", ".snapchat.com")
+_SNAP_MEDIA_MAX_BYTES = 200 * 1024 * 1024
+_SNAP_MEDIA_TABLES = (
+    ("snapchat_stories", "story_id", "story"),
+    ("snapchat_spotlights", "spotlight_id", "spotlight"),
+    ("snapchat_highlights", "highlight_id", "highlight"),
+)
+
+
+def _snap_media_url_allowed(url: str | None) -> bool:
+    try:
+        parsed = urlparse(url or "")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and any(host.endswith(sfx) for sfx in _SNAP_MEDIA_HOST_SUFFIXES)
+
+
+def _sniff_snap_media(data: bytes) -> tuple[str, str] | None:
+    """(content_type, extension) from magic bytes; None if not image/video."""
+    head = data[:16]
+    if head[4:8] == b"ftyp":
+        return "video", "mp4"
+    if head[:4] == b"\x1aE\xdf\xa3":
+        return "video", "webm"
+    if head[:3] == b"\xff\xd8\xff":
+        return "photo", "jpg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "photo", "png"
+    if head[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "photo", "webp"
+    return None
+
+
 class SnapchatCollector(ProfileOnlyCollector):
     SOURCE_NAME = "snapchat"
     PROFILE_TABLE = "snapchat_profiles"
@@ -708,6 +749,131 @@ class SnapchatCollector(ProfileOnlyCollector):
         except httpx.HTTPError as exc:
             raise RuntimeError("public_request_failed") from exc
 
+    async def _download_pending_snap_media(self) -> int:
+        """Archive story/spotlight/highlight media into the vault.
+
+        The collector stored media URLs but never downloaded anything:
+        media_items had 0 snapchat rows ever. Bounded per cycle; newest first
+        (story URLs are short-lived); per-row status in ``metadata`` so dead
+        URLs go terminal after 3 attempts; verified profiles are skipped.
+        """
+        if os.getenv("SNAPCHAT_MEDIA_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
+            return 0
+        if self.pool is None:
+            return 0
+        try:
+            batch = max(1, min(50, int(os.getenv("SNAPCHAT_MEDIA_BATCH", "8"))))
+        except (TypeError, ValueError):
+            batch = 8
+        union = " UNION ALL ".join(
+            f"""SELECT '{table}' AS tbl, t.{id_col}::text AS item_id, '{kind}' AS kind,
+                       t.username, COALESCE(t.media_url, t.thumbnail_url) AS url,
+                       t.story_url, t.collected_at, t.metadata
+                  FROM {table} t
+                 WHERE {"COALESCE(t.media_url, t.thumbnail_url)" if kind == "spotlight" else "t.media_url"} IS NOT NULL
+                   AND COALESCE(t.metadata->>'media_download_status', '') NOT IN ('done', 'terminal')
+                   AND COALESCE(NULLIF(t.metadata->>'media_download_attempts', '')::int, 0) < 3"""
+            for table, id_col, kind in _SNAP_MEDIA_TABLES
+        )
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT c.* FROM ({union}) c
+                 WHERE NOT EXISTS (
+                        SELECT 1 FROM media_items m
+                         WHERE m.source = 'snapchat' AND m.content_id = c.kind || '_' || c.item_id)
+                   AND NOT EXISTS (
+                        SELECT 1 FROM snapchat_profiles p
+                         WHERE LOWER(p.username) = LOWER(c.username)
+                           AND (LOWER(COALESCE(p.raw_payload->>'verified', '')) IN ('true', '1')
+                                OR LOWER(COALESCE(p.raw_payload->>'excluded_verified', '')) IN ('true', '1')
+                                OR LOWER(COALESCE(p.raw_payload->>'official', '')) IN ('true', '1')
+                                OR COALESCE(p.raw_payload->>'badge', '') = '1'))
+                 ORDER BY c.collected_at DESC NULLS LAST
+                 LIMIT $1
+                """,
+                batch,
+            )
+        stored = 0
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Referer": "https://www.snapchat.com/",
+        }
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            for row in rows:
+                table, item_id, kind = row["tbl"], row["item_id"], row["kind"]
+                id_col = next(c for t, c, _ in _SNAP_MEDIA_TABLES if t == table)
+                content_id = f"{kind}_{item_id}"
+                raw_meta = row["metadata"]
+                if isinstance(raw_meta, str):
+                    try:
+                        raw_meta = json.loads(raw_meta)
+                    except ValueError:
+                        raw_meta = {}
+                attempts = int((raw_meta or {}).get("media_download_attempts") or 0) + 1
+                url = row["url"]
+                status, error = "retry", None
+                try:
+                    if not _snap_media_url_allowed(url):
+                        raise ValueError("disallowed_media_url")
+                    resp = await client.get(url, headers=headers)
+                    if resp.status_code in (403, 404, 410):
+                        status, error = "terminal", f"http_{resp.status_code}"
+                    elif resp.status_code != 200:
+                        error = f"http_{resp.status_code}"
+                    elif len(resp.content) > _SNAP_MEDIA_MAX_BYTES:
+                        status, error = "terminal", "too_large"
+                    else:
+                        sniffed = _sniff_snap_media(resp.content)
+                        if sniffed is None:
+                            status, error = "terminal", "invalid_media"
+                        else:
+                            ctype, ext = sniffed
+                            username = (row["username"] or "snapchat").lstrip("@")
+                            filename = self.build_filename(username, username, ctype, content_id, extension=ext)
+                            meta = {
+                                "snapchat_kind": kind, "item_id": item_id, "username": username,
+                                "request_url": url, "story_url": row["story_url"],
+                                "rebuild_target_tables": ["media_items", table],
+                            }
+                            artifact = write_atomic_artifact(
+                                source=self.SOURCE_NAME, artifact_id=content_id,
+                                artifact_kind="media_blob", data=resp.content, extension=ext,
+                                metadata={**meta, "filename": filename, "source_url": row["story_url"] or url},
+                                root=VAULT_ROOT,
+                            )
+                            if not artifact.path:
+                                raise RuntimeError(artifact.error or "vault_artifact_write_failed")
+                            await self.insert_media_item(
+                                entity_id=username, entity_name=username, content_type=ctype,
+                                content_id=content_id, filename=filename, file_path=str(artifact.path),
+                                file_size=artifact.file_size, sha256=artifact.sha256,
+                                source_url=row["story_url"] or url, metadata=meta,
+                                kind="story" if kind == "story" else "post",
+                                collection_surface="native",
+                            )
+                            status = "done"
+                            stored += 1
+                except Exception as exc:
+                    error = str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__.lower()
+                    if isinstance(exc, ValueError):
+                        status = "terminal"
+                if status == "retry" and attempts >= 3:
+                    status = "terminal"
+                async with self.pool.acquire() as conn:
+                    await conn.execute(
+                        f"UPDATE {table} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || $2::jsonb "
+                        f"WHERE {id_col}::text = $1",
+                        item_id,
+                        json.dumps({"media_download_status": status,
+                                    "media_download_attempts": attempts,
+                                    "media_download_last_error": error}),
+                    )
+        if stored:
+            logger.info("snapchat: archived %d media item(s)", stored)
+        return stored
+
     async def run_native_cycle(self) -> dict[str, Any]:
         summary: dict[str, Any] = {"processed": 0, "items": 0}
         if os.getenv("SNAPCHAT_NATIVE_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -716,6 +882,11 @@ class SnapchatCollector(ProfileOnlyCollector):
         if self.pool is None:
             summary["skipped"] = "no_pool"
             return summary
+
+        try:
+            summary["media_stored"] = await self._download_pending_snap_media()
+        except Exception as exc:
+            logger.warning("Snapchat media download pass failed: %s", type(exc).__name__)
 
         try:
             summary["feed_items"] = await self._collect_authenticated_feeds()

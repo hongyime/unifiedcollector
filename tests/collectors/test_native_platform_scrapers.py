@@ -1630,3 +1630,20 @@ def test_snapchat_jsonld_profile_page_yields_highlights_and_spotlights():
     # Stable ids: re-extracting the same page upserts, never duplicates.
     again = _extract_public_snap_items(html, "https://www.snapchat.com/add/creator", "creator")
     assert {i["id"] for i in again} == {i["id"] for i in items}
+
+
+def test_snapchat_media_helpers_sniff_allowlist_and_doubled_urls():
+    """media_items had 0 snapchat rows ever; the new archiver only fetches
+    Snapchat CDN hosts, keeps real image/video bytes, and Discover's doubled
+    "https://app.snapchat.comhttps://cf-st..." URLs are unwrapped."""
+    from src.collectors.snapchat import _public_media_url, _snap_media_url_allowed, _sniff_snap_media
+
+    assert _public_media_url("https://app.snapchat.comhttps://cf-st.sc-cdn.net/d/x.27") == "https://cf-st.sc-cdn.net/d/x.27"
+    assert _snap_media_url_allowed("https://cf-st.sc-cdn.net/d/x")
+    assert _snap_media_url_allowed("https://bolt-gcdn.sc-cdn.net/x")
+    assert not _snap_media_url_allowed("https://evil.example/x.sc-cdn.net")
+    assert not _snap_media_url_allowed("http://cf-st.sc-cdn.net/d/x")
+    assert _sniff_snap_media(b"\x00\x00\x00 ftypisom" + b"\x00" * 8) == ("video", "mp4")
+    assert _sniff_snap_media(b"\xff\xd8\xff\xe0" + b"\x00" * 12) == ("photo", "jpg")
+    assert _sniff_snap_media(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == ("photo", "webp")
+    assert _sniff_snap_media(b"<html>nope</html>") is None
