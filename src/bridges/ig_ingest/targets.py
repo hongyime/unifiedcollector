@@ -254,6 +254,29 @@ async def _targets_for(pool, platform):
                     if u and u not in seen:
                         seen.add(u)
                         out.append({"username": u, "hop": 1})
+            elif platform == "facebook":
+                # Discovered Facebook people (post authors / seen users) whose
+                # profile is missing or stale; the resident tab visits one per
+                # few feed cycles.
+                fb = await conn.fetch(
+                    """
+                    SELECT su.username
+                    FROM social_users su
+                    LEFT JOIN facebook_profiles fp ON lower(fp.username) = lower(su.username)
+                    WHERE su.platform = 'facebook'
+                      AND su.username ~ '^[A-Za-z0-9.]{5,40}$'
+                      AND (fp.username IS NULL OR fp.updated_at < now() - interval '14 days')
+                      AND COALESCE(fp.is_person, true)
+                    ORDER BY (fp.username IS NULL) DESC, su.times_seen DESC NULLS LAST, su.last_seen DESC NULLS LAST
+                    LIMIT $1
+                    """,
+                    IG_SPIDER_TARGETS_LIMIT,
+                )
+                for r in fb:
+                    u = (r["username"] or "").strip()
+                    if u and u not in seen:
+                        seen.add(u)
+                        out.append({"username": u, "hop": 1})
             elif platform == "x":
                 queued = await conn.fetch(
                     """
