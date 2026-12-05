@@ -819,7 +819,7 @@ def test_instagram_browser_media_detail_revisit_is_enabled():
         "const tiktok = {",
         1,
     )[0]
-    assert 'maybeStartBrowserMediaRevisit("instagram", igOwner)' in instagram_block
+    assert 'maybeStartBrowserMediaRevisit("instagram", igOwner, { allowNew: !igYieldTurn })' in instagram_block
     assert "mediaRevisit && mediaRevisit.navigating" in instagram_block
     assert "finishInstagramBrowserMediaRevisit(mediaRevisit, igOwner)" in instagram_block
     helper_block = content.split("async function finishInstagramBrowserMediaRevisit", 1)[1].split(
@@ -1213,3 +1213,18 @@ def test_comment_harvesters_are_wired_into_the_content_bundle():
     harvester = content.split("async function sendTikTokVideoPageComments", 1)[1].split('id: "tiktok",', 1)[0]
     assert 'wallLeftMs("tiktok", owner) > 0' in harvester
     assert "/api/comment/list/" in harvester
+
+
+def test_instagram_revisits_yield_the_next_cycle_to_normal_passes():
+    """11 revisits/hr at 2 cycles each filled every IG cycle, starving the story
+    tray (stories dead 10-16) and deep pass (profiles dead 09-02)."""
+    content = _read("extension/content.js")
+    starter = content.split("async function maybeStartBrowserMediaRevisit", 1)[1].split("getBrowserMediaRevisitTarget", 1)[0]
+    assert "allowNew = true" in starter
+    new_claim = starter.rsplit("return active;", 1)[1]
+    assert new_claim.index("if (!allowNew) return null;") < new_claim.index("browserRevisitTabId()")
+    ig = content.split('const igYieldKey = "uc_ig_revisit_yield";', 1)[1].split("getStoryTray", 1)[0]
+    assert '{ allowNew: !igYieldTurn }' in ig
+    finish = ig.split("finishInstagramBrowserMediaRevisit(mediaRevisit, igOwner);", 1)[1].split("return {", 1)[0]
+    assert "localStorage.setItem(igYieldKey" in finish
+    assert "localStorage.removeItem(igYieldKey)" in ig

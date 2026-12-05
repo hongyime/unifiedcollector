@@ -2383,11 +2383,21 @@
           return { targets: 0, saved: 0, discovered: 0, dm_tab: true };
         }
         const igOwner = instagramLoggedInOwner();
-        const mediaRevisit = await maybeStartBrowserMediaRevisit("instagram", igOwner);
+        const igYieldKey = "uc_ig_revisit_yield";
+        const igYieldTurn = localStorage.getItem(igYieldKey) === "1";
+        const mediaRevisit = await maybeStartBrowserMediaRevisit("instagram", igOwner, { allowNew: !igYieldTurn });
         if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
         if (mediaRevisit && mediaRevisit.content_id) {
           const result = await finishInstagramBrowserMediaRevisit(mediaRevisit, igOwner);
+          try {
+            localStorage.setItem(igYieldKey, "1");
+          } catch (e) {
+          }
           return { targets: 1, saved: result.observed, discovered: 0, media_revisit: true };
+        }
+        try {
+          localStorage.removeItem(igYieldKey);
+        } catch (e) {
         }
         try {
           const cd = await send({ type: "igCooldown", account: igOwner });
@@ -3014,7 +3024,7 @@
       });
       return false;
     }
-    async function maybeStartBrowserMediaRevisit(platform, owner) {
+    async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
       if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
       if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
       const active = await currentBrowserMediaRevisit(platform);
@@ -3108,6 +3118,7 @@
         }
         return active;
       }
+      if (!allowNew) return null;
       const tabId = await browserRevisitTabId();
       if (tabId === null) return null;
       if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
