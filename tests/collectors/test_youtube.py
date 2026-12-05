@@ -1544,7 +1544,7 @@ def test_ytdlp_extra_args_adds_max_filesize_guard(monkeypatch):
 
     assert extra == [
         "-f",
-        "best[height<=720]/best[height<=480]",
+        "best[height<=720]/best[height<=480]/" + youtube_mod._YOUTUBE_MERGED_FALLBACK_FORMAT,
         "--max-filesize",
         "900M",
         "--merge-output-format",
@@ -2081,3 +2081,33 @@ async def test_community_pass_orders_by_last_scan_and_prefers_never_scanned(monk
         "UC_recently_scanned",
     ]
     assert total == 2
+
+
+@pytest.mark.asyncio
+async def test_download_videos_tries_anonymous_before_cookies(monkeypatch, tmp_path):
+    """Logged-in vault cookies make YouTube return no video formats, so every
+    cookie download failed (no video files since 2026-11-24). Download
+    anonymously first; fall back to cookies only when that yields no video."""
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["v1"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["v1"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+    coll._create_writable_cookie_snapshot = MagicMock(return_value="/tmp/jar.txt")
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    fail = DownloadResult(returncode=1, stdout="", stderr="ERROR: Sign in to confirm your age",
+                          files=[], tempdir=tmp_path, elapsed=1.0)
+    ytdlp = AsyncMock(side_effect=[fail, fail])
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", ytdlp)
+
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+
+    assert [c.kwargs["cookies_file"] for c in ytdlp.await_args_list] == [None, "/tmp/jar.txt"]
+
+    ok = DownloadResult(returncode=0, stdout="", stderr="", files=[], tempdir=tmp_path, elapsed=1.0)
+    ytdlp = AsyncMock(return_value=ok)
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", ytdlp)
+    await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+    assert [c.kwargs["cookies_file"] for c in ytdlp.await_args_list] == [None]

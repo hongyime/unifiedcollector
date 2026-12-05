@@ -102,6 +102,7 @@ _YOUTUBE_HANDLE_URL_RE = re.compile(
     r"https?://(?:www\.)?(?:m\.)?youtube\.com/@([A-Za-z0-9._-]{2,80})",
     re.IGNORECASE,
 )
+_YOUTUBE_MERGED_FALLBACK_FORMAT = "bv*[height<=720]+ba/bv*+ba"
 _YOUTUBE_PROGRESSIVE_FORMAT = (
     "best[ext=mp4][vcodec!=none][acodec!=none]/"
     "best[ext=webm][vcodec!=none][acodec!=none]/"
@@ -2623,24 +2624,36 @@ class YoutubeCollector(BaseCollector):
                     extra.extend(_youtube_request_args())
                     if self._max_duration:
                         extra.extend(["--match-filter", f"duration<={self._max_duration * 60}"])
-                    if self._cookie_browser:
-                        extra.extend(["--cookies-from-browser", self._cookie_browser])
                     if "watch?v=" not in url:
                         extra.extend(["--playlist-end", "50"])
-                    result = await yt_dlp_download(
-                        url,
-                        cookies_file=self._create_writable_cookie_snapshot(tmpdir),
-                        output_template=os.path.join(tmpdir, "%(id)s.%(ext)s"),
-                        max_downloads=None,  # respect playlist-end / per-video
-                        retries=3,
-                        impersonate=None,
-                        write_thumbnail=True,
-                        no_overwrites=True,
-                        extra_args=extra,
-                        timeout=self._video_download_timeout,
-                        tempdir=tmpdir,
-                        stop_event=self._stop if hasattr(self._stop, "wait") else None,
-                    )
+
+                    async def _attempt(with_cookies: bool):
+                        args = list(extra)
+                        if with_cookies and self._cookie_browser:
+                            args.extend(["--cookies-from-browser", self._cookie_browser])
+                        return await yt_dlp_download(
+                            url,
+                            cookies_file=self._create_writable_cookie_snapshot(tmpdir) if with_cookies else None,
+                            output_template=os.path.join(tmpdir, "%(id)s.%(ext)s"),
+                            max_downloads=None,  # respect playlist-end / per-video
+                            retries=3,
+                            impersonate=None,
+                            write_thumbnail=True,
+                            no_overwrites=True,
+                            extra_args=args,
+                            timeout=self._video_download_timeout,
+                            tempdir=tmpdir,
+                            stop_event=self._stop if hasattr(self._stop, "wait") else None,
+                        )
+
+                    # Anonymous first: with the logged-in vault cookies YouTube
+                    # returns NO video formats (web client needs a PO token), so
+                    # every cookie download failed. Cookies stay as the fallback
+                    # for sign-in/age-gated videos.
+                    result = await _attempt(with_cookies=False)
+                    if (not result.ok and not result.cancelled and not self._stop.is_set()
+                            and not any(f.suffix.lower() in (".mp4", ".webm", ".mkv") for f in result.files)):
+                        result = await _attempt(with_cookies=True)
                     if not result.ok and not result.cancelled:
                         reason = result.output_summary(400)
                         status, log_level, retry_delay_hours = _classify_ytdlp_media_failure(
@@ -2712,6 +2725,12 @@ class YoutubeCollector(BaseCollector):
         if auto_format and not self._ffmpeg_available:
             extra.extend(["-f", _YOUTUBE_PROGRESSIVE_FORMAT])
         elif not auto_format:
+            if self._ffmpeg_available and "+" not in fmt:
+                # YouTube now serves almost no progressive (muxed) formats, so a
+                # progressive-only selector fails with "Requested format is not
+                # available" (video downloads dead since 2026-11-24). With ffmpeg
+                # present, fall back to merging separate video+audio streams.
+                fmt = f"{fmt}/{_YOUTUBE_MERGED_FALLBACK_FORMAT}"
             extra.extend(["-f", fmt])
         if self._ytdlp_max_filesize:
             extra.extend(["--max-filesize", self._ytdlp_max_filesize])
