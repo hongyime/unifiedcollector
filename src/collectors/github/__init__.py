@@ -1772,13 +1772,35 @@ class GithubCollector(BaseCollector):
                     logger.error("Failed github/%s: %s", target, e, exc_info=True)
                     await self.send_to_dlq(target, target, str(e))
 
-        async with self._make_client() as client:
-            await asyncio.gather(
-                *[_process_one(client, t) for t in targets], return_exceptions=True
-            )
+        spider_enabled = os.getenv("GITHUB_SPIDER_ENABLED", "true").lower() == "true"
+        targets_done = asyncio.Event()
 
-        if os.getenv("GITHUB_SPIDER_ENABLED", "true").lower() == "true":
-            await self._process_spider_queue()
+        async def _drain_alongside_targets() -> None:
+            # One full-history target crawl takes hours. Draining the spider
+            # queue only after every target finished meant a few rows per
+            # day, so drain batches in parallel until the targets are done.
+            while not targets_done.is_set() and not self._stop.is_set():
+                processed = await self._process_spider_queue()
+                if not processed:
+                    return
+
+        async with self._make_client() as client:
+            drain_task = (
+                asyncio.create_task(_drain_alongside_targets()) if spider_enabled else None
+            )
+            try:
+                await asyncio.gather(
+                    *[_process_one(client, t) for t in targets], return_exceptions=True
+                )
+            finally:
+                targets_done.set()
+                if drain_task is not None:
+                    try:
+                        await drain_task
+                    except Exception:  # noqa: BLE001 - spider must not break targets
+                        logger.warning("github spider drain task failed", exc_info=True)
+
+        if spider_enabled:
             await self._run_quota_pusher_spider()
         await self._run_shared_spider()
 
@@ -1814,8 +1836,10 @@ class GithubCollector(BaseCollector):
         batch_size: int | None = None,
         concurrency: int | None = None,
         mode: str = "normal",
-    ):
+    ) -> int:
         """Drain N pending rows from ``github_spider_queue`` per tick.
+
+        Returns the number of rows claimed.
 
         Parallelised via ``GITHUB_SPIDER_CONCURRENCY`` workers racing on
         ``FOR UPDATE SKIP LOCKED``. Each worker pops one row, processes it,
@@ -1900,6 +1924,7 @@ class GithubCollector(BaseCollector):
                 mode, processed_counter["n"], spider_concurrency,
                 dict(sorted(outcome_counts.items())),
             )
+        return processed_counter["n"]
 
     async def _finish_spider_row(self, row, status: str, *, requeue: bool = False) -> None:
         """Release a claimed row into ``status``, fenced by its claim token.

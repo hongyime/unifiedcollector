@@ -7,6 +7,7 @@ an AsyncMock chain.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -1276,3 +1277,33 @@ async def test_api_delay_paces_each_token_separately(monkeypatch):
     await coll._api_get(http, "https://api.github.com/users/x")
     # Back on token_1 immediately: it waits out the rest of its own window.
     assert len(sleeps) == 1 and 1.5 < sleeps[0] <= 2.0
+
+
+@pytest.mark.asyncio
+async def test_collect_drains_spider_queue_while_targets_run(monkeypatch):
+    """The drain used to wait for every (hours-long) target crawl to finish."""
+    monkeypatch.setenv("GITHUB_SPIDER_ENABLED", "true")
+    coll = _new_collector(monkeypatch)
+    _patch_make_client(coll, MagicMock())
+    coll._spider_depth = 0
+    coll._run_quota_pusher_spider = AsyncMock()
+    coll._run_shared_spider = AsyncMock()
+    drained = asyncio.Event()
+    batches: list[int] = []
+
+    async def _drain(**kwargs):
+        batches.append(1)
+        drained.set()
+        return 0  # queue empty: the drain loop stops
+
+    async def _slow_target(client, target):
+        # The target only finishes once the drain has already run.
+        await asyncio.wait_for(drained.wait(), timeout=2)
+
+    coll._process_spider_queue = _drain
+    coll._collect_user = _slow_target
+
+    await coll.collect(["octocat"])
+
+    assert batches == [1]
+    coll._run_quota_pusher_spider.assert_awaited_once()
