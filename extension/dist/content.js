@@ -4913,8 +4913,7 @@
     const FB_RESERVED_PATHS = /* @__PURE__ */ new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
     async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
       try {
-        const walking = lsGet("uc_fb_walk_target", "");
-        if (walking && !isFeed) {
+        if (!isFeed) {
           lsSet("uc_fb_walk_target", "");
           clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
           await sleep(jitter(4e3));
