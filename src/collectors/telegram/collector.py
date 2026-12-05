@@ -1128,13 +1128,37 @@ class TelegramCollector(
                 self._poll_vote_refresh_loop(),
                 name="telegram-poll-vote-refresh",
             )
+            location_task = asyncio.create_task(
+                self._location_backfill_loop(),
+                name="telegram-location-backfill",
+            )
             try:
                 await self.collect_realtime()
             finally:
                 poll_vote_refresh_task.cancel()
-                await asyncio.gather(poll_vote_refresh_task, return_exceptions=True)
+                location_task.cancel()
+                await asyncio.gather(poll_vote_refresh_task, location_task, return_exceptions=True)
         else:
             await self._refresh_poll_vote_batch()
+
+    async def _location_backfill_loop(self) -> None:
+        """Keep extracting shared/live locations while parked in realtime mode.
+
+        The startup-pass backfill runs at most once per launch (and was not
+        reached at all on some launches), so geo messages arriving during the
+        day sat unextracted until a restart. The query is index-backed (~50ms).
+        """
+        interval = max(60, int(os.getenv("TELEGRAM_LOCATION_BACKFILL_INTERVAL", "900")))
+        batch = int(os.getenv("TELEGRAM_LOCATION_BACKFILL_BATCH", "500"))
+        while True:
+            if os.getenv("TELEGRAM_LOCATION_BACKFILL_ENABLED", "true").lower() == "true":
+                try:
+                    await self._backfill_message_locations(batch)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning("[telegram.location] backfill loop iteration failed", exc_info=True)
+            await asyncio.sleep(interval)
 
     async def _poll_vote_refresh_loop(self) -> None:
         """Refresh a small, hourly batch of existing public group polls.

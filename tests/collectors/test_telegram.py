@@ -2682,3 +2682,25 @@ async def test_location_backfill_walks_partial_geo_index_and_logs_failures(monke
     with caplog.at_level("WARNING", logger=tg_mod.logger.name):
         assert await coll._backfill_message_locations(batch=50) == 0
     assert any("_backfill_message_locations failed: TimeoutError" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_location_backfill_loop_runs_while_parked(monkeypatch):
+    coll = _make_collector(monkeypatch)
+    calls = []
+
+    async def _backfill(batch):
+        calls.append(batch)
+        return 0
+
+    coll._backfill_message_locations = _backfill
+    sleeps = []
+
+    async def _sleep(seconds):
+        sleeps.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", _sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await coll._location_backfill_loop()
+    assert calls == [500] and sleeps == [900]
