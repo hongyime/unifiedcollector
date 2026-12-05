@@ -1375,6 +1375,7 @@ const IG_GQL = {
   profile: "29367295022924226",         // PolarisProfilePageContentQuery
   profilePosts: "40324269663887674",    // PolarisProfilePostsQuery
   highlightsTray: "26970053832668570",  // PolarisProfileStoryHighlightsTrayContentQuery
+  taggedPosts: "29462508743399625",     // PolarisProfileTaggedTabContentQuery
 };
 function igRelayProviders(names) {
   const out = {};
@@ -1720,6 +1721,33 @@ const instagram = {
   // record every tagged user + the post owner into the user registry.
   async getTagged(userId, username) {
     const media = [], users = [];
+    const take = (it) => {
+      if (!it || (it.user && it.user.is_verified === true)) return;
+      this.extractMedia(it, username).forEach((m) => media.push({ ...m, kind: "tagged" }));
+      if (it.user) users.push({ user_id: it.user.pk, username: it.user.username, display_name: it.user.full_name });
+      const tags = (it.usertags && it.usertags.in) || [];
+      tags.forEach((t) => { if (t.user && t.user.is_verified !== true) users.push({ user_id: t.user.pk, username: t.user.username, display_name: t.user.full_name }); });
+    };
+    // usertags/<id>/feed REST is 404 since ~2026-10; the profile's Tagged tab
+    // reads PolarisProfileTaggedTabContentQuery. REST stays as the fallback.
+    try {
+      let after = null;
+      for (let page = 0; page < 3; page++) {
+        const d = await this.gql(IG_GQL.taggedPosts, "PolarisProfileTaggedTabContentQuery", {
+          user_id: String(userId), count: 12, ...(after ? { after, first: 12 } : {}),
+          ...igRelayProviders(["ShortDramaEnabled", "SEOIsCrawler"]),
+        });
+        const c = d.xdt_api__v1__usertags__user_id__feed_connection;
+        if (!c) break;
+        (c.edges || []).forEach((e) => take(e && e.node));
+        after = c.page_info && c.page_info.has_next_page ? c.page_info.end_cursor : null;
+        if (!after) break;
+        await hsleep(4000);
+      }
+      return { media, users };
+    } catch (e) {
+      if (e instanceof WallError) throw e;
+    }
     let maxId = "";
     for (let page = 0; page < 3; page++) {
       const url = "https://www.instagram.com/api/v1/usertags/" + userId + "/feed/?count=24" + (maxId ? "&max_id=" + maxId : "");

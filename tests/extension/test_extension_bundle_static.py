@@ -1235,7 +1235,7 @@ def test_instagram_uses_graphql_for_dead_rest_endpoints():
     ~2026-10-16; stories, highlights, profiles and posts go through the web
     app's persisted GraphQL queries with REST as fallback."""
     content = _read("extension/content.js")
-    for doc_id in ("39989351314045574", "29367295022924226", "40324269663887674", "26970053832668570"):
+    for doc_id in ("39989351314045574", "29367295022924226", "40324269663887674", "26970053832668570", "29462508743399625"):
         assert doc_id in content
     assert "https://www.instagram.com/api/graphql" in content
     gql = content.split("async gql(docId", 1)[1].split("async reelsMedia(", 1)[0]
@@ -1263,3 +1263,10 @@ def test_x_profile_target_page_is_not_preempted_by_new_media_revisit():
     content = _read("extension/content.js")
     x_block = content.split("const x = {", 1)[1].split("const facebook = {", 1)[0] if "const facebook = {" in content.split("const x = {", 1)[1] else content.split("const x = {", 1)[1]
     assert 'maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget })' in x_block
+
+
+def test_instagram_tagged_posts_use_graphql_first():
+    content = _read("extension/content.js")
+    tagged = content.split("async getTagged(userId, username)", 1)[1].split("async getFollows(", 1)[0]
+    assert tagged.index("PolarisProfileTaggedTabContentQuery") < tagged.index("api/v1/usertags/")
+    assert "xdt_api__v1__usertags__user_id__feed_connection" in tagged
