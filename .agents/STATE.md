@@ -60,7 +60,11 @@ WAITING ON BRYAN:
   would be a policy change.
 - Snapchat: the two known non-celeb highlight producers are excluded as
   follow_edge_missing (policy).
-WATCHING: x_profiles rows from x_graphql_user on the next X tab slot.
+X PROFILES LIVE 2026-12-06 (5b580733, 0ae508a4): author profiles from X's
+own GraphQL (32 complete rows in the first minutes). Gotchas: uBlock
+scriptlets subclass XMLHttpRequest twice (patch the current prototype);
+X user results no longer have legacy{} (relationship_counts, tweet_counts,
+profile_bio); authors sit ~14 levels deep (scan cap 24 for X).
 
 BY DESIGN / OPERATOR: whatsapp QR re-pair (Bryan handling).
 

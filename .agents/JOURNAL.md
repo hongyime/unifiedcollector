@@ -1655,3 +1655,4 @@ Telegram remains behind four active FloodWaits through 06:22:07 UTC. At 01:33 UT
 - 2026-12-06: Round 5 run as parallel subagents (YouTube, TikTok comments, Snapchat, GitHub) on the shared main checkout; one used git stash and swept another's uncommitted edits (recovered). Rule for future parallel agents: never git stash in the shared checkout.
 - 2026-12-06: X profiles come from X's own GraphQL user results (every tweet author), not DOM profile visits: X shows the try-again shell on profile timelines for this account.
 - 2026-12-06: Native scrape queue claims oldest-due first; ordering by retry count starved every failed row behind 9k routine refreshes.
+- 2026-12-06: X profiles via X's own GraphQL author results, not DOM visits. Three stacked causes: scan depth cap 12 < author depth 14; X user shape dropped legacy{} (counts in relationship_counts); verified with CDP Network + in-page XHR probes on the live tab.
