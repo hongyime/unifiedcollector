@@ -25,7 +25,7 @@ ROUND 3 (2026-12-05 afternoon), all committed + deployed:
 - FB walk: app-surface paths (privacy, settings, onthisday...) excluded;
   tab returns to feed from any non-person surface.
 
-ROUND 4 (2026-12-05 late), committed + deployed:
+ROUND 4 (2026-12-05 late):
 - FB walk: facebook.com evicts unknown localStorage keys, so the walk
   counter/seen-list kept resetting and every walk re-picked the same Page.
   Walk state now in chrome.storage.local; non-person handles are saved
@@ -34,12 +34,33 @@ ROUND 4 (2026-12-05 late), committed + deployed:
   X itself throttles the account (try_again_empty_state on /home, then a
   server cooldown), so profile visits only happen between cooldowns.
 
-LIVE: IG story/highlight/tagged/profile media, strava_segment_efforts from
-the organic scrape (44/h), telegram auto-join (120 approvals),
-facebook_profiles (7 in 45 min after the walk fix: 1 person, 6 Pages).
-OPEN: x_profiles still 0. X tab only exists during its scheduler rotation
-slot (last 11:32-13:34) and spent much of it in X's try_again cooldown;
-next step is to check queued-profile visits during the next X slot.
+ROUND 5 (2026-12-05/06, subagents + orchestrator), all committed + deployed:
+- YouTube (956e710a, a7e9d209): oversize videos left audio-only files
+  stored under the wrong id, so the same 75 videos were re-downloaded
+  forever. Fixed id mapping, and oversize videos are now skipped before
+  download (>900M). New videos: 0 after 18:14, then 387/819/292 per hour.
+- TikTok comments (00d2df40): also fetched for feed posts (were video-page
+  only). 9 per 6h before, 42 in about 17 min after.
+- Snapchat (4a4a9353, 35c0d7d2): highlights read from App Router RSC tiles;
+  native queue claimed by oldest-due (failed rows were starved). First new
+  highlight since 12-01 at 22:31.
+- GitHub (1eb09724, eee56faa, bcb8985e): per-page errors no longer fail
+  whole rows; 404 rows marked gone; fan-out bounded; claim index (12.6s ->
+  0.1ms). About 2/day -> 15-20/h done, 0 failed. 19,670 junk pending rows
+  set to 'skipped' (reversible); 12,456 failed rows requeued.
+- X (77063ed4, a80f6913): queued-profile visit on a timer before revisits;
+  author profiles now saved from X's own GraphQL user results, because X
+  shows "Try again" on profile timelines.
+
+WAITING ON BRYAN:
+- GitHub: GITHUB_MAX_CONCURRENT / GITHUB_SPIDER_CONCURRENCY are 1 (compose
+  env); raising them to 3-4 stays within token limits. The 1.76M backlog
+  will not drain otherwise.
+- YouTube: videos >900M are skipped; archiving them at a lower resolution
+  would be a policy change.
+- Snapchat: the two known non-celeb highlight producers are excluded as
+  follow_edge_missing (policy).
+WATCHING: x_profiles rows from x_graphql_user on the next X tab slot.
 
 BY DESIGN / OPERATOR: whatsapp QR re-pair (Bryan handling).
 
