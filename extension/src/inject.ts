@@ -332,7 +332,10 @@
     };
   }
   function scan(obj, out, users, media, depth, seenObjs) {
-    const maxDepth = platform === "facebook" ? 32 : 12;
+    // X timelines nest the author user result ~14 levels deep
+    // (data.home.home_timeline_urt.instructions[].entries[].content.itemContent
+    //  .tweet_results.result.core.user_results.result), past the old cap of 12.
+    const maxDepth = platform === "facebook" ? 32 : platform === "x" ? 24 : 12;
     if (!obj || depth > maxDepth || (out.length > 400 && users.length > 1500)) return;
     if (typeof obj !== "object") return;
     if (seenObjs) {
