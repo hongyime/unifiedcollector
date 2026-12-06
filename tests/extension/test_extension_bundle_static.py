@@ -1332,3 +1332,17 @@ def test_x_queued_profile_visit_is_time_due_before_media_revisit():
     assert "xMaybeVisitQueuedProfile(owner, cycle, { due: true })" in x_block
     fn = content.split("async function xMaybeVisitQueuedProfile", 1)[1][:900]
     assert "uc_x_last_profile_visit" in fn
+
+
+def test_x_graphql_author_profiles_are_relayed_as_x_profiles():
+    # X throttles profile timelines ("Try again"), but every tweet author in
+    # X's GraphQL responses carries the full user legacy block; capture it.
+    inject = _read("extension/inject.js")
+    assert "function xProfileFrom(" in inject
+    assert 'type: "x_profiles"' in inject
+    assert 'source: "x_graphql_user"' in inject
+    fn = inject.split("function xProfileFrom(", 1)[1][:1200]
+    assert "platform_user_id: username" in fn
+    content = _read("extension/content.js")
+    relay = content.split('m.type === "x_profiles"', 1)[1][:700]
+    assert 'type: "profile", platform: "x"' in relay

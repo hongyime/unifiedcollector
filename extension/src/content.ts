@@ -5879,6 +5879,16 @@ window.addEventListener("message", (ev) => {
     }).catch(() => {});
   } else if (m.type === "users" && Array.isArray(m.users) && m.users.length) {
     send({ type: "users", platform: m.platform, context: m.context || "seen", owner: m.owner || null, users: m.users }).catch(() => {});
+  } else if (m.type === "x_profiles" && m.platform === "x" && Array.isArray(m.profiles) && m.profiles.length) {
+    // Full author profiles from X's own GraphQL responses (see inject.ts).
+    // Sent one at a time, spaced, so a timeline page doesn't burst the bridge.
+    const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
+    (async () => {
+      for (const profile of m.profiles.slice(0, 40)) {
+        await send({ type: "profile", platform: "x", profile, owner: { username: owner } }).catch(() => {});
+        await sleep(250);
+      }
+    })();
   } else if (m.type === "x_observed_xhr_get") {
     rememberObservedXhrGet(m.url);
   } else if (m.type === "strava_streams" && m.activity_id) {

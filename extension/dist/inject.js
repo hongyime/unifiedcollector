@@ -283,6 +283,31 @@
         }
       };
     }
+    let _xProfileBuf = [];
+    function xProfileFrom(o) {
+      if (!o || !o.rest_id || !o.legacy || typeof o.legacy.followers_count !== "number") return null;
+      const core = o.core || {};
+      const lg = o.legacy;
+      const username = core.screen_name || lg.screen_name;
+      if (!username || typeof username !== "string") return null;
+      const url = lg.entities && lg.entities.url && lg.entities.url.urls && lg.entities.url.urls[0];
+      return {
+        platform_user_id: username,
+        username,
+        display_name: core.name || lg.name || null,
+        bio: lg.description || null,
+        followers_count: lg.followers_count,
+        following_count: typeof lg.friends_count === "number" ? lg.friends_count : null,
+        posts_count: typeof lg.statuses_count === "number" ? lg.statuses_count : null,
+        is_verified: !!(o.is_blue_verified || lg.verified || o.verification && o.verification.verified),
+        is_private: !!(lg.protected || o.privacy && o.privacy.protected),
+        profile_pic_url: o.avatar && o.avatar.image_url || lg.profile_image_url_https || null,
+        external_url: url && (url.expanded_url || url.url) || null,
+        location: o.location && o.location.location || lg.location || null,
+        joined_text: o.core && o.core.created_at || lg.created_at || null,
+        metadata: { source: "x_graphql_user", rest_id: String(o.rest_id) }
+      };
+    }
     function scan(obj, out, users, media, depth, seenObjs) {
       const maxDepth = platform === "facebook" ? 32 : 12;
       if (!obj || depth > maxDepth || out.length > 400 && users.length > 1500) return;
@@ -294,6 +319,10 @@
       if (Array.isArray(obj)) {
         for (const v of obj) scan(v, out, users, media, depth + 1, seenObjs);
         return;
+      }
+      if (platform === "x" && obj.rest_id && obj.legacy && obj.legacy.followers_count !== void 0) {
+        const xp = xProfileFrom(obj);
+        if (xp) _xProfileBuf.push(xp);
       }
       if (platform === "x" && obj.legacy && obj.legacy.favorite_count !== void 0) {
         const t = tweetFrom(obj);
@@ -328,7 +357,7 @@
         if (v && typeof v === "object") scan(v, out, users, media, depth + 1, seenObjs);
       }
     }
-    const _emittedP = /* @__PURE__ */ new Set(), _emittedU = /* @__PURE__ */ new Set(), _emittedM = /* @__PURE__ */ new Set();
+    const _emittedP = /* @__PURE__ */ new Set(), _emittedU = /* @__PURE__ */ new Set(), _emittedM = /* @__PURE__ */ new Set(), _emittedXP = /* @__PURE__ */ new Set();
     const _cap = (s) => {
       if (s.size > 5e3) s.clear();
     };
@@ -351,6 +380,7 @@
         if (!chunks.length) return;
       }
       const out = [], users = [], media = [];
+      _xProfileBuf = [];
       const seenObjs = typeof WeakSet !== "undefined" ? /* @__PURE__ */ new WeakSet() : null;
       for (const chunk of chunks) {
         scan(chunk, out, users, media, 0, seenObjs);
@@ -363,6 +393,15 @@
         const k = item.content_id || item.url;
         return _emittedM.has(k) ? false : _emittedM.add(k);
       }));
+      if (_xProfileBuf.length) {
+        _cap(_emittedXP);
+        const fresh = _xProfileBuf.filter((xp) => {
+          const k = xp.username.toLowerCase();
+          return _emittedXP.has(k) ? false : _emittedXP.add(k);
+        });
+        if (fresh.length) window.postMessage({ __uc: true, type: "x_profiles", platform, profiles: fresh.slice(0, 40) }, "*");
+        _xProfileBuf = [];
+      }
       const rel = followContextFromPath();
       emitUsers(
         users.filter((u) => {
