@@ -1343,8 +1343,10 @@ def test_x_graphql_author_profiles_are_relayed_as_x_profiles():
     assert 'source: "x_graphql_user"' in inject
     # author user results sit ~14 levels deep in X timeline responses
     assert 'platform === "x" ? 24 : 12' in inject
-    fn = inject.split("function xProfileFrom(", 1)[1][:1200]
+    fn = inject.split("function xProfileFrom(", 1)[1][:2600]
     assert "platform_user_id: username" in fn
+    # current X user shape has no legacy block (counts in relationship_counts)
+    assert "o.relationship_counts" in fn and "o.profile_bio" in fn
     content = _read("extension/content.js")
     relay = content.split('m.type === "x_profiles"', 1)[1][:700]
     assert 'type: "profile", platform: "x"' in relay

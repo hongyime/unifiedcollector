@@ -285,26 +285,33 @@
     }
     let _xProfileBuf = [];
     function xProfileFrom(o) {
-      if (!o || !o.rest_id || !o.legacy || typeof o.legacy.followers_count !== "number") return null;
+      if (!o || !o.rest_id) return null;
+      const lg = o.legacy || {};
+      const rc = o.relationship_counts || {};
+      const followers = typeof rc.followers === "number" ? rc.followers : lg.followers_count;
+      if (typeof followers !== "number") return null;
       const core = o.core || {};
-      const lg = o.legacy;
       const username = core.screen_name || lg.screen_name;
       if (!username || typeof username !== "string") return null;
-      const url = lg.entities && lg.entities.url && lg.entities.url.urls && lg.entities.url.urls[0];
+      const bio = o.profile_bio && o.profile_bio.description || lg.description || null;
+      const urls = o.profile_bio && o.profile_bio.entities && o.profile_bio.entities.url && o.profile_bio.entities.url.urls || lg.entities && lg.entities.url && lg.entities.url.urls || [];
+      const website = o.website && (o.website.url || o.website.expanded_url) || urls[0] && (urls[0].expanded_url || urls[0].url) || null;
+      const following = typeof rc.following === "number" ? rc.following : typeof lg.friends_count === "number" ? lg.friends_count : null;
+      const tweets = o.tweet_counts && typeof o.tweet_counts.tweets === "number" ? o.tweet_counts.tweets : typeof lg.statuses_count === "number" ? lg.statuses_count : null;
       return {
         platform_user_id: username,
         username,
         display_name: core.name || lg.name || null,
-        bio: lg.description || null,
-        followers_count: lg.followers_count,
-        following_count: typeof lg.friends_count === "number" ? lg.friends_count : null,
-        posts_count: typeof lg.statuses_count === "number" ? lg.statuses_count : null,
+        bio,
+        followers_count: followers,
+        following_count: following,
+        posts_count: tweets,
         is_verified: !!(o.is_blue_verified || lg.verified || o.verification && o.verification.verified),
         is_private: !!(lg.protected || o.privacy && o.privacy.protected),
         profile_pic_url: o.avatar && o.avatar.image_url || lg.profile_image_url_https || null,
-        external_url: url && (url.expanded_url || url.url) || null,
+        external_url: website,
         location: o.location && o.location.location || lg.location || null,
-        joined_text: o.core && o.core.created_at || lg.created_at || null,
+        joined_text: core.created_at || lg.created_at || null,
         metadata: { source: "x_graphql_user", rest_id: String(o.rest_id) }
       };
     }
@@ -320,7 +327,7 @@
         for (const v of obj) scan(v, out, users, media, depth + 1, seenObjs);
         return;
       }
-      if (platform === "x" && obj.rest_id && obj.legacy && obj.legacy.followers_count !== void 0) {
+      if (platform === "x" && obj.rest_id && obj.core && (obj.relationship_counts || obj.legacy && obj.legacy.followers_count !== void 0)) {
         const xp = xProfileFrom(obj);
         if (xp) _xProfileBuf.push(xp);
       }
