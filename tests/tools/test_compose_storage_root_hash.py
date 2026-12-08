@@ -38,7 +38,7 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # canary produced a ready receipt; env-only, no other byte changed.
 # 2026-12-05: removed unused SOCIAL_INGEST_DM_SAMPLE_CONCURRENCY (TikTok DM
 # capture deleted); env-only.
-FROZEN_COMPOSE_SHA256 = "9f90e974e8502df2fc9bdb78fa0d8692e534487ba37dfaead28f3b0d5e54e066"
+FROZEN_COMPOSE_SHA256 = "4332226fd374173a2101f4f5ba090dfa8baa6098afb764729a753795cb67be56"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

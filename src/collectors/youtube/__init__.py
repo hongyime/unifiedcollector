@@ -114,9 +114,30 @@ _YOUTUBE_PROGRESSIVE_FORMAT = (
 # marked with this skip reason so it is not re-selected and re-downloaded.
 _YOUTUBE_PARTIAL_STREAM_REASON = "partial_stream_only"
 _YOUTUBE_OVER_MAX_FILESIZE_REASON = "over_max_filesize"
+# Tried in order when the default selection exceeds YOUTUBE_MAX_FILESIZE, so
+# long videos are archived at a lower resolution instead of being skipped.
+_YOUTUBE_LOWRES_FALLBACK_FORMATS = (
+    "bv*[height<=480]+ba/b[height<=480]",
+    "bv*[height<=360]+ba/b[height<=360]",
+)
 _YTDLP_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[KMGT]?i?B?$", re.IGNORECASE)
 _YTDLP_FILESIZE_FILTER_SKIP_RE = re.compile(r"does not pass filter \([^)]*filesize", re.IGNORECASE)
 _YTDLP_FORMAT_FRAGMENT_RE = re.compile(r"^(?P<vid>.+?)\.f[0-9A-Za-z_-]+$")
+
+
+def _with_format(args: list[str], fmt: str) -> list[str]:
+    """Copy yt-dlp args with any existing -f/--format replaced by ``fmt``."""
+    out: list[str] = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a in ("-f", "--format"):
+            skip = True
+            continue
+        out.append(a)
+    return out + ["-f", fmt]
 
 
 def _ytdlp_stem_video_id(stem: str) -> tuple[str, bool]:
@@ -293,6 +314,8 @@ class YoutubeCollector(BaseCollector):
         self._max_duration = int(os.getenv("YOUTUBE_MAX_VIDEO_DURATION_MINUTES", "0"))
         self._ytdlp_format = os.getenv("YOUTUBE_YTDLP_FORMAT", "auto")
         self._ytdlp_max_filesize = os.getenv("YOUTUBE_MAX_FILESIZE", "").strip()
+        _lowres = os.getenv("YOUTUBE_LOWRES_FALLBACK_FORMATS", "").strip()
+        self._lowres_formats = tuple(f.strip() for f in _lowres.split(",") if f.strip()) if _lowres else _YOUTUBE_LOWRES_FALLBACK_FORMATS
         self._merge_format = os.getenv("YOUTUBE_MERGE_FORMAT", "mp4")
         self._download_delay = float(os.getenv("YOUTUBE_DOWNLOAD_DELAY", "5.0"))
         self._api_delay = float(os.getenv("YOUTUBE_API_DELAY", "3.0"))
@@ -2645,8 +2668,8 @@ class YoutubeCollector(BaseCollector):
                     if "watch?v=" not in url:
                         extra.extend(["--playlist-end", "50"])
 
-                    async def _attempt(with_cookies: bool):
-                        args = list(extra)
+                    async def _attempt(with_cookies: bool, fmt_override: str | None = None):
+                        args = _with_format(extra, fmt_override) if fmt_override else list(extra)
                         if with_cookies and self._cookie_browser:
                             args.extend(["--cookies-from-browser", self._cookie_browser])
                         return await yt_dlp_download(
@@ -2697,8 +2720,23 @@ class YoutubeCollector(BaseCollector):
                         # The selected formats exceed YOUTUBE_MAX_FILESIZE. yt-dlp
                         # skipped it before downloading; settle the row so the
                         # backlog does not pick it again.
+                        lowres_result = None
+                        for lowres_fmt in self._lowres_formats:
+                            if self._stop.is_set():
+                                break
+                            attempt = await _attempt(with_cookies=False, fmt_override=lowres_fmt)
+                            out = f"{attempt.stdout}\n{attempt.stderr}"
+                            if attempt.ok and not _YTDLP_FILESIZE_FILTER_SKIP_RE.search(out) and any(
+                                f.suffix.lower() in (".mp4", ".webm", ".mkv") for f in attempt.files
+                            ):
+                                logger.info("youtube yt-dlp %s over %s at default quality; archived at %s",
+                                            url, self._ytdlp_max_filesize, lowres_fmt)
+                                lowres_result = attempt
+                                break
+                        if lowres_result is not None:
+                            result = lowres_result
                         m = re.search(r"watch\?v=([\w-]+)", url)
-                        if m:
+                        if m and lowres_result is None:
                             logger.info("youtube yt-dlp skipped %s: over max filesize %s", url, self._ytdlp_max_filesize)
                             await self._mark_video_media_attempt(
                                 m.group(1),

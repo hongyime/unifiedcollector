@@ -2278,3 +2278,44 @@ async def test_download_videos_settles_over_max_filesize_skip(monkeypatch, tmp_p
     coll._mark_video_media_attempt.assert_awaited_once_with(
         "v1", status="skipped", reason="over_max_filesize",
     )
+
+
+def test_with_format_replaces_existing_selector():
+    assert youtube_mod._with_format(["-f", "best", "--max-filesize", "900M"], "bv*[height<=480]+ba") == [
+        "--max-filesize", "900M", "-f", "bv*[height<=480]+ba",
+    ]
+    assert youtube_mod._with_format(["--no-part"], "b") == ["--no-part", "-f", "b"]
+
+
+@pytest.mark.asyncio
+async def test_over_max_filesize_video_is_archived_at_lower_resolution(monkeypatch, tmp_path):
+    coll = _new_collector(monkeypatch, YOUTUBE_DOWNLOAD_DELAY="0", YOUTUBE_MAX_FILESIZE="900M")
+    coll._filter_video_ids_for_download = AsyncMock(return_value=(["v1"], 0))
+    coll._filter_video_ids_already_archived = AsyncMock(return_value=(["v1"], 0))
+    coll._mark_video_media_attempt = AsyncMock()
+
+    from src.core import subprocess_downloader
+    from src.core.subprocess_downloader import DownloadResult
+
+    video = tmp_path / "v1.mp4"
+    video.write_bytes(b"\x00" * 16)
+    skipped = DownloadResult(
+        returncode=0,
+        stdout="[download] Long video does not pass filter (filesize_approx<?900M), skipping ..",
+        stderr="", files=[], tempdir=tmp_path, elapsed=8.0,
+    )
+    lowres = DownloadResult(returncode=0, stdout="", stderr="", files=[video], tempdir=tmp_path, elapsed=30.0)
+    ytdlp = AsyncMock(side_effect=[skipped, lowres])
+    monkeypatch.setattr(subprocess_downloader, "yt_dlp_download", ytdlp)
+
+    try:
+        await coll._download_videos_via_yt_dlp("UC_a", "Channel A", ["v1"])
+    except Exception:
+        pass  # storing the fake file is out of scope; the format ladder is what is checked
+
+    assert ytdlp.await_count == 2
+    second = ytdlp.await_args_list[1].kwargs["extra_args"]
+    assert second[second.index("-f") + 1] == "bv*[height<=480]+ba/b[height<=480]"
+    assert second[second.index("--match-filter") + 1] == "filesize_approx<?900M"
+    for call in coll._mark_video_media_attempt.await_args_list:
+        assert call.kwargs.get("reason") != "over_max_filesize"

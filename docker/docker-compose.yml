@@ -252,7 +252,7 @@ services:
     container_name: unifiedcollector_collector_youtube
     init: true  # reap yt-dlp/ffmpeg zombies so recreate can't wedge on a defunct PID
     command: python -m src.main worker --source youtube
-    mem_limit: 384m
+    mem_limit: 1536m
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "35"
@@ -807,6 +807,7 @@ services:
       COLLECTOR_STARTUP_DELAY_SECONDS: "30"
       SNAPCHAT_PROBE_ENABLED: "${SNAPCHAT_PROBE_ENABLED:-1}"
       SNAPCHAT_NATIVE_ENABLED: "${SNAPCHAT_NATIVE_ENABLED:-1}"
+      SNAPCHAT_FOLLOW_EDGE_ALLOWLIST: "${SNAPCHAT_FOLLOW_EDGE_ALLOWLIST:-}"
       NATIVE_PUBLIC_DISCOVERY_ENABLED: "${NATIVE_PUBLIC_DISCOVERY_ENABLED:-0}"
       SNAPCHAT_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED: "${SNAPCHAT_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED:-1}"
       PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
