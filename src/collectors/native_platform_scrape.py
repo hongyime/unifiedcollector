@@ -986,6 +986,7 @@ async def quarantine_unfollowed_handle_candidates(conn: Any, platform: str) -> N
     """Exhaust stale guessed handles that are absent from the platform's own follow graph."""
     if platform not in {"pinterest", "snapchat"}:
         return
+    allowlist = _follow_edge_allowlist(platform)
     await conn.execute(
         """
         UPDATE browser_native_scrape_queue q
@@ -1006,10 +1007,22 @@ async def quarantine_unfollowed_handle_candidates(conn: Any, platform: str) -> N
                  WHERE f.platform=$1 AND f.direction='following'
                    AND LOWER(BTRIM(f.target_username))=LOWER(BTRIM(q.username))
            )
+           AND LOWER(BTRIM(q.username)) <> ALL($3::text[])
         """,
         platform,
         _MAX_ATTEMPTS,
+        allowlist,
     )
+
+
+def _follow_edge_allowlist(platform: str) -> list[str]:
+    """Operator-approved handles exempt from the follow-edge quarantine.
+
+    Comma-separated in ``<PLATFORM>_FOLLOW_EDGE_ALLOWLIST`` (kept in the
+    untracked env file, not in code).
+    """
+    raw = os.getenv(f"{platform.upper()}_FOLLOW_EDGE_ALLOWLIST", "")
+    return sorted({h.strip().lstrip("@").lower() for h in raw.split(",") if h.strip()})
 
 
 async def claim_native_target(pool: Any, platform: str) -> dict[str, Any] | None:

@@ -68,7 +68,7 @@ async def test_unfollowed_handle_quarantine_exhausts_only_stale_guesses():
 
     assert len(connection.calls) == 1
     query, args = connection.calls[0]
-    assert args == ("snapchat", 8)
+    assert args == ("snapchat", 8, [])
     assert "q.status IN ('pending','failed')" in query
     assert "q.status='claimed' AND q.claim_expires_at <= now()" in query
     assert "f.platform=$1 AND f.direction='following'" in query
@@ -76,6 +76,21 @@ async def test_unfollowed_handle_quarantine_exhausts_only_stale_guesses():
 
     await quarantine_unfollowed_handle_candidates(connection, "airbnb")
     assert len(connection.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_unfollowed_handle_quarantine_spares_operator_allowlist(monkeypatch):
+    calls = []
+
+    class Connection:
+        async def execute(self, query, *args):
+            calls.append((query, args))
+
+    monkeypatch.setenv("SNAPCHAT_FOLLOW_EDGE_ALLOWLIST", " @Alpha.One , beta ,")
+    await quarantine_unfollowed_handle_candidates(Connection(), "snapchat")
+    query, args = calls[0]
+    assert args == ("snapchat", 8, ["alpha.one", "beta"])
+    assert "LOWER(BTRIM(q.username)) <> ALL($3::text[])" in query
 
 
 def test_pinterest_cookie_loader_uses_newest_platform_snapshot(tmp_path, monkeypatch):
