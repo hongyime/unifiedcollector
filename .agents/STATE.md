@@ -52,14 +52,22 @@ ROUND 5 (2026-12-05/06, subagents + orchestrator), all committed + deployed:
   author profiles now saved from X's own GraphQL user results, because X
   shows "Try again" on profile timelines.
 
-WAITING ON BRYAN:
-- GitHub: GITHUB_MAX_CONCURRENT / GITHUB_SPIDER_CONCURRENCY are 1 (compose
-  env); raising them to 3-4 stays within token limits. The 1.76M backlog
-  will not drain otherwise.
-- YouTube: videos >900M are skipped; archiving them at a lower resolution
-  would be a policy change.
-- Snapchat: the two known non-celeb highlight producers are excluded as
-  follow_edge_missing (policy).
+ROUND 6 (2026-12-09, Bryan approved all three decisions), deployed:
+- GitHub: concurrency 1 -> 4 (f1bb0933). Throughput was still DB-bound
+  (each token ~270/5,000 calls/h): commit edges copied the full commit JSON
+  and re-enqueued the same author per commit. Slimmed + memoized
+  (5d030cfd); throughput re-measure pending.
+- YouTube: >900M videos retried at 480p then 360p (1ff51bbb); 119
+  skipped rows requeued; first low-res archive confirmed. mem_limit
+  384m -> 1536m: the cgroup had hit its cap 886k times and restarted 8x;
+  now the anon set is ~124 MB, the rest is reclaimable page cache, 0 OOM kills.
+- Snapchat: SNAPCHAT_FOLLOW_EDGE_ALLOWLIST (untracked .env) exempts the two
+  approved accounts from follow_edge_missing (194e3357); both scraped,
+  26 new highlights.
+- Kernel OOM kills in the window were Telegram (19:10 UTC 12-08, healthy
+  since its 22:36 restart, peak 216/384 MB) and unifiedanalyzer_scheduler
+  (another project), not YouTube.
+
 X PROFILES LIVE 2026-12-06 (5b580733, 0ae508a4): author profiles from X's
 own GraphQL (32 complete rows in the first minutes). Gotchas: uBlock
 scriptlets subclass XMLHttpRequest twice (patch the current prototype);

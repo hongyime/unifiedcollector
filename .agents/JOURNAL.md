@@ -1656,3 +1656,6 @@ Telegram remains behind four active FloodWaits through 06:22:07 UTC. At 01:33 UT
 - 2026-12-06: X profiles come from X's own GraphQL user results (every tweet author), not DOM profile visits: X shows the try-again shell on profile timelines for this account.
 - 2026-12-06: Native scrape queue claims oldest-due first; ordering by retry count starved every failed row behind 9k routine refreshes.
 - 2026-12-06: X profiles via X's own GraphQL author results, not DOM visits. Three stacked causes: scan depth cap 12 < author depth 14; X user shape dropped legacy{} (counts in relationship_counts); verified with CDP Network + in-page XHR probes on the live tab.
+- 2026-12-09: GitHub spider was Postgres-bound, not API-bound: per-commit edges carried full commit JSON (github_edges 17 GB) plus a queue INSERT per edge. Raising concurrency alone gave 22->25/h.
+- 2026-12-09: YouTube oversize videos fall back to 480p/360p instead of being skipped; memory cap raised to 1536m (3 parallel yt-dlp+ffmpeg do not fit in 384m).
+- 2026-12-09: Snapchat follow-edge quarantine gets an operator allowlist via env (handles kept out of the repo).
