@@ -1324,3 +1324,19 @@ async def test_claim_tries_proximity_then_expired_then_ordered_backlog(monkeypat
     # No full-queue LEFT JOIN onto the proximity cache any more.
     assert all("LEFT JOIN LATERAL" not in s for s in sqls)
     assert all("FOR UPDATE OF q SKIP LOCKED" in s for s in sqls)
+
+
+def test_enqueue_due_skips_logins_seen_within_the_hour():
+    # One commit loop can hit the same author 1,000 times; each used to be a
+    # spider-queue INSERT round trip on a slow disk.
+    collector = _new_collector()
+    assert collector._enqueue_due("alice") is True
+    assert collector._enqueue_due("alice") is False
+    assert collector._enqueue_due("bob") is True
+
+
+def test_commit_edges_do_not_copy_the_full_commit_payload():
+    import inspect
+    src = inspect.getsource(GithubCollector._store_commit_and_edges)
+    assert "raw_payload=commit" not in src
+    assert 'raw_payload={"sha": sha}' in src

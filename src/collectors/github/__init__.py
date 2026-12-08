@@ -1312,6 +1312,19 @@ class GithubCollector(BaseCollector):
             cached = self._spider_pending_cache
         return cached[1] >= self._spider_max_pending
 
+    def _enqueue_due(self, login: str) -> bool:
+        """Skip re-enqueueing a login seen moments ago (one commit loop can hit
+        the same author 1,000 times; each was a queue INSERT round trip)."""
+        memo = self.__dict__.setdefault("_recent_enqueues", {})
+        now = time.monotonic()
+        last = memo.get(login)
+        if last is not None and now - last < 3600:
+            return False
+        if len(memo) > 50000:
+            memo.clear()
+        memo[login] = now
+        return True
+
     async def _enqueue_user(self, login: str, priority: int, source: str = "discovered") -> bool:
         """Insert a single user into the legacy spider queue.
 
@@ -1388,7 +1401,8 @@ class GithubCollector(BaseCollector):
                     eid,
                     json.dumps(raw_payload or {}, default=str),
                 )
-            await self._enqueue_user(target, queue_priority, source=edge_type)
+            if self._enqueue_due(target):
+                await self._enqueue_user(target, queue_priority, source=edge_type)
             return True
         except Exception as e:
             logger.debug("github edge upsert failed %s -> %s (%s): %s", source, target, edge_type, e)
@@ -2281,7 +2295,7 @@ class GithubCollector(BaseCollector):
                 strength=80,
                 evidence_url=html_url,
                 evidence_id=f"{full_name}:{edge_prefix}:{sha}:author",
-                raw_payload=commit,
+                raw_payload={"sha": sha},  # full commit already in github_commits
                 queue_priority=1,
             )
         if self._is_human_login(committer, commit.get("committer")):
@@ -2293,7 +2307,7 @@ class GithubCollector(BaseCollector):
                 strength=70,
                 evidence_url=html_url,
                 evidence_id=f"{full_name}:{edge_prefix}:{sha}:committer",
-                raw_payload=commit,
+                raw_payload={"sha": sha},  # full commit already in github_commits
                 queue_priority=2,
             )
         await self._record_mentions(
@@ -2303,7 +2317,7 @@ class GithubCollector(BaseCollector):
             strength=55,
             evidence_url=html_url,
             evidence_id=f"{full_name}:{edge_prefix}:{sha}",
-            raw_payload=commit,
+            raw_payload={"sha": sha},  # full commit already in github_commits
             texts=(commit_block.get("message"),),
         )
 
