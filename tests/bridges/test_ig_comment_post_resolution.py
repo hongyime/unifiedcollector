@@ -67,3 +67,19 @@ def test_bare_pk_without_owner_never_stubs():
     conn = _conn([None])
     asyncio.run(_posts._save_comments(_Pool(conn), "instagram", "3890227435745144360", [_COMMENT]))
     assert not any("INSERT INTO instagram_posts" in c.args[0] for c in conn.execute.await_args_list)
+
+
+def test_tiktok_reply_parent_survives_upsert_conflict():
+    conn = _conn([])
+    reply = {
+        "platform_comment_id": "reply-1",
+        "author_username": "pal",
+        "text": "reply",
+        "parent_comment_id": "parent-1",
+        "reply_count": 0,
+        "created_at": 1796000000,
+    }
+    n = asyncio.run(_posts._save_comments(_Pool(conn), "tiktok", "7716240851936038164", [reply]))
+    assert n == 1
+    comment_call = next(c for c in conn.execute.await_args_list if "INSERT INTO tiktok_comments" in c.args[0])
+    assert "parent_comment_id = COALESCE(EXCLUDED.parent_comment_id, tiktok_comments.parent_comment_id)" in comment_call.args[0]

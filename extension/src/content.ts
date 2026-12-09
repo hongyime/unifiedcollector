@@ -1058,12 +1058,19 @@ function deepCollectUsers(obj, users, depth = 0, platform = "") {
 }
 
 // TikTok detail page structured data extraction — proactively visit video pages for comments
-function tiktokQueueDetailVisit(videoIds) {
-  if (!videoIds || !videoIds.length) return;
+function tiktokQueueDetailVisit(entries) {
+  if (!entries || !entries.length) return;
   const key = "uc_tiktok_detail_visit_queue";
-  const existing = JSON.parse(localStorage.getItem(key) || "[]");
-  const merged = [...new Set([...existing, ...videoIds.map(String)])];
-  localStorage.setItem(key, JSON.stringify(merged.slice(0, 50)));  // cap at 50
+  let existing = [];
+  try { existing = JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) { existing = []; }
+  const byId = new Map();
+  for (const e of [...existing, ...entries]) {
+    const entry = typeof e === "string" ? { id: e, author: null } : { id: String(e && e.id || ""), author: (e && e.author) || null };
+    if (!entry.id) continue;
+    const prev = byId.get(entry.id);
+    byId.set(entry.id, { id: entry.id, author: entry.author || (prev && prev.author) || null });
+  }
+  localStorage.setItem(key, JSON.stringify([...byId.values()].slice(0, 50)));
 }
 function tiktokPopDetailVisit() {
   const key = "uc_tiktok_detail_visit_queue";
@@ -2758,6 +2765,8 @@ function markBrowserMediaRevisitItems(platform, sink, active) {
 const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done_v2";
 const TIKTOK_COMMENTS_REFETCH_MS = 12 * 60 * 60 * 1000;
 const TIKTOK_COMMENTS_MAX_PER_CYCLE = 6;
+const TIKTOK_COMMENT_PAGES_MAX = 5;
+const TIKTOK_COMMENT_REPLIES_MAX_PER_VIDEO = 3;
 function tiktokCommentsDoneMap() {
   let done = {};
   try { done = JSON.parse(localStorage.getItem(TIKTOK_COMMENTS_DONE_KEY) || "{}"); } catch (e) { done = {}; }
@@ -2775,19 +2784,64 @@ function tiktokCommentsClaim(videoId) {
   try { localStorage.setItem(TIKTOK_COMMENTS_DONE_KEY, JSON.stringify(Object.fromEntries(entries))); } catch (e) {}
   return true;
 }
-async function fetchAndSendTikTokComments(videoId, surface) {
-  const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=0&aweme_id=" + encodeURIComponent(videoId);
+async function fetchTikTokCommentJson(url, videoId) {
   const resp = await fetch(url, { credentials: "include" });
+  if (resp.status === 403 || resp.status === 429) {
+    await applyThrottleWall("tiktok", `comment-list-http-${resp.status}`);
+    return { walled: true, json: null };
+  }
   if (!resp.ok) {
     clog("warn", `tiktok comments HTTP ${resp.status} for video ${videoId}`, "tiktok");
-    return 0;
+    return { walled: false, json: null };
   }
   const text = await resp.text();
   if (!text) {
     clog("warn", `tiktok comments empty body for video ${videoId}`, "tiktok");
-    return 0;
+    return { walled: false, json: null };
   }
-  const comments = tiktokCommentsFromApi(JSON.parse(text));
+  try {
+    return { walled: false, json: JSON.parse(text) };
+  } catch (e) {
+    await applyThrottleWall("tiktok", "comment-list-non-json");
+    return { walled: true, json: null };
+  }
+}
+async function fetchAndSendTikTokComments(videoId, surface) {
+  const comments = [];
+  const seen = new Set();
+  const addComments = (rows) => {
+    for (const c of rows || []) {
+      if (!c || !c.platform_comment_id || seen.has(c.platform_comment_id)) continue;
+      seen.add(c.platform_comment_id);
+      comments.push(c);
+    }
+  };
+  let cursor = 0;
+  for (let page = 0; page < TIKTOK_COMMENT_PAGES_MAX; page++) {
+    const url = "/api/comment/list/?aid=1988&app_language=en&count=20&cursor=" + encodeURIComponent(String(cursor)) + "&aweme_id=" + encodeURIComponent(videoId);
+    const res = await fetchTikTokCommentJson(url, videoId);
+    if (res.walled || !res.json) break;
+    const pageComments = tiktokCommentsFromApi(res.json);
+    if (!pageComments.length) break;
+    addComments(pageComments);
+    const hasMore = res.json.has_more === true || Number(res.json.has_more || 0) === 1;
+    if (!hasMore) break;
+    const nextCursor = Number(res.json.cursor);
+    cursor = Number.isFinite(nextCursor) && nextCursor > cursor ? nextCursor : cursor + 20;
+    if (page + 1 < TIKTOK_COMMENT_PAGES_MAX) await sleep(jitter(1600));
+  }
+  const replyParents = comments
+    .filter((c) => Number(c.reply_count || 0) > 0)
+    .sort((a, b) => Number(b.reply_count || 0) - Number(a.reply_count || 0))
+    .slice(0, TIKTOK_COMMENT_REPLIES_MAX_PER_VIDEO);
+  for (const parent of replyParents) {
+    const replyUrl = "/api/comment/list/reply/?aid=1988&app_language=en&count=20&cursor=0&item_id=" + encodeURIComponent(videoId) + "&comment_id=" + encodeURIComponent(parent.platform_comment_id);
+    const res = await fetchTikTokCommentJson(replyUrl, videoId);
+    if (res.walled || !res.json) break;
+    const replies = tiktokCommentsFromApi(res.json).map((r) => ({ ...r, parent_comment_id: parent.platform_comment_id }));
+    addComments(replies);
+    await sleep(jitter(1400));
+  }
   if (!comments.length) return 0;
   await send({ type: "comments", platform: "tiktok", post_id: videoId, comments, collection_surface: surface }, { timeoutMs: 20000 });
   clog("info", `tiktok · +${comments.length} comment(s) for video ${videoId}`, "tiktok");
@@ -2893,6 +2947,22 @@ const tiktok = {
       location.href = "https://www.tiktok.com/following";
       return { targets: 1, saved: 0, discovered: 0, navigating: true };
     }
+    if (!revisit && onDetailPage) {
+      const dwellNow = Date.now();
+      let dwell = null;
+      try { dwell = (await chrome.storage.local.get("uc_tiktok_dwell")).uc_tiktok_dwell || null; } catch (e) { dwell = null; }
+      const sameUrl = dwell && dwell.url === location.href;
+      const cycles = sameUrl ? Number(dwell.cycles || 1) + 1 : 1;
+      const since = sameUrl && Number(dwell.since || 0) > 0 ? Number(dwell.since) : dwellNow;
+      if (sameUrl && (cycles > 2 || dwellNow - since > 8 * 60 * 1000)) {
+        try { await chrome.storage.local.remove("uc_tiktok_dwell"); } catch (e) {}
+        clog("info", `TikTok dwell guard: leaving ${location.pathname} for /following`, "tiktok");
+        await sleep(jitter(1200));
+        location.href = "https://www.tiktok.com/following";
+        return { targets: 1, saved: 0, discovered: 0, navigating: true };
+      }
+      try { await chrome.storage.local.set({ uc_tiktok_dwell: { url: location.href, since, cycles } }); } catch (e) {}
+    }
     const forcedRecovery = forcedRecoveryMode("tiktok");
     clog("info", `cycle start on @${entity}`, "tiktok");
     const sink = makeSink();
@@ -2979,12 +3049,14 @@ const tiktok = {
       }
     }
     if (videoIds.length) {
-      tiktokQueueDetailVisit(videoIds.map((v) => v.id));
+      tiktokQueueDetailVisit(videoIds);
       // Proactively visit a detail page for structured post/comment extraction
       if (tiktokShouldVisitDetail() && /\/following\/?$/.test(location.pathname)) {
-        const nextId = tiktokPopDetailVisit();
+        const nextEntry = tiktokPopDetailVisit();
+        const nextId = typeof nextEntry === "string" ? nextEntry : nextEntry && nextEntry.id;
+        const nextAuthor = nextEntry && typeof nextEntry === "object" ? nextEntry.author : null;
         if (nextId) {
-          const detailUrl = `https://www.tiktok.com/@${entity}/video/${nextId}`;
+          const detailUrl = `https://www.tiktok.com/@${nextAuthor || "i"}/video/${nextId}`;
           clog("info", `TikTok detail visit for structured data: ${nextId}`, "tiktok");
           tiktokMarkDetailVisit();
           await sleep(jitter(1200));

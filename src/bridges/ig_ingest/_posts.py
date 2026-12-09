@@ -286,7 +286,9 @@ async def _save_comments(pool, platform, post_pid, comments) -> int:
                                 $3,$4,$5,$6,$7,$8,$9,to_timestamp($10),now())
                         ON CONFLICT (platform_comment_id) DO UPDATE SET
                            text=EXCLUDED.text, like_count=EXCLUDED.like_count,
-                           reply_count=EXCLUDED.reply_count, collected_at=now()
+                           reply_count=EXCLUDED.reply_count,
+                           parent_comment_id = COALESCE(EXCLUDED.parent_comment_id, tiktok_comments.parent_comment_id),
+                           collected_at=now()
                         """,
                         cpid, str(post_pid or ""), c.get("author_username"), c.get("author_nickname"),
                         c.get("author_avatar_url"), c.get("text"), _int(c.get("like_count")),

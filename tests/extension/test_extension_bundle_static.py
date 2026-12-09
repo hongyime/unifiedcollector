@@ -1237,6 +1237,29 @@ def test_tiktok_feed_posts_fetch_their_comments():
     assert "await sendTikTokPostComments(owner, structuredPosts," in send_posts
 
 
+def test_tiktok_comments_page_cursors_and_fetch_top_replies():
+    content = _read("extension/content.js")
+    fetcher = content.split("async function fetchAndSendTikTokComments", 1)[1].split("async function sendTikTokVideoPageComments", 1)[0]
+    assert "TIKTOK_COMMENT_PAGES_MAX" in content
+    assert "has_more" in fetcher
+    assert "cursor" in fetcher
+    assert "/api/comment/list/reply/" in fetcher
+    assert "comment_id=" in fetcher
+    assert "parent_comment_id" in fetcher
+    assert "reply_count" in fetcher
+
+
+def test_tiktok_dwell_guard_uses_extension_storage_and_real_author():
+    content = _read("extension/content.js")
+    assert "uc_tiktok_dwell" in content
+    assert "chrome.storage.local" in content
+    dwell = content.split("uc_tiktok_dwell", 1)[1].split("const forcedRecovery", 1)[0]
+    assert "https://www.tiktok.com/following" in dwell
+    assert "${entity}/video/" not in content
+    queue = content.split("function tiktokQueueDetailVisit", 1)[1].split("function tiktokPopDetailVisit", 1)[0]
+    assert "author" in queue
+
+
 def test_instagram_revisits_yield_the_next_cycle_to_normal_passes():
     """11 revisits/hr at 2 cycles each filled every IG cycle, starving the story
     tray (stories dead 10-16) and deep pass (profiles dead 09-02)."""
