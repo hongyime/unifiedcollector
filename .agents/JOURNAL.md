@@ -1660,3 +1660,4 @@ Telegram remains behind four active FloodWaits through 06:22:07 UTC. At 01:33 UT
 - 2026-12-09: YouTube oversize videos fall back to 480p/360p instead of being skipped; memory cap raised to 1536m (3 parallel yt-dlp+ffmpeg do not fit in 384m).
 - 2026-12-09: Snapchat follow-edge quarantine gets an operator allowlist via env (handles kept out of the repo).
 - 2026-12-09: Strava backfills pre-12-05 segment efforts safely: non-200 pages are not marked scraped, failed attempts are bounded, 429s pause activity pages, zero-effort pages are checked once; live check added 280 efforts with no tracebacks or 429s.
+- 2026-12-09: YouTube subtitle 429s must not burn a video as failed for 24h: mark rate_limited without advancing the attempt timestamp, pause all transcripts via persisted dynamic cooldown, and stop the pass; live 429 kept the row retryable and failed count unchanged.

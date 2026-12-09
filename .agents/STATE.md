@@ -82,6 +82,12 @@ activities with `segment_effort_backfill`, preserves failed pages, stops on
 200. Full Strava tests + live checks: +280 efforts, 31 checked markers,
 candidates shrink, no new tracebacks/429s.
 
+WS2 (2026-12-09, source commit d590a3ef): YouTube subtitle 429s now mark
+`rate_limited` without touching `last_transcript_attempt_at`, set the
+persisted `transcripts` dynamic cooldown, stop that pass, and let comments
+run. Full YouTube tests; live 429 produced one `rate_limited` row, one
+transcripts rate-limit event, blocked cursor, transcripts 4->5/6h.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
