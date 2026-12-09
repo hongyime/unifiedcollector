@@ -2319,3 +2319,125 @@ async def test_over_max_filesize_video_is_archived_at_lower_resolution(monkeypat
     assert second[second.index("--match-filter") + 1] == "filesize_approx<?900M"
     for call in coll._mark_video_media_attempt.await_args_list:
         assert call.kwargs.get("reason") != "over_max_filesize"
+
+
+@pytest.mark.asyncio
+async def test_transcript_subtitle_429_is_rate_limited_without_attempt_and_sets_cooldown(monkeypatch):
+    coll = _new_collector(monkeypatch, YOUTUBE_TRANSCRIPT_429_COOLDOWN_SECONDS="3600")
+
+    def _fake_run(cmd, *args, **kwargs):
+        proc = MagicMock()
+        proc.returncode = 1
+        proc.stdout = ""
+        proc.stderr = "ERROR: Unable to download video subtitles: HTTP Error 429: Too Many Requests"
+        return proc
+
+    monkeypatch.setattr(youtube_mod.subprocess, "run", _fake_run)
+    record_cooldown = AsyncMock(return_value=MagicMock(seconds_remaining=3600, streak=1))
+    monkeypatch.setattr(youtube_mod, "record_dynamic_cooldown", record_cooldown)
+    record_event = AsyncMock()
+    monkeypatch.setattr(youtube_mod, "record_rate_limit_event", record_event)
+
+    with pytest.raises(youtube_mod._TranscriptRateLimited):
+        await coll._fetch_transcript("video-uuid", "VID123")
+
+    transcript_calls = [
+        call for call in coll.pool._conn.execute.await_args_list
+        if call.args and "transcript_status" in call.args[0]
+    ]
+    statuses = [call.args[2] for call in transcript_calls]
+    assert "failed" not in statuses
+    assert "rate_limited" in statuses
+    rate_limited_call = next(call for call in transcript_calls if call.args[2] == "rate_limited")
+    assert rate_limited_call.args[4] is False
+    assert "last_transcript_attempt_at = CASE WHEN $4 THEN NOW() ELSE last_transcript_attempt_at END" in rate_limited_call.args[0]
+    processing_call = next(call for call in transcript_calls if call.args[2] == "processing")
+    assert processing_call.args[4] is False
+
+    record_cooldown.assert_awaited_once()
+    kwargs = record_cooldown.await_args.kwargs
+    assert kwargs["source"] == "youtube"
+    assert kwargs["scope"] == "transcripts"
+    assert kwargs["base_seconds"] == 3600
+    record_event.assert_awaited_once()
+    event_kwargs = record_event.await_args.kwargs
+    assert event_kwargs["source"] == "youtube"
+    assert event_kwargs["scope"] == "transcripts"
+    assert event_kwargs["status_code"] == 429
+    assert event_kwargs["cooldown_seconds"] == 3600
+
+
+@pytest.mark.asyncio
+async def test_active_transcripts_cooldown_skips_transcripts_but_comments_run(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll._fetch_transcripts = True
+    coll._fetch_comments_enabled = True
+    coll._download_delay = 0
+    coll._youtube_channel_is_verified = AsyncMock(return_value=False)
+    coll._fetch_transcript = AsyncMock()
+    coll._fetch_comments = AsyncMock()
+
+    async def _cooldown(scope, target=None):
+        return scope == "transcripts"
+
+    coll._youtube_api_cooldown_active = AsyncMock(side_effect=_cooldown)
+
+    async def _fetch(sql, *args):
+        if "youtube_transcripts" in sql:
+            return [{"id": "video-1", "platform_video_id": "vid1", "platform_channel_id": "UC1"}]
+        if "youtube_comments" in sql:
+            return [{"id": "video-2", "platform_video_id": "vid2", "platform_channel_id": "UC1"}]
+        return []
+
+    coll.pool._conn.fetch = AsyncMock(side_effect=_fetch)
+
+    await coll._enrich_transcripts_and_comments(limit=1)
+
+    coll._fetch_transcript.assert_not_awaited()
+    coll._fetch_comments.assert_awaited_once_with("video-2", "vid2")
+    assert any(call.args[0] == "transcripts" for call in coll._youtube_api_cooldown_active.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_transcript_429_mid_batch_stops_transcripts_but_comments_run(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll._fetch_transcripts = True
+    coll._fetch_comments_enabled = True
+    coll._download_delay = 0
+    coll._youtube_channel_is_verified = AsyncMock(return_value=False)
+    coll._fetch_transcript = AsyncMock(side_effect=youtube_mod._TranscriptRateLimited("429"))
+    coll._fetch_comments = AsyncMock()
+    coll._youtube_api_cooldown_active = AsyncMock(return_value=False)
+
+    async def _fetch(sql, *args):
+        if "youtube_transcripts" in sql:
+            return [
+                {"id": "video-1", "platform_video_id": "vid1", "platform_channel_id": "UC1"},
+                {"id": "video-2", "platform_video_id": "vid2", "platform_channel_id": "UC1"},
+            ]
+        if "youtube_comments" in sql:
+            return [{"id": "video-3", "platform_video_id": "vid3", "platform_channel_id": "UC1"}]
+        return []
+
+    coll.pool._conn.fetch = AsyncMock(side_effect=_fetch)
+
+    await coll._enrich_transcripts_and_comments(limit=2)
+
+    assert coll._fetch_transcript.await_count == 1
+    coll._fetch_comments.assert_awaited_once_with("video-3", "vid3")
+
+
+@pytest.mark.asyncio
+async def test_transcripts_dynamic_cooldown_restores_after_restart(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll._api_cooldown_restored = False
+    coll.pool._conn.fetch = AsyncMock(return_value=[])
+    get_cooldown = AsyncMock(return_value=MagicMock(active=True, seconds_remaining=60, streak=1))
+    monkeypatch.setattr(youtube_mod, "get_dynamic_cooldown", get_cooldown)
+
+    assert await coll._youtube_api_cooldown_active("transcripts", target="transcripts") is True
+
+    kwargs = get_cooldown.await_args.kwargs
+    assert kwargs["source"] == "youtube"
+    assert kwargs["scope"] == "transcripts"
+    assert kwargs.get("account") is None

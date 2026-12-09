@@ -84,6 +84,7 @@ from src.core.user_change_tracker import (
     YOUTUBE_TRACKED_FIELDS,
 )
 from src.core.rate_limit_events import record_rate_limit_event
+from src.core.dynamic_cooldown import get_dynamic_cooldown, record_dynamic_cooldown
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,11 @@ _YOUTUBE_LOWRES_FALLBACK_FORMATS = (
 _YTDLP_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[KMGT]?i?B?$", re.IGNORECASE)
 _YTDLP_FILESIZE_FILTER_SKIP_RE = re.compile(r"does not pass filter \([^)]*filesize", re.IGNORECASE)
 _YTDLP_FORMAT_FRAGMENT_RE = re.compile(r"^(?P<vid>.+?)\.f[0-9A-Za-z_-]+$")
+_YTDLP_SUBTITLE_429_RE = re.compile(r"HTTP Error 429|Too Many Requests", re.I)
+
+
+class _TranscriptRateLimited(Exception):
+    pass
 
 
 def _with_format(args: list[str], fmt: str) -> list[str]:
@@ -362,6 +368,7 @@ class YoutubeCollector(BaseCollector):
         self._fetch_transcripts = os.getenv("YOUTUBE_FETCH_TRANSCRIPTS", "true").lower() == "true"
         self._fetch_comments_enabled = os.getenv("YOUTUBE_FETCH_COMMENTS", "true").lower() == "true"
         self._transcript_lang = os.getenv("YOUTUBE_TRANSCRIPT_LANG", "en")
+        self._transcript_429_cooldown_seconds = int(os.getenv("YOUTUBE_TRANSCRIPT_429_COOLDOWN_SECONDS", "3600"))
         self._max_comments = int(os.getenv("YOUTUBE_MAX_COMMENTS", "200"))
         self._enrich_batch_limit = int(os.getenv("YOUTUBE_ENRICH_BATCH_LIMIT", "10"))
         # Wall-clock budget for the explicit-target phase of collect(). The target
@@ -1153,6 +1160,20 @@ class YoutubeCollector(BaseCollector):
     async def _youtube_api_cooldown_active(self, scope: str, target: str | None = None) -> bool:
         await self._restore_youtube_api_cooldown()
         endpoint_scope = self._youtube_endpoint_name(scope)
+        if endpoint_scope == "transcripts":
+            transcript_state = await get_dynamic_cooldown(
+                self.pool,
+                source="youtube",
+                scope="transcripts",
+            )
+            if transcript_state and transcript_state.active:
+                logger.info(
+                    "youtube: skipping transcripts%s while transcripts is cooling down for %ds",
+                    f" for {target}" if target else "",
+                    transcript_state.seconds_remaining,
+                )
+                return True
+            return False
         if self._select_youtube_api_key(endpoint_scope):
             return False
         remaining = self._youtube_api_cooldown_remaining(endpoint_scope)
@@ -1934,7 +1955,8 @@ class YoutubeCollector(BaseCollector):
             logger.debug("youtube video media status update failed for %s", platform_video_id, exc_info=True)
 
     async def _mark_transcript_attempt(self, video_uuid, *, status: str,
-                                       error: str | None = None) -> None:
+                                       error: str | None = None,
+                                       touch_attempted_at: bool = True) -> None:
         if not self.pool:
             return
         try:
@@ -1944,12 +1966,13 @@ class YoutubeCollector(BaseCollector):
                     UPDATE youtube_videos
                     SET transcript_status=$2,
                         transcript_error=$3,
-                        last_transcript_attempt_at=NOW()
+                        last_transcript_attempt_at = CASE WHEN $4 THEN NOW() ELSE last_transcript_attempt_at END
                     WHERE id=$1
                     """,
                     video_uuid,
                     status,
                     error[:1000] if error else None,
+                    touch_attempted_at,
                 )
         except Exception:
             logger.debug("youtube transcript status update failed", exc_info=True)
@@ -3028,7 +3051,7 @@ class YoutubeCollector(BaseCollector):
         and fetch them via yt-dlp. Each missing artifact is fetched independently so a video
         without a transcript can still get its comments scraped (and vice versa)."""
         # Fetch transcript candidates
-        if self._fetch_transcripts:
+        if self._fetch_transcripts and not await self._youtube_api_cooldown_active("transcripts", target="transcripts"):
             async with self.pool.acquire() as conn:
                 rows = await conn.fetch(
                     """
@@ -3053,6 +3076,8 @@ class YoutubeCollector(BaseCollector):
                     continue
                 try:
                     await self._fetch_transcript(row["id"], row["platform_video_id"])
+                except _TranscriptRateLimited:
+                    break
                 except Exception as e:
                     await self._mark_transcript_attempt(row["id"], status="failed", error=_safe_log_text(e))
                     logger.warning("YouTube transcript fetch failed for %s: %s", row["platform_video_id"], e)
@@ -3098,7 +3123,7 @@ class YoutubeCollector(BaseCollector):
     async def _fetch_transcript(self, video_uuid, platform_video_id: str):
         """Run yt-dlp --write-subs/--write-auto-subs to grab a VTT subtitle file, parse to text,
         and INSERT into youtube_transcripts."""
-        await self._mark_transcript_attempt(video_uuid, status="processing")
+        await self._mark_transcript_attempt(video_uuid, status="processing", touch_attempted_at=False)
         url = f"https://www.youtube.com/watch?v={platform_video_id}"
         with tempfile.TemporaryDirectory() as tmpdir:
             output_tmpl = os.path.join(tmpdir, "%(id)s.%(ext)s")
@@ -3131,6 +3156,37 @@ class YoutubeCollector(BaseCollector):
             if proc.returncode != 0:
                 stderr_tail = (proc.stderr or "").strip().splitlines()[-3:]
                 logger.info("yt-dlp transcript rc=%s for %s: %s", proc.returncode, platform_video_id, " | ".join(stderr_tail))
+            combined_output = "\n".join((str(proc.stdout or ""), str(proc.stderr or "")))
+            if _YTDLP_SUBTITLE_429_RE.search(combined_output):
+                await self._mark_transcript_attempt(
+                    video_uuid,
+                    status="rate_limited",
+                    error="subtitle_http_429",
+                    touch_attempted_at=False,
+                )
+                state = await record_dynamic_cooldown(
+                    self.pool,
+                    source="youtube",
+                    scope="transcripts",
+                    base_seconds=self._transcript_429_cooldown_seconds,
+                )
+                self._set_youtube_api_cooldown(state.seconds_remaining, scope="transcripts")
+                await record_rate_limit_event(
+                    self.pool,
+                    source="youtube",
+                    account=self._youtube_quota_account(),
+                    scope="transcripts",
+                    status_code=429,
+                    cooldown_seconds=state.seconds_remaining,
+                    reason="ytdlp_subtitles_429",
+                )
+                logger.warning(
+                    "youtube: transcripts cooldown for %ds after subtitle 429 for %s (streak=%d)",
+                    state.seconds_remaining,
+                    platform_video_id,
+                    state.streak,
+                )
+                raise _TranscriptRateLimited(platform_video_id)
             # Find any .vtt files yt-dlp dropped
             vtt_files = sorted(Path(tmpdir).rglob("*.vtt"))
             if not vtt_files:
