@@ -1410,3 +1410,216 @@ async def test_failed_cookie_preflight_restores_cycle_state(monkeypatch, tmp_pat
     await coll.run([])
 
     assert (coll._cookies_file, coll._session_cookie, coll._cookie_accounts, coll._use_web) == original
+
+
+def _activity_page_result(page_status: int | None) -> dict:
+    return {
+        "photos": 0,
+        "kudos": 0,
+        "comments": 0,
+        "polyline": False,
+        "streams": 0,
+        "segment_efforts": 0,
+        "page_status": page_status,
+    }
+
+
+def _web_collector_with_pool(monkeypatch):
+    _set_web_env(monkeypatch)
+    coll = StravaCollector()
+    pool = _make_pool()
+    coll.set_pool(pool)
+    coll._build_cookie_jar = MagicMock(return_value={})
+    coll._delay = AsyncMock()
+    coll._fill_segment_endpoints = AsyncMock(return_value=0)
+    return coll, pool
+
+
+@pytest.mark.asyncio
+async def test_scrape_activity_page_reports_non_200_status(monkeypatch):
+    coll, _ = _web_collector_with_pool(monkeypatch)
+    client = _stub_async_client(get_responses=MagicMock(status_code=503, text=""))
+
+    result = await coll._scrape_activity_page(client, 123, "athlete", "Athlete")
+
+    assert result["page_status"] == 503
+
+
+@pytest.mark.asyncio
+async def test_non_200_activity_page_is_not_marked_scraped_and_attempts_increment(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", AsyncMock(return_value=None))
+    pool._conn.fetch = AsyncMock(return_value=[
+        {"platform_activity_id": 123, "platform_athlete_id": "1", "athlete_name": "A"},
+    ])
+    coll._scrape_activity_page = AsyncMock(return_value=_activity_page_result(503))
+
+    await coll._scrape_activity_pages(batch_size=1)
+
+    executed_sql = [call.args[0] for call in pool._conn.execute.await_args_list]
+    assert not any("SET page_scraped_at = NOW()" in sql for sql in executed_sql)
+    attempt_sql = next(sql for sql in executed_sql if "page_scrape" in sql)
+    assert "'attempts'" in attempt_sql
+    assert "COALESCE((metadata->'page_scrape'->>'attempts')::int, 0) + 1" in attempt_sql
+    query = pool._conn.fetch.await_args.args[0]
+    assert "COALESCE((a.metadata->'page_scrape'->>'attempts')::int, 0) < 5" in query
+
+
+@pytest.mark.asyncio
+async def test_200_activity_page_is_marked_scraped(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", AsyncMock(return_value=None))
+    pool._conn.fetch = AsyncMock(return_value=[
+        {"platform_activity_id": 123, "platform_athlete_id": "1", "athlete_name": "A"},
+    ])
+    coll._scrape_activity_page = AsyncMock(return_value=_activity_page_result(200))
+
+    await coll._scrape_activity_pages(batch_size=1)
+
+    executed_sql = [call.args[0] for call in pool._conn.execute.await_args_list]
+    assert any("SET page_scraped_at = NOW()" in sql for sql in executed_sql)
+
+
+@pytest.mark.asyncio
+async def test_429_activity_page_stops_batch_and_records_dynamic_cooldown(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", AsyncMock(return_value=None))
+    pool._conn.fetch = AsyncMock(return_value=[
+        {"platform_activity_id": 123, "platform_athlete_id": "1", "athlete_name": "A"},
+        {"platform_activity_id": 124, "platform_athlete_id": "1", "athlete_name": "A"},
+    ])
+    coll._scrape_activity_page = AsyncMock(return_value=_activity_page_result(429))
+    record_cooldown = AsyncMock(return_value=SimpleNamespace(seconds_remaining=60, streak=1))
+    monkeypatch.setattr(strava_mod, "record_dynamic_cooldown", record_cooldown)
+
+    await coll._scrape_activity_pages(batch_size=2)
+
+    assert coll._scrape_activity_page.await_count == 1
+    record_cooldown.assert_awaited_once()
+    kwargs = record_cooldown.await_args.kwargs
+    assert kwargs["source"] == "strava"
+    assert kwargs["scope"] == "strava_activity_page"
+    assert not any(
+        "SET page_scraped_at = NOW()" in call.args[0]
+        for call in pool._conn.execute.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_backfill_segment_efforts_selects_old_activities_without_efforts_or_marker(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    pool._conn.fetch = AsyncMock(return_value=[])
+
+    await coll._backfill_segment_efforts(batch_size=5)
+
+    query = pool._conn.fetch.await_args.args[0]
+    assert "a.page_scraped_at IS NOT NULL" in query
+    assert "a.page_scraped_at < '2026-12-05 14:00+00'" in query
+    assert "NOT EXISTS" in query
+    assert "strava_segment_efforts" in query
+    assert "e.platform_activity_id = a.platform_activity_id" in query
+    assert "segment_effort_backfill" in query
+    assert "checked_at" in query
+    assert "ORDER BY" in query
+    assert "sa.platform_athlete_id" in query
+    assert "a.start_date DESC" in query
+    assert pool._conn.fetch.await_args.args[1] == 5
+    coll._fill_segment_endpoints.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_backfill_segment_efforts_200_with_zero_efforts_writes_marker(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", AsyncMock(return_value=None))
+    pool._conn.fetch = AsyncMock(return_value=[{"id": "activity-uuid", "platform_activity_id": 123}])
+    coll._store_segment_efforts = AsyncMock(return_value=0)
+
+    response = MagicMock(status_code=200, text="<html></html>")
+    client = _stub_async_client(get_responses=response)
+
+    def fake_client_factory(*args, **kwargs):
+        return client
+
+    monkeypatch.setattr(strava_mod.httpx, "AsyncClient", fake_client_factory)
+
+    await coll._backfill_segment_efforts(batch_size=1)
+
+    coll._store_segment_efforts.assert_awaited_once_with(123, "<html></html>")
+    marker_sql = next(
+        call.args[0]
+        for call in pool._conn.execute.await_args_list
+        if "segment_effort_backfill" in call.args[0]
+    )
+    assert "jsonb_set" in marker_sql
+    assert "'checked_at', now()" in marker_sql
+    assert "'efforts'" in marker_sql
+    assert coll._progress_count == 1
+    coll._fill_segment_endpoints.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_backfill_segment_efforts_429_stops_and_records_dynamic_cooldown(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", AsyncMock(return_value=None))
+    pool._conn.fetch = AsyncMock(return_value=[
+        {"id": "1", "platform_activity_id": 123},
+        {"id": "2", "platform_activity_id": 124},
+    ])
+    coll._store_segment_efforts = AsyncMock(return_value=0)
+    response = MagicMock(status_code=429, text="")
+    client = _stub_async_client(get_responses=response)
+
+    def fake_client_factory(*args, **kwargs):
+        return client
+
+    monkeypatch.setattr(strava_mod.httpx, "AsyncClient", fake_client_factory)
+    record_cooldown = AsyncMock(return_value=SimpleNamespace(seconds_remaining=60, streak=1))
+    monkeypatch.setattr(strava_mod, "record_dynamic_cooldown", record_cooldown)
+
+    await coll._backfill_segment_efforts(batch_size=2)
+
+    assert client.get.await_count == 1
+    coll._store_segment_efforts.assert_not_awaited()
+    record_cooldown.assert_awaited_once()
+    kwargs = record_cooldown.await_args.kwargs
+    assert kwargs["source"] == "strava"
+    assert kwargs["scope"] == "strava_activity_page"
+
+
+@pytest.mark.asyncio
+async def test_backfill_segment_efforts_skips_when_activity_page_cooldown_active(monkeypatch):
+    coll, pool = _web_collector_with_pool(monkeypatch)
+    pool._conn.fetch = AsyncMock(return_value=[])
+    get_cooldown = AsyncMock(return_value=SimpleNamespace(active=True, seconds_remaining=60))
+    monkeypatch.setattr(strava_mod, "get_dynamic_cooldown", get_cooldown)
+
+    await coll._backfill_segment_efforts(batch_size=1)
+
+    pool._conn.fetch.assert_not_awaited()
+    kwargs = get_cooldown.await_args.kwargs
+    assert kwargs["source"] == "strava"
+    assert kwargs["scope"] == "strava_activity_page"
+
+
+@pytest.mark.asyncio
+async def test_collect_runs_segment_effort_backfill_after_page_scrape(monkeypatch):
+    coll, _ = _web_collector_with_pool(monkeypatch)
+    monkeypatch.setenv("STRAVA_SPIDER_ENABLED", "false")
+    monkeypatch.setenv("STRAVA_FOLLOW_SCRAPE_ENABLED", "false")
+    monkeypatch.setenv("STRAVA_GPS_BACKFILL_FIRST", "false")
+    monkeypatch.setenv("STRAVA_PHOTO_BACKFILL_FIRST", "false")
+    monkeypatch.setenv("STRAVA_SEGMENT_BACKFILL_ENABLED", "true")
+    monkeypatch.setenv("STRAVA_SEGMENT_BACKFILL_BATCH", "30")
+    coll.checkpoint.save_progress = AsyncMock()
+    coll._repair_existing_gps_stream_routes = AsyncMock()
+    coll._sync_persisted_gps_stream_cooldown = AsyncMock(return_value=False)
+    coll._scrape_activity_pages = AsyncMock(return_value={})
+    coll._backfill_segment_efforts = AsyncMock(return_value=0)
+    coll._backfill_missing_photo_media = AsyncMock(return_value=0)
+    coll._backfill_missing_gps_streams = AsyncMock(return_value=0)
+    coll._enrich_athlete_names = AsyncMock(return_value=0)
+
+    await coll.collect([])
+
+    coll._scrape_activity_pages.assert_awaited_once()
+    coll._backfill_segment_efforts.assert_awaited_once_with(batch_size=30)

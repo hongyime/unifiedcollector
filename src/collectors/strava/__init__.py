@@ -1022,6 +1022,12 @@ class StravaCollector(BaseCollector):
             await self._scrape_activity_pages(batch_size=page_batch)
         except Exception as e:
             logger.warning("strava: activity page scraping failed: %s", e)
+        if os.getenv("STRAVA_SEGMENT_BACKFILL_ENABLED", "true").lower() == "true":
+            try:
+                segment_batch = int(os.getenv("STRAVA_SEGMENT_BACKFILL_BATCH", "30"))
+                await self._backfill_segment_efforts(batch_size=segment_batch)
+            except Exception as e:
+                logger.warning("strava: segment effort backfill failed: %s", e)
         try:
             photo_batch = int(os.getenv("STRAVA_PHOTO_BACKFILL_BATCH", "25"))
             await self._backfill_missing_photo_media(batch_size=photo_batch)
@@ -3490,7 +3496,7 @@ class StravaCollector(BaseCollector):
         """
         from html import unescape as _unescape
 
-        result = {"photos": 0, "kudos": 0, "comments": 0, "polyline": False, "streams": 0, "segment_efforts": 0}
+        result = {"photos": 0, "kudos": 0, "comments": 0, "polyline": False, "streams": 0, "segment_efforts": 0, "page_status": None}
         url = f"{STRAVA_WEB}/activities/{activity_id}"
         try:
             resp = await client.get(url, headers={
@@ -3501,8 +3507,10 @@ class StravaCollector(BaseCollector):
             logger.debug("strava scrape: fetch %s failed: %s", activity_id, e)
             return result
         if resp.status_code != 200:
+            result["page_status"] = resp.status_code
             return result
 
+        result["page_status"] = 200
         html = resp.text
         props_count = len(re.findall(r"data-react-props='", html))
         logger.info("strava scrape: activity %s status=%d size=%dKB props_blocks=%d",
@@ -3843,17 +3851,115 @@ class StravaCollector(BaseCollector):
 
         return result
 
-    async def _scrape_activity_pages(self, batch_size: int = 25) -> dict:
-        """Scrape activity pages for photos, polylines, kudos, and comments.
+    async def _activity_page_cooling_down(self) -> bool:
+        state = await get_dynamic_cooldown(
+            self.pool,
+            source="strava",
+            scope="strava_activity_page",
+        )
+        return bool(state and state.active)
 
-        Visits individual activity pages that haven't been scraped yet and
-        extracts all available data from each page in a single HTTP request.
-        """
+    async def _record_activity_page_rate_limit(self, activity_id: int) -> None:
+        state = await record_dynamic_cooldown(
+            self.pool,
+            source="strava",
+            scope="strava_activity_page",
+        )
+        logger.warning(
+            "strava: activity %s rate limited; cooling activity pages for %ds (streak=%d)",
+            activity_id,
+            state.seconds_remaining,
+            state.streak,
+        )
+
+    async def _backfill_segment_efforts(self, batch_size: int = 30) -> int:
+        if not self._use_web or not self.pool:
+            return 0
+        if await self._activity_page_cooling_down():
+            return 0
+        jar = self._build_cookie_jar()
+        if jar is None:
+            return 0
+
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT a.id, a.platform_activity_id FROM strava_activities a
+                 JOIN strava_athletes sa ON sa.id = a.athlete_id
+                 WHERE a.page_scraped_at IS NOT NULL
+                   AND a.page_scraped_at < '2026-12-05 14:00+00'
+                   AND NOT EXISTS (SELECT 1 FROM strava_segment_efforts e
+                                    WHERE e.platform_activity_id = a.platform_activity_id)
+                   AND a.metadata->'segment_effort_backfill'->>'checked_at' IS NULL
+                 ORDER BY
+                     CASE WHEN sa.platform_athlete_id = $2 THEN 0 ELSE 1 END,
+                     a.start_date DESC NULLS LAST
+                 LIMIT $1
+            """, batch_size, int(self._my_athlete_id) if self._my_athlete_id else 0)
+
+        if not rows:
+            try:
+                await self._fill_segment_endpoints()
+            except Exception as e:
+                logger.warning("strava: segment endpoint fill failed: %s", e)
+            return 0
+
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+        done = 0
+        async with httpx.AsyncClient(
+            timeout=30, cookies=jar, follow_redirects=True,
+            headers={"User-Agent": ua}
+        ) as client:
+            for row in rows:
+                if self._stop.is_set():
+                    break
+                aid = int(row["platform_activity_id"])
+                resp = await client.get(
+                    f"{STRAVA_WEB}/activities/{aid}",
+                    headers={
+                        "User-Agent": ua,
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                if resp.status_code == 429:
+                    await self._record_activity_page_rate_limit(aid)
+                    break
+                if resp.status_code == 200:
+                    efforts = await self._store_segment_efforts(aid, resp.text)
+                    async with self.pool.acquire() as conn:
+                        await conn.execute("""
+                            UPDATE strava_activities
+                            SET metadata = jsonb_set(
+                                COALESCE(metadata, '{}'::jsonb),
+                                '{segment_effort_backfill}',
+                                jsonb_build_object('checked_at', now(), 'efforts', $2::int),
+                                true
+                            )
+                            WHERE platform_activity_id = $1
+                        """, aid, efforts)
+                self._progress_count += 1
+                done += 1
+                if self._stop.is_set():
+                    break
+                await self._delay(4.0, 8.0)
+
+        try:
+            await self._fill_segment_endpoints()
+        except Exception as e:
+            logger.warning("strava: segment endpoint fill failed: %s", e)
+        return done
+
+    async def _scrape_activity_pages(self, batch_size: int = 25) -> dict:
+        """Scrape activity pages for photos, polylines, kudos, and comments."""
         if not self._use_web or not self.pool:
             return {"photos": 0, "kudos": 0, "comments": 0, "polylines": 0}
         jar = self._build_cookie_jar()
         if jar is None:
             return {"photos": 0, "kudos": 0, "comments": 0, "polylines": 0}
+
+        totals = {"photos": 0, "kudos": 0, "comments": 0, "polylines": 0, "streams": 0}
+        if await self._activity_page_cooling_down():
+            return totals
 
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("""
@@ -3863,13 +3969,13 @@ class StravaCollector(BaseCollector):
                 FROM strava_activities a
                 JOIN strava_athletes sa ON sa.id = a.athlete_id
                 WHERE a.page_scraped_at IS NULL
+                  AND COALESCE((a.metadata->'page_scrape'->>'attempts')::int, 0) < 5
                 ORDER BY
                     CASE WHEN sa.platform_athlete_id = $2 THEN 0 ELSE 1 END,
                     a.start_date DESC NULLS LAST
                 LIMIT $1
             """, batch_size, int(self._my_athlete_id) if self._my_athlete_id else 0)
 
-        totals = {"photos": 0, "kudos": 0, "comments": 0, "polylines": 0, "streams": 0}
         if not rows:
             return totals
 
@@ -3897,16 +4003,36 @@ class StravaCollector(BaseCollector):
                     totals["polylines"] += 1
                 totals["streams"] += r.get("streams", 0)
                 totals["segment_efforts"] = totals.get("segment_efforts", 0) + r.get("segment_efforts", 0)
+                page_status = r.get("page_status")
+                if page_status == 200:
+                    try:
+                        async with self.pool.acquire() as conn:
+                            await conn.execute(
+                                "UPDATE strava_activities SET page_scraped_at = NOW() WHERE platform_activity_id = $1",
+                                aid)
+                    except Exception as e:
+                        logger.warning("strava: failed to mark activity %s page scraped: %s", aid, e)
+                elif page_status == 429:
+                    await self._record_activity_page_rate_limit(int(aid))
+                    break
+                else:
+                    async with self.pool.acquire() as conn:
+                        await conn.execute("""
+                            UPDATE strava_activities
+                            SET metadata = COALESCE(metadata, '{}'::jsonb) ||
+                                jsonb_build_object(
+                                    'page_scrape',
+                                    COALESCE(metadata->'page_scrape', '{}'::jsonb) ||
+                                    jsonb_build_object(
+                                        'attempts',
+                                        COALESCE((metadata->'page_scrape'->>'attempts')::int, 0) + 1
+                                    )
+                                )
+                            WHERE platform_activity_id = $1
+                        """, aid)
                 if self._gps_stream_cooling_down():
                     logger.info("strava: stopping page GPS scrape early due to stream cooldown")
                     break
-                try:
-                    async with self.pool.acquire() as conn:
-                        await conn.execute(
-                            "UPDATE strava_activities SET page_scraped_at = NOW() WHERE platform_activity_id = $1",
-                            aid)
-                except Exception:
-                    pass
         totals["segment_efforts"] = totals.get("segment_efforts", 0)
         try:
             totals["segment_endpoints"] = await self._fill_segment_endpoints()
