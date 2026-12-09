@@ -76,6 +76,12 @@ profile_bio); authors sit ~14 levels deep (scan cap 24 for X).
 
 BY DESIGN / OPERATOR: whatsapp QR re-pair (Bryan handling).
 
+WS1 (2026-12-09, source commit 99e48dfa): Strava backfills pre-12-05
+activities with `segment_effort_backfill`, preserves failed pages, stops on
+429 with `strava_activity_page`, and only stamps `page_scraped_at` on HTTP
+200. Full Strava tests + live checks: +280 efforts, 31 checked markers,
+candidates shrink, no new tracebacks/429s.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
