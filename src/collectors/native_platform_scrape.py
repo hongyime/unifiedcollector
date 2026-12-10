@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 _PLATFORMS = frozenset({"pinterest", "snapchat", "airbnb"})
 _MAX_ATTEMPTS = 8
+_REVISIT_DEFAULTS = {"snapchat": 24}
 _AIRBNB_LISTING_QUEUE_CAP = 10
 _SNAPCHAT_CONTENT_TABLES = {
     "public_story": ("snapchat_stories", "story_id"),
@@ -1096,6 +1097,15 @@ async def claim_native_target(pool: Any, platform: str) -> dict[str, Any] | None
     return dict(row) if row else None
 
 
+def _native_revisit_hours(platform: str) -> int:
+    raw = os.getenv(f"NATIVE_SCRAPE_REVISIT_HOURS_{platform.upper()}", "")
+    try:
+        hours = int(raw) if raw.strip() else _REVISIT_DEFAULTS.get(platform, 12)
+    except (TypeError, ValueError):
+        hours = _REVISIT_DEFAULTS.get(platform, 12)
+    return max(1, min(24 * 30, hours))
+
+
 async def finish_native_target(
     pool: Any,
     platform: str,
@@ -1134,7 +1144,7 @@ async def finish_native_target(
                 """
                 UPDATE browser_native_scrape_queue
                    SET status='completed', attempts=0, last_error=NULL,
-                       next_visit_at=now()+interval '12 hours',
+                       next_visit_at=now()+($4 * interval '1 hour'),
                        claim_expires_at=NULL, last_result_at=now(), updated_at=now()
                  WHERE id=$1 AND platform=$2 AND status='claimed' AND claim_token=$3
                 RETURNING 1
@@ -1142,6 +1152,7 @@ async def finish_native_target(
                 target_id,
                 platform,
                 token,
+                _native_revisit_hours(platform),
             )
         else:
             delay_seconds = (

@@ -16,7 +16,9 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
@@ -25,6 +27,7 @@ from urllib.parse import quote, urljoin, urlparse
 from bs4 import BeautifulSoup
 import httpx
 
+from src.core.dynamic_cooldown import get_dynamic_cooldown, record_dynamic_cooldown
 from src.core.profile_only_collector import ProfileOnlyCollector, ProfileResult
 from src.core.vault import VAULT_ROOT, write_atomic_artifact
 from src.collectors.native_platform_scrape import (
@@ -718,6 +721,7 @@ def _sniff_snap_media(data: bytes) -> tuple[str, str] | None:
 class SnapchatCollector(ProfileOnlyCollector):
     SOURCE_NAME = "snapchat"
     PROFILE_TABLE = "snapchat_profiles"
+    _last_seed_at = 0.0
 
     async def _collect_authenticated_feeds(self) -> int:
         """Seed Discover and Spotlight from the existing Chrome session only."""
@@ -1008,6 +1012,20 @@ class SnapchatCollector(ProfileOnlyCollector):
             logger.info("snapchat: archived %d media item(s)", stored)
         return stored
 
+    @staticmethod
+    def _native_int_env(name: str, default: int) -> int:
+        try:
+            return max(0, int(os.getenv(name, str(default))))
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _native_float_env(name: str, default: float) -> float:
+        try:
+            return max(0.0, float(os.getenv(name, str(default))))
+        except (TypeError, ValueError):
+            return default
+
     async def run_native_cycle(self) -> dict[str, Any]:
         summary: dict[str, Any] = {"processed": 0, "items": 0}
         if os.getenv("SNAPCHAT_NATIVE_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -1027,72 +1045,122 @@ class SnapchatCollector(ProfileOnlyCollector):
         except Exception as exc:
             summary["feed_error"] = type(exc).__name__.lower()
             logger.warning("Snapchat authenticated feeds deferred: %s", summary["feed_error"])
-        await seed_native_targets(self.pool, self.SOURCE_NAME)
-        target = await claim_native_target(self.pool, self.SOURCE_NAME)
-        if target is None:
+
+        now_mono = time.monotonic()
+        if now_mono - float(getattr(self, "_last_seed_at", 0.0) or 0.0) >= 900:
+            await seed_native_targets(self.pool, self.SOURCE_NAME)
+            self._last_seed_at = now_mono
+            summary["seeded"] = 1
+
+        cooldown_state = await get_dynamic_cooldown(
+            self.pool,
+            source="snapchat",
+            scope="snapchat_public",
+        )
+        if cooldown_state and cooldown_state.active:
+            summary["skipped"] = "snapchat_public_cooldown"
             return summary
-        summary["processed"] = 1
-        target_url = str(target["target_url"])
-        username = str(target["username"]) if target.get("username") else None
-        try:
-            target_url, items = await self._scrape_public_items(target_url, username)
-            async with self.pool.acquire() as conn:
-                async with conn.transaction():
-                    for item in items:
-                        content_type = str(item.get("metadata", {}).get("content_type") or "public_story")
-                        table_name, id_column = _snapchat_storage_target(content_type)
-                        await conn.execute(
-                            f"""
-                            INSERT INTO {table_name}
-                                ({id_column},username,title,story_url,media_url,thumbnail_url,
-                                 posted_at,expires_at,collected_at,metadata)
-                            VALUES ($1,$2,$3,$4,$5,$6,$7::text::timestamptz,$8::text::timestamptz,now(),$9::jsonb)
-                            ON CONFLICT ({id_column}) DO UPDATE SET
-                                username=COALESCE(EXCLUDED.username,{table_name}.username),
-                                title=COALESCE(EXCLUDED.title,{table_name}.title),
-                                story_url=EXCLUDED.story_url,
-                                media_url=COALESCE(EXCLUDED.media_url,{table_name}.media_url),
-                                thumbnail_url=COALESCE(EXCLUDED.thumbnail_url,{table_name}.thumbnail_url),
-                                posted_at=COALESCE(EXCLUDED.posted_at,{table_name}.posted_at),
-                                expires_at=COALESCE(EXCLUDED.expires_at,{table_name}.expires_at),
-                                collected_at=now(),metadata={table_name}.metadata||EXCLUDED.metadata
-                            """,
-                            item["id"], item["username"], item["title"], item["url"],
-                            item["media_url"], item["thumbnail_url"], item["posted_at"],
-                            item["expires_at"], json.dumps(item["metadata"]),
-                        )
-            await finish_native_target(
-                self.pool, self.SOURCE_NAME, int(target["id"]),
-                claim_token=target["claim_token"], success=True,
-            )
-            summary["items"] = len(items)
-        except Exception as exc:
-            if str(exc) == "verified_account_excluded":
+
+        per_cycle = self._native_int_env("SNAPCHAT_NATIVE_PROFILES_PER_CYCLE", 8)
+        delay_min = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MIN", 4.0)
+        delay_max = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MAX", 9.0)
+        if delay_max < delay_min:
+            delay_max = delay_min
+        timeout_streak = 0
+        for index in range(per_cycle):
+            if self._stop.is_set():
+                break
+            target = await claim_native_target(self.pool, self.SOURCE_NAME)
+            if target is None:
+                break
+            summary["processed"] += 1
+            target_url = str(target["target_url"])
+            username = str(target["username"]) if target.get("username") else None
+            stop_cycle = False
+            try:
+                target_url, items = await self._scrape_public_items(target_url, username)
+                async with self.pool.acquire() as conn:
+                    async with conn.transaction():
+                        for item in items:
+                            content_type = str(item.get("metadata", {}).get("content_type") or "public_story")
+                            table_name, id_column = _snapchat_storage_target(content_type)
+                            await conn.execute(
+                                f"""
+                                INSERT INTO {table_name}
+                                    ({id_column},username,title,story_url,media_url,thumbnail_url,
+                                     posted_at,expires_at,collected_at,metadata)
+                                VALUES ($1,$2,$3,$4,$5,$6,$7::text::timestamptz,$8::text::timestamptz,now(),$9::jsonb)
+                                ON CONFLICT ({id_column}) DO UPDATE SET
+                                    username=COALESCE(EXCLUDED.username,{table_name}.username),
+                                    title=COALESCE(EXCLUDED.title,{table_name}.title),
+                                    story_url=EXCLUDED.story_url,
+                                    media_url=COALESCE(EXCLUDED.media_url,{table_name}.media_url),
+                                    thumbnail_url=COALESCE(EXCLUDED.thumbnail_url,{table_name}.thumbnail_url),
+                                    posted_at=COALESCE(EXCLUDED.posted_at,{table_name}.posted_at),
+                                    expires_at=COALESCE(EXCLUDED.expires_at,{table_name}.expires_at),
+                                    collected_at=now(),metadata={table_name}.metadata||EXCLUDED.metadata
+                                """,
+                                item["id"], item["username"], item["title"], item["url"],
+                                item["media_url"], item["thumbnail_url"], item["posted_at"],
+                                item["expires_at"], json.dumps(item["metadata"]),
+                            )
                 await finish_native_target(
                     self.pool, self.SOURCE_NAME, int(target["id"]),
                     claim_token=target["claim_token"], success=True,
                 )
-                summary["excluded_verified"] = 1
-                return summary
-            attempts = int(target.get("attempts") or 1)
-            exponential_retry = min(24 * 60 * 60, 15 * 60 * (2 ** min(max(attempts - 1, 0), 6)))
-            retry_after_seconds = getattr(exc, "retry_after_seconds", None)
-            if isinstance(exc, _PublicPageHttpError) and exc.status_code == 429:
-                retry_after_seconds = max(
-                    exponential_retry,
-                    int(retry_after_seconds or 0),
-                )
-            elif retry_after_seconds is None:
-                retry_after_seconds = max(exponential_retry, 2 * 60 * 60)
-            error = str(exc) if str(exc).startswith("public_") else type(exc).__name__.lower()
-            await finish_native_target(
-                self.pool, self.SOURCE_NAME, int(target["id"]),
-                claim_token=target["claim_token"], success=False,
-                error=error,
-                retry_after_seconds=retry_after_seconds,
-            )
-            logger.warning("Snapchat public scrape failed: %s", error)
-            summary["error"] = error
+                summary["items"] += len(items)
+                timeout_streak = 0
+            except Exception as exc:
+                if str(exc) == "verified_account_excluded":
+                    await finish_native_target(
+                        self.pool, self.SOURCE_NAME, int(target["id"]),
+                        claim_token=target["claim_token"], success=True,
+                    )
+                    summary["excluded_verified"] = summary.get("excluded_verified", 0) + 1
+                    timeout_streak = 0
+                else:
+                    attempts = int(target.get("attempts") or 1)
+                    exponential_retry = min(24 * 60 * 60, 15 * 60 * (2 ** min(max(attempts - 1, 0), 6)))
+                    retry_after_seconds = getattr(exc, "retry_after_seconds", None)
+                    if isinstance(exc, _PublicPageHttpError) and exc.status_code == 429:
+                        retry_after_seconds = max(
+                            exponential_retry,
+                            int(retry_after_seconds or 0),
+                        )
+                        state = await record_dynamic_cooldown(
+                            self.pool,
+                            source="snapchat",
+                            scope="snapchat_public",
+                            base_seconds=max(60, int(retry_after_seconds or 0)),
+                        )
+                        logger.warning(
+                            "Snapchat public 429: global cooldown for %ds (streak=%d)",
+                            state.seconds_remaining,
+                            state.streak,
+                        )
+                        stop_cycle = True
+                    elif retry_after_seconds is None:
+                        retry_after_seconds = max(exponential_retry, 2 * 60 * 60)
+                    error = str(exc) if str(exc).startswith("public_") else type(exc).__name__.lower()
+                    await finish_native_target(
+                        self.pool, self.SOURCE_NAME, int(target["id"]),
+                        claim_token=target["claim_token"], success=False,
+                        error=error,
+                        retry_after_seconds=retry_after_seconds,
+                    )
+                    logger.warning("Snapchat public scrape failed: %s", error)
+                    summary["error"] = error
+                    if error == "public_request_timeout":
+                        timeout_streak += 1
+                        summary["timeout_streak"] = timeout_streak
+                        if timeout_streak >= 3:
+                            stop_cycle = True
+                    else:
+                        timeout_streak = 0
+            if stop_cycle or self._stop.is_set():
+                break
+            if index + 1 < per_cycle and delay_max > 0:
+                await asyncio.sleep(random.uniform(delay_min, delay_max))
         return summary
 
     async def _scrape_public_items(

@@ -186,6 +186,32 @@ async def test_claim_issues_unique_token_and_completion_is_cas(_pg_pool):
     assert row["claim_token"] == token
 
 
+async def test_snapchat_completion_uses_24h_revisit_interval(_pg_pool, monkeypatch):
+    pool = _pg_pool
+    monkeypatch.delenv("NATIVE_SCRAPE_REVISIT_HOURS_SNAPCHAT", raising=False)
+    async with pool.acquire() as conn:
+        target_id = await conn.fetchval(
+            """
+            INSERT INTO browser_native_scrape_queue (platform, target_url, username, source)
+            VALUES ('snapchat', 'https://www.snapchat.com/@alice', 'alice', 'followed_handle_candidate')
+            RETURNING id
+            """
+        )
+
+    claim = await claim_native_target(pool, "snapchat")
+    assert claim is not None
+    assert await finish_native_target(
+        pool, "snapchat", target_id, claim_token=claim["claim_token"], success=True,
+    ) is True
+
+    async with pool.acquire() as conn:
+        hours = await conn.fetchval(
+            "SELECT EXTRACT(EPOCH FROM (next_visit_at - last_result_at)) / 3600 FROM browser_native_scrape_queue WHERE id=$1",
+            target_id,
+        )
+    assert 23.9 < float(hours) < 24.1
+
+
 async def test_two_worker_race_only_current_token_completes(_pg_pool):
     pool = _pg_pool
     target_id = await _seed_target(pool)
