@@ -411,10 +411,17 @@ class GithubCollector(BaseCollector):
         self.requests_made = 0
         self._spider_visited: set[str] = set()
         self._db_avatar_ids: set[int] = set()
+        self._commit_buf: list[tuple] = []
+        self._edge_buf: dict[tuple, tuple] = {}
+        self._enqueue_buf: dict[str, tuple[int, str]] = {}
+        self._buffered_progress = 0
 
     def _tick_progress(self, amount: int = 1) -> None:
         """Advance worker liveness for long API/metadata-only crawls."""
         self._progress_count += max(1, int(amount))
+
+    def _tick_buffered_progress(self, amount: int = 1) -> None:
+        self._buffered_progress += max(1, int(amount))
 
     def _owner_accounts(self) -> set[str]:
         raw = os.getenv("GITHUB_OWNER_ACCOUNTS", "").strip()
@@ -1325,11 +1332,14 @@ class GithubCollector(BaseCollector):
         memo[login] = now
         return True
 
-    async def _enqueue_user(self, login: str, priority: int, source: str = "discovered") -> bool:
+    async def _enqueue_user(
+        self, login: str, priority: int, source: str = "discovered", *, buffered: bool = False,
+    ) -> bool:
         """Insert a single user into the legacy spider queue.
 
         Returns True if the row was newly inserted (asyncpg's INSERT command
-        tag ends in '1' on insert, '0' on conflict).
+        tag ends in '1' on insert, '0' on conflict). Buffered mode only
+        validates/dedupes and returns whether a new login entered the buffer.
         """
         login = (login or "").strip().lstrip("@").lower()
         if not self._is_human_login(login):
@@ -1338,6 +1348,14 @@ class GithubCollector(BaseCollector):
         if priority is None:
             return False
         if priority > 1 and await self._spider_pending_over_cap():
+            return False
+        if buffered:
+            existing = self._enqueue_buf.get(login)
+            if existing is None:
+                self._enqueue_buf[login] = (priority, source)
+                return True
+            if priority < existing[0]:
+                self._enqueue_buf[login] = (priority, source)
             return False
         try:
             async with self.pool.acquire() as conn:
@@ -1365,6 +1383,7 @@ class GithubCollector(BaseCollector):
         evidence_id: str | None,
         raw_payload: dict | None = None,
         queue_priority: int = 2,
+        buffered: bool = False,
     ) -> bool:
         source = (source_login or "").strip().lstrip("@").lower()
         target = (target_login or "").strip().lstrip("@").lower()
@@ -1374,6 +1393,30 @@ class GithubCollector(BaseCollector):
         if source.lower() == target.lower():
             return False
         eid = evidence_id or f"{edge_type}:{source}:{target}:{repo_full_name or ''}"
+        bounded_strength = max(0, min(100, int(strength)))
+        payload_json = json.dumps(raw_payload or {}, default=str)
+        if buffered:
+            key = (source, target, repo_key, edge_type, eid)
+            row = (
+                source, target, repo_key, edge_type, bounded_strength,
+                evidence_url, eid, payload_json,
+            )
+            existing = self._edge_buf.get(key)
+            if existing is None:
+                self._edge_buf[key] = row
+            else:
+                merged_strength = max(existing[4], bounded_strength)
+                merged_url = evidence_url if evidence_url is not None else existing[5]
+                merged_payload = payload_json if payload_json != "{}" else existing[7]
+                self._edge_buf[key] = (
+                    source, target, repo_key, edge_type, merged_strength,
+                    merged_url, eid, merged_payload,
+                )
+            if self._enqueue_due(target):
+                await self._enqueue_user(target, queue_priority, source=edge_type, buffered=True)
+            if self._buffered_write_count() >= self._write_batch_size():
+                await self._flush_writes()
+            return True
         try:
             async with self.pool.acquire() as conn:
                 await conn.execute(
@@ -1408,6 +1451,97 @@ class GithubCollector(BaseCollector):
             logger.debug("github edge upsert failed %s -> %s (%s): %s", source, target, edge_type, e)
             return False
 
+    def _write_batch_size(self) -> int:
+        try:
+            return max(1, int(os.getenv("GITHUB_WRITE_BATCH_SIZE", "500")))
+        except (TypeError, ValueError):
+            return 500
+
+    def _buffered_write_count(self) -> int:
+        return len(self._commit_buf) + len(self._edge_buf) + len(self._enqueue_buf)
+
+    async def _flush_writes(self) -> None:
+        if not self._commit_buf and not self._edge_buf and not self._enqueue_buf:
+            return
+        if self.pool is None:
+            return
+        commits = list(self._commit_buf)
+        edges = list(self._edge_buf.values())
+        enqueues = [(login, source, priority) for login, (priority, source) in self._enqueue_buf.items()]
+        progress = int(self._buffered_progress or 0)
+        try:
+            async with self.pool.acquire() as conn:
+                async with conn.transaction():
+                    if commits:
+                        shas = [r[0] for r in commits]
+                        repo_ids = [r[1] for r in commits]
+                        names = [r[2] for r in commits]
+                        emails = [r[3] for r in commits]
+                        logins = [r[4] for r in commits]
+                        messages = [r[5] for r in commits]
+                        dates = [r[6] for r in commits]
+                        await conn.execute(
+                            """
+                            INSERT INTO github_commits (
+                                sha, repo_id, author_name, author_email, author_login,
+                                message, date, collected_at
+                            )
+                            SELECT u.sha, u.repo_id, u.author_name, u.author_email, u.author_login,
+                                   u.message, u.date, NOW()
+                              FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
+                                   AS u(sha, repo_id, author_name, author_email, author_login, message, date)
+                            ON CONFLICT (sha, repo_id) DO NOTHING
+                            """,
+                            shas, repo_ids, names, emails, logins, messages, dates,
+                        )
+                    if edges:
+                        edge_query = """
+                            INSERT INTO github_edges (
+                                source_login, target_login, repo_full_name, edge_type,
+                                strength, evidence_url, evidence_id, raw_payload,
+                                first_seen, last_seen, collected_at
+                            )
+                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW(), NOW(), NOW())
+                            ON CONFLICT (source_login, target_login, repo_full_name, edge_type, evidence_id)
+                            DO UPDATE SET
+                                strength = GREATEST(github_edges.strength, EXCLUDED.strength),
+                                evidence_url = COALESCE(EXCLUDED.evidence_url, github_edges.evidence_url),
+                                raw_payload = COALESCE(EXCLUDED.raw_payload, github_edges.raw_payload),
+                                last_seen = NOW(),
+                                collected_at = NOW()
+                        """
+                        try:
+                            await conn.executemany(edge_query, edges)
+                        except Exception:
+                            logger.debug("github buffered edge batch failed; retrying rows", exc_info=True)
+                            for row in edges:
+                                try:
+                                    await conn.execute(edge_query, *row)
+                                except Exception:
+                                    logger.debug("github buffered edge row failed key=%s", row[0], exc_info=True)
+                    if enqueues:
+                        identifiers = [r[0] for r in enqueues]
+                        sources = [r[1] for r in enqueues]
+                        priorities = [r[2] for r in enqueues]
+                        await conn.execute(
+                            """
+                            INSERT INTO github_spider_queue
+                                (target_type, target_identifier, source, status, priority, collected_at)
+                            SELECT 'user', u.target_identifier, u.source, 'pending', u.priority, NOW()
+                              FROM unnest($1::text[], $2::text[], $3::int[])
+                                   AS u(target_identifier, source, priority)
+                            ON CONFLICT (target_type, target_identifier) DO NOTHING
+                            """,
+                            identifiers, sources, priorities,
+                        )
+        finally:
+            self._commit_buf = []
+            self._edge_buf = {}
+            self._enqueue_buf = {}
+            if progress:
+                self._progress_count += progress
+            self._buffered_progress = 0
+
     async def _record_mentions(
         self,
         *,
@@ -1419,6 +1553,7 @@ class GithubCollector(BaseCollector):
         raw_payload: dict | None,
         texts: tuple[Any, ...],
         strength: int = 55,
+        buffered: bool = False,
     ) -> int:
         count = 0
         for mention in self._extract_mentions(*texts):
@@ -1432,6 +1567,7 @@ class GithubCollector(BaseCollector):
                 evidence_id=f"{evidence_id}:mention:{mention.lower()}",
                 raw_payload=raw_payload,
                 queue_priority=2,
+                buffered=buffered,
             ):
                 count += 1
         return count
@@ -2065,9 +2201,11 @@ class GithubCollector(BaseCollector):
                     evidence_id=f"{username}:{endpoint}:{login}",
                     raw_payload=u,
                     queue_priority=depth,
+                    buffered=True,
                 )
-                if await self._enqueue_user(login, depth, source=endpoint):
+                if await self._enqueue_user(login, depth, source=endpoint, buffered=True):
                     added += 1
+            await self._flush_writes()
         logger.info(
             "Spider neighbors of %s: enqueued %d new at depth %d",
             username, added, depth,
@@ -2279,8 +2417,8 @@ class GithubCollector(BaseCollector):
         *,
         edge_prefix: str = "commit",
     ) -> None:
-        await self._upsert_commit(repo_uuid, commit)
-        self._tick_progress()
+        await self._buffer_commit(repo_uuid, commit)
+        self._buffered_progress += 1
         commit_block = commit.get("commit") or {}
         commit_author = (commit.get("author") or {}).get("login")
         committer = (commit.get("committer") or {}).get("login")
@@ -2297,6 +2435,7 @@ class GithubCollector(BaseCollector):
                 evidence_id=f"{full_name}:{edge_prefix}:{sha}:author",
                 raw_payload={"sha": sha},  # full commit already in github_commits
                 queue_priority=1,
+                buffered=True,
             )
         if self._is_human_login(committer, commit.get("committer")):
             await self._upsert_edge(
@@ -2309,6 +2448,7 @@ class GithubCollector(BaseCollector):
                 evidence_id=f"{full_name}:{edge_prefix}:{sha}:committer",
                 raw_payload={"sha": sha},  # full commit already in github_commits
                 queue_priority=2,
+                buffered=True,
             )
         await self._record_mentions(
             source_login=commit_author or committer or repo_owner,
@@ -2319,9 +2459,21 @@ class GithubCollector(BaseCollector):
             evidence_id=f"{full_name}:{edge_prefix}:{sha}",
             raw_payload={"sha": sha},  # full commit already in github_commits
             texts=(commit_block.get("message"),),
+            buffered=True,
         )
+        if self._buffered_write_count() >= self._write_batch_size():
+            await self._flush_writes()
 
     async def _collect_repo_content(
+        self, client: httpx.AsyncClient, full_name: str, uid: str, login: str,
+        repo_pid: int | None = None,
+    ):
+        try:
+            await self._collect_repo_content_inner(client, full_name, uid, login, repo_pid=repo_pid)
+        finally:
+            await self._flush_writes()
+
+    async def _collect_repo_content_inner(
         self, client: httpx.AsyncClient, full_name: str, uid: str, login: str,
         repo_pid: int | None = None,
     ):
@@ -2397,6 +2549,7 @@ class GithubCollector(BaseCollector):
         )
         for c in commits:
             await self._store_commit_and_edges(repo_uuid, full_name, repo_owner, c)
+        await self._flush_writes()
 
         if collect_branch_commits:
             branches = await self._paginate(
@@ -2421,6 +2574,7 @@ class GithubCollector(BaseCollector):
                         c,
                         edge_prefix="branch_commit",
                     )
+                await self._flush_writes()
 
         # 3. Issues and PRs (unbounded when GITHUB_MAX_ISSUES_PER_REPO=0/unset)
         issues = (
@@ -2737,9 +2891,11 @@ class GithubCollector(BaseCollector):
                     evidence_id=f"{full_name}:{edge_type}:{login}",
                     raw_payload=row,
                     queue_priority=3,
+                    buffered=True,
                 )
-                self._tick_progress()
+                self._buffered_progress += 1
                 counts[edge_type] += 1
+            await self._flush_writes()
         return counts
 
     # ---- DB upserts -----------------------------------------------------
@@ -2855,6 +3011,21 @@ class GithubCollector(BaseCollector):
                 "ON CONFLICT (repo_id, sha) DO UPDATE SET collected_at = NOW()",
                 repo_uuid, content, sha, size,
             )
+
+    async def _buffer_commit(self, repo_id, commit: dict) -> None:
+        c = commit.get("commit") or {}
+        author = c.get("author") or {}
+        gh_author = commit.get("author") or {}
+        email = author.get("email")
+        self._commit_buf.append((
+            commit.get("sha"),
+            repo_id,
+            author.get("name"),
+            None if (email or "").endswith("noreply.github.com") else email,
+            gh_author.get("login"),
+            c.get("message"),
+            _parse_iso(author.get("date")),
+        ))
 
     async def _upsert_commit(self, repo_id, commit: dict):
         # GitHub returns null for "commit", "commit.author", and top-level

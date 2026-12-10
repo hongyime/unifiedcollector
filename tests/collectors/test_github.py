@@ -61,9 +61,16 @@ def _make_pool() -> MagicMock:
     """
     conn = MagicMock()
     conn.execute = AsyncMock(return_value="INSERT 0 1")
+    conn.executemany = AsyncMock(return_value=None)
     conn.fetch = AsyncMock(return_value=[])
     conn.fetchval = AsyncMock(return_value=0)
     conn.fetchrow = AsyncMock(return_value=None)
+
+    @asynccontextmanager
+    async def _transaction():
+        yield
+
+    conn.transaction = MagicMock(side_effect=lambda: _transaction())
 
     @asynccontextmanager
     async def _acquire():
@@ -1340,3 +1347,119 @@ def test_commit_edges_do_not_copy_the_full_commit_payload():
     src = inspect.getsource(GithubCollector._store_commit_and_edges)
     assert "raw_payload=commit" not in src
     assert 'raw_payload={"sha": sha}' in src
+
+
+def _commit_payload(i, author="alice", committer="bob", message="work"):
+    return {
+        "sha": f"{i:040d}",
+        "html_url": f"https://github.com/owner/repo/commit/{i:040d}",
+        "author": {"login": author, "type": "User"},
+        "committer": {"login": committer, "type": "User"},
+        "commit": {
+            "message": message,
+            "author": {"name": author, "email": f"{author}@example.test", "date": "2026-12-01T00:00:00Z"},
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_buffered_commit_edges_flush_as_batches(monkeypatch):
+    monkeypatch.setenv("GITHUB_WRITE_BATCH_SIZE", "500")
+    coll = _new_collector(monkeypatch)
+    coll._progress_count = 0
+    repo_uuid = uuid4()
+
+    for i in range(5):
+        await coll._store_commit_and_edges(repo_uuid, "owner/repo", "owner", _commit_payload(i))
+
+    await coll._flush_writes()
+
+    conn = coll.pool._conn
+    commit_calls = [c for c in conn.execute.await_args_list if "INSERT INTO github_commits" in c.args[0]]
+    assert len(commit_calls) == 1
+    edge_calls = [c for c in conn.executemany.await_args_list if "INSERT INTO github_edges" in c.args[0]]
+    assert len(edge_calls) == 1
+    edge_rows = edge_calls[0].args[1]
+    assert len(edge_rows) == 10
+    queue_calls = [c for c in conn.execute.await_args_list if "INSERT INTO github_spider_queue" in c.args[0] or "github_spider_queue" in c.args[0]]
+    assert len(queue_calls) == 1
+    assert coll._progress_count == 5
+    assert conn.execute.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_buffered_duplicate_edge_keys_merge_max_strength(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    repo_uuid = uuid4()
+    await coll._store_commit_and_edges(repo_uuid, "owner/repo", "owner", _commit_payload(1))
+    await coll._store_commit_and_edges(repo_uuid, "owner/repo", "owner", _commit_payload(1, author="alice"))
+
+    await coll._flush_writes()
+
+    conn = coll.pool._conn
+    edge_rows = next(c.args[1] for c in conn.executemany.await_args_list if "INSERT INTO github_edges" in c.args[0])
+    author_rows = [r for r in edge_rows if r[3] == "commit_author"]
+    assert len(author_rows) == 1
+    assert author_rows[0][4] == 80
+
+
+@pytest.mark.asyncio
+async def test_buffered_edges_respect_depth_and_pending_cap_at_buffer_time(monkeypatch):
+    monkeypatch.setenv("GITHUB_SPIDER_MAX_PENDING", "100")
+    coll = _new_collector(monkeypatch)
+    conn = coll.pool._conn
+    conn.fetchval = AsyncMock(return_value=100)
+    repo_uuid = uuid4()
+    token = github_mod._SPIDER_ROW_DEPTH.set(3)
+    try:
+        await coll._store_commit_and_edges(repo_uuid, "owner/repo", "owner", _commit_payload(1))
+    finally:
+        github_mod._SPIDER_ROW_DEPTH.reset(token)
+
+    await coll._flush_writes()
+
+    queue_calls = [c for c in conn.execute.await_args_list if "github_spider_queue" in c.args[0]]
+    assert queue_calls == []
+
+
+@pytest.mark.asyncio
+async def test_repo_content_flushes_buffered_writes_in_finally_on_exception(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    repo_uuid = uuid4()
+    coll.pool._conn.fetchrow = AsyncMock(return_value={"id": repo_uuid})
+    coll._api_get = AsyncMock(return_value=None)
+
+    async def _paginate(client, url, max_items=None):
+        if "/commits" in url and "sha=" not in url:
+            return [_commit_payload(1)]
+        if "/issues" in url:
+            return [{"id": 1, "number": 2, "title": "t", "body": "b", "state": "open", "comments": 0}]
+        return []
+
+    coll._paginate = AsyncMock(side_effect=_paginate)
+    coll._upsert_issue = AsyncMock(side_effect=RuntimeError("issue boom"))
+
+    with pytest.raises(RuntimeError, match="issue boom"):
+        await coll._collect_repo_content(object(), "owner/repo", "1", "owner", repo_pid=123)
+
+    conn = coll.pool._conn
+    assert conn.executemany.await_count >= 1
+    assert coll._edge_buf == {}
+    assert coll._commit_buf == []
+
+
+@pytest.mark.asyncio
+async def test_weak_fanout_and_neighbors_use_buffered_flush(monkeypatch):
+    coll = _new_collector(monkeypatch)
+    coll._paginate = AsyncMock(return_value=[
+        {"login": "alice", "type": "User"},
+        {"login": "bob", "type": "User"},
+    ])
+
+    await coll._collect_weak_repo_fanout(object(), "owner/repo", "owner", 2)
+    await coll._enqueue_neighbors(object(), "owner", 1)
+
+    conn = coll.pool._conn
+    edge_calls = [c for c in conn.executemany.await_args_list if "INSERT INTO github_edges" in c.args[0]]
+    assert edge_calls
+    assert conn.executemany.await_count >= 2
