@@ -88,6 +88,14 @@ persisted `transcripts` dynamic cooldown, stop that pass, and let comments
 run. Full YouTube tests; live 429 produced one `rate_limited` row, one
 transcripts rate-limit event, blocked cursor, transcripts 4->5/6h.
 
+WS3 (2026-12-09, source commit e2451f48): TikTok comments page up to
+100/video, fetch one page for top 3 parents with replies, preserve
+`parent_comment_id` through bridge upserts, track dwell in
+`chrome.storage.local`, and use real video authors. Live shape validated
+via CDP; extension + bridge tests pass; natural reply-row evidence still
+pending at state time because TikTok comment cadence/dedupe had produced
+no reply rows yet, while posts/heartbeats flowed.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
