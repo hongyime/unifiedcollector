@@ -103,6 +103,13 @@ records `snapchat_public` cooldown, throttles seeding to 15m, and uses
 `processed: 8` and completions rose 49->91 in the trailing hour with no
 429/tracebacks in the checked window.
 
+WS5 (2026-12-09, source commit a1c6a718): GitHub buffers commits, edges,
+and enqueues; dedupes edges/enqueues; flushes in one transaction with
+edge fallback; flushes repo content finally and after branches; Phase 2
+buffers weak fanout and neighbors. Full GitHub tests pass; live flush
+probe inserted a commit (`commit_before=0 commit_after=1 progress=1`) and
+real spider cycles continued with no buffered-edge/traceback lines.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
