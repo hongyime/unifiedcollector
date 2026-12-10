@@ -96,6 +96,13 @@ via CDP; extension + bridge tests pass; natural reply-row evidence still
 pending at state time because TikTok comment cadence/dedupe had produced
 no reply rows yet, while posts/heartbeats flowed.
 
+WS4 (2026-12-09, source commit 90ef395d): Snapchat claims/finishes up to
+8 profiles per cycle sequentially, paces 4-9s, stops on 429 or 3 timeouts,
+records `snapchat_public` cooldown, throttles seeding to 15m, and uses
+24h Snapchat revisit. Relevant native tests pass; live cycles log
+`processed: 8` and completions rose 49->91 in the trailing hour with no
+429/tracebacks in the checked window.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
