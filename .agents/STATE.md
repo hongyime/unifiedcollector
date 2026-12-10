@@ -92,9 +92,9 @@ WS3 (2026-12-09, source commit e2451f48): TikTok comments page up to
 100/video, fetch one page for top 3 parents with replies, preserve
 `parent_comment_id` through bridge upserts, track dwell in
 `chrome.storage.local`, and use real video authors. Live shape validated
-via CDP; extension + bridge tests pass; natural reply-row evidence still
-pending at state time because TikTok comment cadence/dedupe had produced
-no reply rows yet, while posts/heartbeats flowed.
+via CDP; extension + bridge tests pass; final live re-read at
+2026-12-10 01:35 UTC showed 7 `parent_comment_id` rows and 23 TikTok
+comments in 6h.
 
 WS4 (2026-12-09, source commit 90ef395d): Snapchat claims/finishes up to
 8 profiles per cycle sequentially, paces 4-9s, stops on 429 or 3 timeouts,
