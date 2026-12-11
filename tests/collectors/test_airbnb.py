@@ -23,6 +23,18 @@ def test_airbnb_error_code_keeps_safe_runtime_codes_without_leaking_messages():
     assert airbnb_mod._airbnb_error_code(airbnb_mod._AirbnbPublicHttpError(429)) == "public_http_429"
 
 
+def test_airbnb_photo_helpers_gate_hosts_and_name_content_ids():
+    assert airbnb_mod._airbnb_photo_ext(b"\xff\xd8\xff\xe0data") == "jpg"
+    assert airbnb_mod._airbnb_photo_ext(b"\x89PNG\r\n\x1a\ndata") == "png"
+    assert airbnb_mod._airbnb_photo_ext(b"not an image") is None
+    assert airbnb_mod._airbnb_allowed_photo_url("https://a0.muscache.com/pictures/x.jpg")
+    assert not airbnb_mod._airbnb_allowed_photo_url("https://example.com/x.jpg")
+    assert not airbnb_mod._airbnb_allowed_photo_url("http://a0.muscache.com/x.jpg")
+    cid = airbnb_mod._airbnb_photo_content_id("123", "https://a0.muscache.com/pictures/x.jpg")
+    assert cid.startswith("123_") and len(cid) == 16
+    assert cid == airbnb_mod._airbnb_photo_content_id("123", "https://a0.muscache.com/pictures/x.jpg")
+
+
 @pytest.mark.asyncio
 async def test_airbnb_public_api_key_follows_allowlisted_domain_handoff(monkeypatch):
     monkeypatch.delenv("AIRBNB_PUBLIC_API_KEY", raising=False)

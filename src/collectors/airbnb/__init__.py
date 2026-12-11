@@ -14,6 +14,7 @@ Source: tools.myosint.training "Airbnb User Bookmarklet".
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from src.core.profile_only_collector import ProfileOnlyCollector, ProfileResult
+from src.core.vault import VAULT_ROOT, write_atomic_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +98,29 @@ def _airbnb_error_code(exc: Exception) -> str:
         return f"public_http_{exc.status_code}"
     message = str(exc)
     return message if message in _AIRBNB_SAFE_ERROR_CODES else type(exc).__name__.lower()
+
+
+def _airbnb_photo_ext(data: bytes) -> str | None:
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:6] in {b"GIF87a", b"GIF89a"}:
+        return "gif"
+    return None
+
+
+def _airbnb_allowed_photo_url(url: Any) -> bool:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return host == "muscache.com" or host.endswith(".muscache.com")
+
+
+def _airbnb_photo_content_id(listing_id: str, url: str) -> str:
+    return f"{listing_id}_{hashlib.sha1(url.encode()).hexdigest()[:12]}"
 
 
 def _retry_after_seconds(value: Any, *, now: datetime | None = None) -> int | None:
@@ -1335,10 +1360,215 @@ class AirbnbCollector(ProfileOnlyCollector):
                     logger.info("Airbnb reviews unavailable (HTTP 400); retaining listing")
         return listing, reviews, availability
 
+    async def _store_remote_photo(
+        self, *, entity_id: str, entity_name: str, content_type: str,
+        content_id: str, url: str, source_url: str | None,
+    ) -> bool:
+        source_url = source_url or url
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Referer": "https://www.airbnb.com/",
+        }
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code != 200:
+                return False
+            data = resp.content
+        ext = _airbnb_photo_ext(data)
+        if ext is None:
+            return False
+        filename = self.build_filename(entity_id, entity_name, content_type, content_id, extension=ext)
+        meta = {
+            "entity_id": entity_id,
+            "entity_name": entity_name,
+            "content_type": content_type,
+            "content_id": content_id,
+            "request_url": url,
+            "rebuild_target_tables": ["media_items", "airbnb_listings"],
+        }
+        artifact = write_atomic_artifact(
+            source=self.SOURCE_NAME,
+            artifact_id=content_id,
+            artifact_kind="media_blob",
+            data=data,
+            extension=ext,
+            metadata={**meta, "filename": filename, "source_url": source_url},
+            root=VAULT_ROOT,
+        )
+        if not artifact.path:
+            raise RuntimeError(artifact.error or "vault_artifact_write_failed")
+        meta["vault_artifact"] = {
+            "ok": artifact.ok,
+            "partial": artifact.partial,
+            "path": artifact.relative_path,
+            "blob_path": artifact.blob_relative_path,
+            "sidecar_path": artifact.sidecar.relative_path if artifact.sidecar else None,
+            "duplicate_blob": artifact.duplicate_blob,
+            "error": artifact.error,
+        }
+        return await self.insert_media_item(
+            entity_id=entity_id,
+            entity_name=entity_name,
+            content_type=content_type,
+            content_id=content_id,
+            filename=filename,
+            file_path=str(artifact.path),
+            file_size=artifact.file_size,
+            sha256=artifact.sha256,
+            source_url=source_url,
+            metadata=meta,
+            kind="post",
+            collection_surface="native",
+        )
+
+    async def _download_listing_media(self, listing: dict[str, Any], *, limit: int = 10) -> int:
+        listing_id = str(listing.get("listing_id") or "")
+        if not listing_id or self.pool is None:
+            return 0
+        urls: list[str] = []
+        for photo in listing.get("photos") or []:
+            url = photo.get("url") if isinstance(photo, dict) else None
+            if url and url not in urls:
+                urls.append(url)
+        main_url = listing.get("image_url")
+        if main_url and main_url not in urls:
+            urls.append(main_url)
+        async with self.pool.acquire() as conn:
+            existing_rows = await conn.fetch(
+                "SELECT content_id FROM media_items WHERE source = 'airbnb' AND content_id LIKE $1",
+                f"{listing_id}_%",
+            )
+        existing = {str(row["content_id"]) for row in existing_rows}
+        entity_name = str(listing.get("title") or listing.get("host_name") or listing_id)[:255]
+        stored = 0
+        for url in urls:
+            if stored >= limit:
+                break
+            if not _airbnb_allowed_photo_url(url):
+                continue
+            content_id = _airbnb_photo_content_id(listing_id, url)
+            if content_id in existing:
+                continue
+            try:
+                if await self._store_remote_photo(
+                    entity_id=listing_id,
+                    entity_name=entity_name,
+                    content_type="photo",
+                    content_id=content_id,
+                    url=url,
+                    source_url=listing.get("url"),
+                ):
+                    stored += 1
+            except Exception as exc:
+                logger.warning("Airbnb listing photo download failed %s: %s", content_id, exc)
+        if stored:
+            logger.info("Airbnb listing media downloaded: %d/%d", stored, len(urls))
+        return stored
+
+    async def _download_pending_listing_media(self, *, max_photos: int = 10) -> int:
+        if self.pool is None:
+            return 0
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT listing_id, title, listing_url AS url, host_name, image_url, photos
+                FROM airbnb_listings
+                WHERE jsonb_typeof(photos) = 'array' AND jsonb_array_length(photos) > 0
+                ORDER BY collected_at DESC NULLS LAST
+                LIMIT 5
+                """
+            )
+        stored = 0
+        for row in rows:
+            if stored >= max_photos:
+                break
+            photos = row["photos"]
+            if isinstance(photos, str):
+                try:
+                    photos = json.loads(photos)
+                except ValueError:
+                    photos = []
+            stored += await self._download_listing_media(
+                {
+                    "listing_id": row["listing_id"],
+                    "title": row["title"],
+                    "url": row["url"],
+                    "host_name": row["host_name"],
+                    "image_url": row["image_url"],
+                    "photos": photos if isinstance(photos, list) else [],
+                },
+                limit=max_photos - stored,
+            )
+        return stored
+
+    async def _download_host_avatar(
+        self, host_id: Any, avatar_url: Any, display_name: Any, profile_url: Any = None,
+    ) -> bool:
+        if not host_id or not _airbnb_allowed_photo_url(avatar_url):
+            return False
+        from src.core.profile_photo_tracker import ProfilePhotoTracker
+
+        tracker = getattr(self, "_photo_tracker", None)
+        if tracker is None:
+            tracker = ProfilePhotoTracker(self.pool)
+            self._photo_tracker = tracker
+        dest_dir = self.media_dir / "profiles"
+        changed, path = await tracker.check_and_download(
+            str(avatar_url), str(host_id), "airbnb", dest_dir,
+        )
+        if not (changed and path):
+            return False
+        await self.insert_media_item(
+            entity_id=str(host_id),
+            entity_name=str(display_name or host_id)[:255],
+            content_type="profile_photo",
+            content_id=f"profile_{host_id}",
+            filename=path.name,
+            file_path=str(path),
+            file_size=path.stat().st_size,
+            sha256=self.sha256_bytes(path.read_bytes()),
+            source_url=str(profile_url) if profile_url else str(avatar_url),
+            metadata={"vault_artifact": tracker.last_artifact_metadata() or {}},
+            collection_surface="native",
+        )
+        return True
+
+    async def _download_pending_host_avatars(self, *, limit: int = 5) -> int:
+        if self.pool is None:
+            return 0
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT host_id, display_name, avatar_url, profile_url
+                FROM airbnb_hosts
+                WHERE avatar_url LIKE 'https://%.muscache.com/%'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_items mi
+                      WHERE mi.source = 'airbnb'
+                        AND mi.content_type = 'profile_photo'
+                        AND mi.content_id = 'profile_' || airbnb_hosts.host_id::text
+                  )
+                ORDER BY collected_at DESC NULLS LAST
+                LIMIT $1
+                """,
+                limit,
+            )
+        stored = 0
+        for row in rows:
+            try:
+                if await self._download_host_avatar(
+                    row["host_id"], row["avatar_url"], row["display_name"], row["profile_url"],
+                ):
+                    stored += 1
+            except Exception as exc:
+                logger.warning("Airbnb host avatar download failed %s: %s", row["host_id"], exc)
+        return stored
+
     async def run_native_cycle(self) -> dict[str, Any]:
         summary: dict[str, Any] = {
             "processed": 0, "listings": 0, "hosts": 0, "reviews": 0,
-            "availability_days": 0,
+            "availability_days": 0, "media_downloaded": 0,
         }
         if os.getenv("AIRBNB_NATIVE_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
             summary["skipped"] = "disabled"
@@ -1356,6 +1586,11 @@ class AirbnbCollector(ProfileOnlyCollector):
         await seed_native_targets(self.pool, self.SOURCE_NAME)
         target = await claim_native_target(self.pool, self.SOURCE_NAME)
         if target is None:
+            try:
+                summary["media_downloaded"] = await self._download_pending_listing_media()
+                summary["media_downloaded"] += await self._download_pending_host_avatars()
+            except Exception as exc:
+                logger.warning("Airbnb pending media download failed: %s", exc)
             return summary
         summary["processed"] = 1
         try:
@@ -1396,6 +1631,13 @@ class AirbnbCollector(ProfileOnlyCollector):
                     claim_token=target["claim_token"], success=True,
                 )
                 summary["hosts"] = 1
+                try:
+                    if await self._download_host_avatar(
+                        host["host_id"], host["avatar_url"], host["display_name"], host["profile_url"],
+                    ):
+                        summary["media_downloaded"] = 1
+                except Exception as exc:
+                    logger.warning("Airbnb host avatar download failed %s: %s", host["host_id"], exc)
                 return summary
 
             listing, reviews, availability = await self._fetch_listing_data(target_value)
@@ -1504,6 +1746,19 @@ class AirbnbCollector(ProfileOnlyCollector):
                 reviews=len(reviews),
                 availability_days=len(availability),
             )
+            try:
+                summary["media_downloaded"] += await self._download_listing_media(listing)
+            except Exception as exc:
+                logger.warning("Airbnb listing media download failed %s: %s", listing["listing_id"], exc)
+            if listing["host_id"]:
+                try:
+                    if await self._download_host_avatar(
+                        listing["host_id"], listing["host_avatar_url"],
+                        listing["host_name"], listing["host_profile_url"],
+                    ):
+                        summary["media_downloaded"] += 1
+                except Exception as exc:
+                    logger.warning("Airbnb host avatar download failed %s: %s", listing["host_id"], exc)
         except Exception as exc:
             if isinstance(exc, _AirbnbPublicHttpError) and exc.status_code == 400:
                 await finish_native_target(
