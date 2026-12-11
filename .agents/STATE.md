@@ -147,6 +147,19 @@ followers/following all fresh; profile photos were the one URL-only gap (now
 fixed). WhatsApp still awaiting operator QR re-pair (both bridges
 awaiting_scan, no media since 2026-11-09).
 
+ROUND 8 (2026-12-11): Instagram tagged_in triage complete. Forward path
+(already live from b49e2f04) verified on both GraphQL and REST paths:
+217 rows / 16 tagged accounts / 95 taggers, all with platform_post_id,
+0 duplicate triples. Fixes: self-pairs (tagger == tagged) now skipped in
+extension addTaggedIn and save_ig_tagged_in (6 existing self-loop rows
+deleted); rows missing tagger_user_id now dropped at ingest (NULL would
+defeat the unique key). Backfill: new bounded PASS 3 sweep in the IG
+cycle — 3 not-yet-deep-scanned tracked profiles/cycle, tagged-only (no
+media re-download), resumable via chrome.storage.local cursor
+(uc_ig_tagged_backfill_done, also marked by PASS 2 deep visits), same
+15s pacing + WallError throttle as PASS 2. Backfill universe: 762
+profiles have tagged media but only 16 accounts had pairs pre-sweep.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
