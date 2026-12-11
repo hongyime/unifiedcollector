@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -17,6 +19,7 @@ from src.core.bluesky_stream_canary import (
     run_bluesky_stream_canary,
 )
 from src.core.profile_only_collector import ProfileOnlyCollector, ProfileResult
+from src.core.vault import VAULT_ROOT, write_atomic_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,61 @@ def _parse_indexed_at(value: object) -> datetime | None:
     return parsed
 
 
+def _bluesky_allowed_media_url(url: Any) -> bool:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return host == "bsky.app" or host.endswith(".bsky.app")
+
+
+def _bluesky_photo_ext(data: bytes) -> str | None:
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:6] in {b"GIF87a", b"GIF89a"}:
+        return "gif"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in {b"avif", b"avis"}:
+        return "avif"
+    return None
+
+
+def _bluesky_post_images(payload: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not isinstance(payload, dict):
+        return out
+    for item in payload.get("feed") or []:
+        if not isinstance(item, dict):
+            continue
+        post = item.get("post") or {}
+        embed = post.get("embed") or {}
+        images = embed.get("images") or []
+        if not images and isinstance(embed.get("media"), dict):
+            images = embed["media"].get("images") or []
+        author = post.get("author") or {}
+        uri = str(post.get("uri") or "")
+        rkey = uri.rsplit("/", 1)[-1] if uri else ""
+        handle = str(author.get("handle") or "")
+        for idx, image in enumerate(images):
+            if not isinstance(image, dict):
+                continue
+            url = image.get("fullsize") or image.get("thumb")
+            if not url:
+                continue
+            out.append({
+                "cid": str(post.get("cid") or ""),
+                "index": idx,
+                "url": str(url),
+                "alt": str(image.get("alt") or ""),
+                "handle": handle,
+                "did": str(author.get("did") or ""),
+                "post_url": f"https://bsky.app/profile/{handle}/post/{rkey}" if handle and rkey else None,
+            })
+    return out
+
+
 class BlueskyCollector(ProfileOnlyCollector):
     SOURCE_NAME = "bluesky"
     PROFILE_TABLE = "bluesky_profiles"
@@ -45,8 +103,14 @@ class BlueskyCollector(ProfileOnlyCollector):
         canary = await run_bluesky_stream_canary(self.pool)
         stream = await run_bluesky_profile_change_stream(self.pool)
         dids = stream.get("profile_dids") or []
-        if not dids or self.pool is None:
+        if self.pool is None:
             return {"processed": 0, "canary": canary, "stream": stream}
+        if not dids:
+            avatars = await self._download_pending_avatars()
+            return {
+                "processed": 0, "canary": canary, "stream": stream,
+                "avatars_backfilled": avatars,
+            }
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 """
@@ -67,7 +131,202 @@ class BlueskyCollector(ProfileOnlyCollector):
             if result.exists and not result.error:
                 await self._upsert_profile(username, result)
                 refreshed += 1
-        return {"processed": refreshed, "canary": canary, "stream": stream}
+        media_downloaded = 0
+        for did in dids:
+            if did not in tracked or media_downloaded >= 10:
+                continue
+            try:
+                media_downloaded += await self._download_author_post_images(
+                    did, limit=10 - media_downloaded,
+                )
+            except Exception as exc:
+                logger.warning("Bluesky author post images failed %s: %s", did, exc)
+        return {
+            "processed": refreshed, "canary": canary, "stream": stream,
+            "media_downloaded": media_downloaded,
+        }
+
+    async def _upsert_profile(self, username: str, result: ProfileResult) -> None:
+        await super()._upsert_profile(username, result)
+        try:
+            await self._download_avatar(
+                entity_id=str(result.fields.get("did") or username),
+                entity_name=username,
+                avatar_url=result.fields.get("avatar_url"),
+                source_url=f"https://bsky.app/profile/{username}",
+            )
+        except Exception as exc:
+            logger.warning("Bluesky avatar download failed %s: %s", username, exc)
+
+    async def _download_avatar(
+        self, *, entity_id: str, entity_name: str, avatar_url: Any,
+        source_url: str | None = None,
+    ) -> bool:
+        if not entity_id or not _bluesky_allowed_media_url(avatar_url):
+            return False
+        from src.core.profile_photo_tracker import ProfilePhotoTracker
+
+        tracker = getattr(self, "_photo_tracker", None)
+        if tracker is None:
+            tracker = ProfilePhotoTracker(self.pool)
+            self._photo_tracker = tracker
+        dest_dir = self.media_dir / "profiles"
+        changed, path = await tracker.check_and_download(
+            str(avatar_url), entity_id, "bluesky", dest_dir,
+        )
+        if not (changed and path):
+            return False
+        await self.insert_media_item(
+            entity_id=entity_id,
+            entity_name=entity_name[:255],
+            content_type="profile_photo",
+            content_id=f"profile_{entity_id}",
+            filename=path.name,
+            file_path=str(path),
+            file_size=path.stat().st_size,
+            sha256=self.sha256_bytes(path.read_bytes()),
+            source_url=source_url or str(avatar_url),
+            metadata={"vault_artifact": tracker.last_artifact_metadata() or {}},
+            collection_surface="native",
+        )
+        return True
+
+    async def _download_pending_avatars(self, *, limit: int = 10) -> int:
+        if self.pool is None:
+            return 0
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT did, username, avatar_url
+                FROM bluesky_profiles
+                WHERE did IS NOT NULL AND avatar_url LIKE 'https://%.bsky.app/%'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_items mi
+                      WHERE mi.source = 'bluesky'
+                        AND mi.content_type = 'profile_photo'
+                        AND mi.content_id = 'profile_' || bluesky_profiles.did
+                  )
+                ORDER BY probed_at DESC NULLS LAST
+                LIMIT $1
+                """,
+                limit,
+            )
+        stored = 0
+        for row in rows:
+            try:
+                if await self._download_avatar(
+                    entity_id=str(row["did"]),
+                    entity_name=str(row["username"] or row["did"]),
+                    avatar_url=row["avatar_url"],
+                    source_url=f"https://bsky.app/profile/{row['username']}",
+                ):
+                    stored += 1
+            except Exception as exc:
+                logger.warning("Bluesky pending avatar download failed %s: %s", row["did"], exc)
+        if stored:
+            logger.info("Bluesky avatars backfilled %d/%d items", stored, len(rows))
+        return stored
+
+    async def _store_remote_photo(
+        self, *, entity_id: str, entity_name: str, content_id: str,
+        url: str, source_url: str | None, alt: str = "",
+    ) -> bool:
+        source_url = source_url or url
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Referer": "https://bsky.app/",
+        }
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code != 200:
+                return False
+            data = resp.content
+        ext = _bluesky_photo_ext(data)
+        if ext is None:
+            return False
+        filename = self.build_filename(entity_id, entity_name, "photo", content_id, extension=ext)
+        meta = {
+            "entity_id": entity_id,
+            "entity_name": entity_name,
+            "content_type": "photo",
+            "content_id": content_id,
+            "request_url": url,
+            "alt": alt,
+            "rebuild_target_tables": ["media_items", "bluesky_profiles"],
+        }
+        artifact = write_atomic_artifact(
+            source=self.SOURCE_NAME,
+            artifact_id=content_id,
+            artifact_kind="media_blob",
+            data=data,
+            extension=ext,
+            metadata={**meta, "filename": filename, "source_url": source_url},
+            root=VAULT_ROOT,
+        )
+        if not artifact.path:
+            raise RuntimeError(artifact.error or "vault_artifact_write_failed")
+        meta["vault_artifact"] = {
+            "ok": artifact.ok,
+            "partial": artifact.partial,
+            "path": artifact.relative_path,
+            "blob_path": artifact.blob_relative_path,
+            "sidecar_path": artifact.sidecar.relative_path if artifact.sidecar else None,
+            "duplicate_blob": artifact.duplicate_blob,
+            "error": artifact.error,
+        }
+        return await self.insert_media_item(
+            entity_id=entity_id,
+            entity_name=entity_name[:255],
+            content_type="photo",
+            content_id=content_id,
+            filename=filename,
+            file_path=str(artifact.path),
+            file_size=artifact.file_size,
+            sha256=artifact.sha256,
+            source_url=source_url,
+            metadata=meta,
+            kind="post",
+            collection_surface="native",
+        )
+
+    async def _download_author_post_images(self, did: str, *, limit: int = 10) -> int:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.get(
+                "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed",
+                params={"actor": did, "limit": 30},
+                headers=headers,
+            )
+            if r.status_code != 200:
+                return 0
+            payload = r.json()
+        stored = 0
+        for image in _bluesky_post_images(payload):
+            if stored >= limit:
+                break
+            if not image["cid"] or not _bluesky_allowed_media_url(image["url"]):
+                continue
+            content_id = f"{image['cid']}_{image['index']}"
+            try:
+                if await self._store_remote_photo(
+                    entity_id=image["did"] or did,
+                    entity_name=image["handle"] or did,
+                    content_id=content_id,
+                    url=image["url"],
+                    source_url=image["post_url"],
+                    alt=image["alt"],
+                ):
+                    stored += 1
+            except Exception as exc:
+                logger.warning("Bluesky post image download failed %s: %s", content_id, exc)
+        if stored:
+            logger.info("Bluesky post images downloaded: %d for %s", stored, did)
+        return stored
 
     async def probe_profile(self, username: str) -> ProfileResult:
         headers = {

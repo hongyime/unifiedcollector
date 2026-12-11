@@ -150,3 +150,35 @@ async def test_native_cycle_hydrates_only_a_tracked_stream_did(monkeypatch):
     assert summary["processed"] == 1
     collector.probe_profile.assert_awaited_once_with(tracked)
     collector._upsert_profile.assert_awaited_once()
+
+
+def test_bluesky_post_images_extracts_embed_and_media_images():
+    payload = {
+        "feed": [
+            {
+                "post": {
+                    "cid": "bafyone",
+                    "uri": "at://did:plc:x/app.bsky.feed.post/abc1",
+                    "author": {"did": "did:plc:x", "handle": "alice.test"},
+                    "embed": {"images": [{"fullsize": "https://cdn.bsky.app/img/1", "alt": "one"}]},
+                }
+            },
+            {
+                "post": {
+                    "cid": "bafytwo",
+                    "uri": "at://did:plc:y/app.bsky.feed.post/abc2",
+                    "author": {"did": "did:plc:y", "handle": "bob.test"},
+                    "embed": {"media": {"images": [{"thumb": "https://cdn.bsky.app/img/2"}]}},
+                }
+            },
+            {"post": {"cid": "bafythree", "author": {}, "embed": {}}},
+        ]
+    }
+    images = bluesky_module._bluesky_post_images(payload)
+    assert [(i["cid"], i["index"], i["url"]) for i in images] == [
+        ("bafyone", 0, "https://cdn.bsky.app/img/1"),
+        ("bafytwo", 0, "https://cdn.bsky.app/img/2"),
+    ]
+    assert images[0]["post_url"] == "https://bsky.app/profile/alice.test/post/abc1"
+    assert bluesky_module._bluesky_allowed_media_url("https://cdn.bsky.app/img/1")
+    assert not bluesky_module._bluesky_allowed_media_url("https://example.com/img/1")
