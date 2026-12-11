@@ -2982,7 +2982,7 @@ const tiktok = {
       location.href = "https://www.tiktok.com/following";
       return { targets: 1, saved: 0, discovered: 0, navigating: true };
     }
-    if (!revisit && onDetailPage) {
+    if (onDetailPage) {
       const dwellNow = Date.now();
       let dwell = null;
       try { dwell = (await chrome.storage.local.get("uc_tiktok_dwell")).uc_tiktok_dwell || null; } catch (e) { dwell = null; }

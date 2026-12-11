@@ -1061,9 +1061,9 @@ class SnapchatCollector(ProfileOnlyCollector):
             summary["skipped"] = "snapchat_public_cooldown"
             return summary
 
-        per_cycle = self._native_int_env("SNAPCHAT_NATIVE_PROFILES_PER_CYCLE", 8)
-        delay_min = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MIN", 4.0)
-        delay_max = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MAX", 9.0)
+        per_cycle = self._native_int_env("SNAPCHAT_NATIVE_PROFILES_PER_CYCLE", 12)
+        delay_min = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MIN", 2.0)
+        delay_max = self._native_float_env("SNAPCHAT_NATIVE_PROFILE_DELAY_MAX", 4.0)
         if delay_max < delay_min:
             delay_max = delay_min
         timeout_streak = 0
