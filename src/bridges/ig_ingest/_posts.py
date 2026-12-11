@@ -316,6 +316,59 @@ async def _save_comments(pool, platform, post_pid, comments) -> int:
     return n
 
 
+async def save_ig_tagged_in(pool, relationships) -> int:
+    """Persist explicit Instagram tagged_in pairs idempotently."""
+    rows = []
+    seen = set()
+    for rel in relationships or []:
+        if not isinstance(rel, dict):
+            continue
+        tagged_username = str(rel.get("tagged_username") or "").strip().lstrip("@")
+        tagged_user_id = str(rel.get("tagged_user_id") or "").strip()
+        tagger_username = str(rel.get("tagger_username") or "").strip().lstrip("@")
+        tagger_user_id = str(rel.get("tagger_user_id") or "").strip()
+        platform_post_id = str(rel.get("platform_post_id") or "").strip()
+        if not tagged_username or not tagged_user_id or not tagger_username or not platform_post_id:
+            continue
+        key = (tagged_user_id, tagger_user_id, platform_post_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append((
+            tagged_username,
+            tagged_user_id,
+            tagger_username,
+            tagger_user_id or None,
+            platform_post_id,
+            (str(rel.get("shortcode") or "").strip() or None),
+            (str(rel.get("source_url") or "").strip() or None),
+        ))
+    if not rows:
+        return 0
+    sql = """
+    INSERT INTO instagram_tagged_in (
+        tagged_username, tagged_user_id, tagger_username, tagger_user_id,
+        platform_post_id, shortcode, source_url, collected_at
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+    ON CONFLICT (tagged_user_id, tagger_user_id, platform_post_id) DO NOTHING
+    """
+    async with pool.acquire() as conn:
+        if len(rows) == 1:
+            await conn.execute(sql, *rows[0])
+        else:
+            try:
+                await conn.executemany(sql, rows)
+            except Exception:
+                logger.debug("ig tagged_in batch failed; retrying rows", exc_info=True)
+                for row in rows:
+                    try:
+                        await conn.execute(sql, *row)
+                    except Exception:
+                        logger.debug("ig tagged_in row failed key=%s", row[1], exc_info=True)
+    return len(rows)
+
+
 # ---------------------------------------------------------------------------
 # universal user registry — every user/id we encounter anywhere (follows graph,
 # comment authors, tagged users, post authors, reactors) lands in social_users.

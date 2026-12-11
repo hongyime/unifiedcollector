@@ -646,6 +646,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } catch (e) { await log("error", `users failed: ${e.message}`); sendResponse({ ok: false }); }
         break;
       }
+      case "tagged_in": {
+        try {
+          const r = await fetch(base + "/social/ig-tagged-in", {
+            method: "POST", headers: { "Content-Type": "application/json", ...(await bridgeHeaders()) },
+            body: JSON.stringify(withExtensionVersion({
+              platform: msg.platform || "instagram",
+              username: msg.username || null,
+              tagged_in: msg.tagged_in || [],
+            })),
+          });
+          const j = await r.json().catch(() => ({}));
+          await log("info", `🏷️ ${msg.platform || "instagram"} · +${j.saved ?? "?"} tagged_in relationship(s)`);
+          sendResponse({ ok: r.ok, ...j });
+        } catch (e) { await log("error", `tagged_in failed: ${e.message}`); sendResponse({ ok: false }); }
+        break;
+      }
       case "getStravaRouteQueue": {
         try {
           const limit = Math.max(1, Math.min(Number(msg.limit || 1), 10));

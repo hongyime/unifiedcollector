@@ -971,6 +971,7 @@
         }],
         comments: ["/social/comments", { platform, post_id: msg.post_id, comments: msg.comments }],
         users: ["/social/users", { platform, context: msg.context || "seen", owner: msg.owner || null, users: msg.users }],
+        tagged_in: ["/social/ig-tagged-in", { platform, username: msg.username || null, tagged_in: msg.tagged_in || [] }],
         profile: ["/social/profile", { platform, profile: msg.profile, owner: msg.owner || null }],
         seed: ["/social/seed", { platform, users: msg.users }],
         strava_streams: ["/social/strava-streams", {
@@ -2400,10 +2401,39 @@
       // "Tagged" tab). We file the media under the scraped profile (kind=tagged) and
       // record every tagged user + the post owner into the user registry.
       async getTagged(userId, username) {
-        const media = [], users = [];
+        const media = [], users = [], tagged_in = [];
+        const taggedUserId = userId != null ? String(userId) : null;
+        const taggedUsername = (username || "").replace(/^@/, "") || null;
+        const isTaggedRecord = (t) => {
+          const u = t && t.user;
+          if (!u || u.is_verified === true) return false;
+          const uid = u.pk != null ? String(u.pk) : null;
+          const uname = (u.username || "").replace(/^@/, "");
+          return taggedUserId && uid === taggedUserId || taggedUsername && uname.toLowerCase() === taggedUsername.toLowerCase();
+        };
+        const addTaggedIn = (it) => {
+          const platformPostId = it.id || it.pk || it.code || null;
+          const shortcode = it.shortcode || it.code || null;
+          const sourceUrl = shortcode ? `https://www.instagram.com/p/${shortcode}/` : it.permalink || null;
+          const tags = it.usertags && it.usertags.in || [];
+          const matchingTags = tags.filter(isTaggedRecord);
+          const records = matchingTags.length ? matchingTags : [null];
+          for (const t of records) {
+            tagged_in.push({
+              tagged_username: taggedUsername,
+              tagged_user_id: taggedUserId,
+              tagger_username: it.user && it.user.username ? it.user.username.replace(/^@/, "") : null,
+              tagger_user_id: it.user && it.user.pk != null ? String(it.user.pk) : null,
+              platform_post_id: platformPostId ? String(platformPostId) : null,
+              shortcode: shortcode ? String(shortcode) : null,
+              source_url: sourceUrl
+            });
+          }
+        };
         const take = (it) => {
           if (!it || it.user && it.user.is_verified === true) return;
           this.extractMedia(it, username).forEach((m) => media.push({ ...m, kind: "tagged" }));
+          addTaggedIn(it);
           if (it.user) users.push({ user_id: it.user.pk, username: it.user.username, display_name: it.user.full_name });
           const tags = it.usertags && it.usertags.in || [];
           tags.forEach((t) => {
@@ -2426,7 +2456,7 @@
             if (!after) break;
             await hsleep(4e3);
           }
-          return { media, users };
+          return { media, users, tagged_in };
         } catch (e) {
           if (e instanceof WallError) throw e;
         }
@@ -2437,6 +2467,7 @@
           (j.items || []).forEach((it) => {
             if (it.user && it.user.is_verified === true) return;
             this.extractMedia(it, username).forEach((m) => media.push({ ...m, kind: "tagged" }));
+            addTaggedIn(it);
             if (it.user) users.push({ user_id: it.user.pk, username: it.user.username, display_name: it.user.full_name });
             const tags = it.usertags && it.usertags.in || [];
             tags.forEach((t) => {
@@ -2447,7 +2478,7 @@
           if (!maxId || !j.more_available) break;
           await hsleep(4e3);
         }
-        return { media, users };
+        return { media, users, tagged_in };
       },
       async getFollows(userId, kind, max) {
         const out = [];
@@ -2523,6 +2554,10 @@
               clog("info", `${username}: +${tg.media.length} tagged media`, "instagram");
             }
             if (tg.users.length) await send({ type: "users", platform: "instagram", context: "tagged", users: tg.users });
+            if (tg.tagged_in && tg.tagged_in.length) {
+              await send({ type: "tagged_in", platform: "instagram", username, tagged_in: tg.tagged_in });
+              clog("info", `${username}: +${tg.tagged_in.length} tagged_in relationship(s)`, "instagram");
+            }
           } catch (e) {
             if (e instanceof WallError) throw e;
           }

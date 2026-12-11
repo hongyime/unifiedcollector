@@ -7,7 +7,7 @@ from aiohttp import web
 
 from ..constants import SOCIAL_INGEST_STRUCTURED_BACKGROUND_CONCURRENCY
 from ..cors import _cors
-from .._posts import record_users, save_comments
+from .._posts import record_users, save_comments, save_ig_tagged_in
 from .._profiles import save_profile
 
 
@@ -49,6 +49,18 @@ async def users_handler(request):
         body.get("users") or [], body.get("context") or "seen", body.get("owner"),
     )
     return _cors(web.json_response({"recorded": recorded}))
+
+
+async def ig_tagged_in_handler(request):
+    from .. import _norm_platform, _safe_json
+
+    body = await _safe_json(request)
+    platform = _norm_platform(body.get("platform"))
+    relationships = body.get("tagged_in") or body.get("relationships") or []
+    if platform != "instagram" or not isinstance(relationships, list):
+        return _cors(web.json_response({"saved": 0}))
+    saved = await save_ig_tagged_in(request.app["pool"], relationships)
+    return _cors(web.json_response({"saved": saved, "observed": len(relationships)}))
 
 
 async def seed_handler(request):

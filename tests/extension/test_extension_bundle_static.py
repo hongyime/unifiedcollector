@@ -1260,6 +1260,23 @@ def test_tiktok_dwell_guard_uses_extension_storage_and_real_author():
     assert "author" in queue
 
 
+def test_instagram_tagged_emits_explicit_tagged_in_pairs():
+    content = _read("extension/content.js")
+    tagged = content.split("async getTagged(", 1)[1].split("async getFollows(", 1)[0]
+    assert "tagged_username" in tagged
+    assert "tagged_user_id" in tagged
+    assert "tagger_username" in tagged
+    assert "tagger_user_id" in tagged
+    assert "platform_post_id" in tagged
+    assert "shortcode" in tagged
+    assert "source_url" in tagged
+    assert "tagged_in" in tagged
+    assert 'kind: "tagged"' in tagged
+    assert "/social/ig-tagged-in" in content or "ig-tagged-in" in content
+    deep = content.split("async _deep(", 1)[1].split("seedFromSelf(", 1)[0]
+    assert "tagged_in" in deep or "ig-tagged-in" in deep
+
+
 def test_instagram_revisits_yield_the_next_cycle_to_normal_passes():
     """11 revisits/hr at 2 cycles each filled every IG cycle, starving the story
     tray (stories dead 10-16) and deep pass (profiles dead 09-02)."""

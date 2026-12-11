@@ -83,3 +83,33 @@ def test_tiktok_reply_parent_survives_upsert_conflict():
     assert n == 1
     comment_call = next(c for c in conn.execute.await_args_list if "INSERT INTO tiktok_comments" in c.args[0])
     assert "parent_comment_id = COALESCE(EXCLUDED.parent_comment_id, tiktok_comments.parent_comment_id)" in comment_call.args[0]
+
+
+def test_instagram_tagged_in_insert_is_idempotent_and_keeps_collected_at():
+    conn = _conn([])
+    rel = {
+        "tagged_username": "taggeduser",
+        "tagged_user_id": "111",
+        "tagger_username": "taggeruser",
+        "tagger_user_id": "222",
+        "platform_post_id": "post-1",
+        "shortcode": "abc123",
+        "source_url": "https://www.instagram.com/p/abc123/",
+    }
+    n = asyncio.run(_posts.save_ig_tagged_in(_Pool(conn), [rel, dict(rel)]))
+    assert n == 1
+    calls = [c for c in conn.execute.await_args_list if "instagram_tagged_in" in c.args[0]]
+    assert len(calls) == 1
+    sql = calls[0].args[0]
+    assert "ON CONFLICT (tagged_user_id, tagger_user_id, platform_post_id) DO NOTHING" in sql
+    assert "collected_at" in sql
+
+
+def test_instagram_tagged_in_drops_rows_missing_core_fields():
+    conn = _conn([])
+    n = asyncio.run(_posts.save_ig_tagged_in(_Pool(conn), [
+        {"tagged_username": "x", "tagger_username": "y", "platform_post_id": "p1"},
+        {"tagged_username": "x", "tagged_user_id": "1", "tagger_username": "y", "platform_post_id": ""},
+    ]))
+    assert n == 0
+    assert conn.execute.await_count == 0

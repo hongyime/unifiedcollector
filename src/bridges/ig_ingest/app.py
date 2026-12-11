@@ -42,6 +42,7 @@ from .native_scrape import native_scrape_ingest, native_scrape_target
 from .recovery import recovery_clean_pass_handler
 from .routes.generic import (
     comments_handler,
+    ig_tagged_in_handler,
     posts_handler,
     profile_handler,
     seed_handler,
@@ -101,6 +102,7 @@ def build_app():
     app.router.add_post("/social/posts", posts_handler)
     app.router.add_post("/social/comments", comments_handler)
     app.router.add_post("/social/users", users_handler)
+    app.router.add_post("/social/ig-tagged-in", ig_tagged_in_handler)
     app.router.add_post("/social/profile", profile_handler)
     app.router.add_post("/social/seed", seed_handler)
     app.router.add_post("/social/recovery-clean-pass", recovery_clean_pass_handler)
