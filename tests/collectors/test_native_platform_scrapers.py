@@ -35,6 +35,21 @@ from src.collectors.snapchat import (
 )
 
 
+def test_pinterest_native_error_code_classifies_playwright_failures():
+    assert pinterest_mod._pinterest_native_error_code(
+        RuntimeError("Page.goto: Timeout 30000ms exceeded")
+    ) == "timeout"
+    assert pinterest_mod._pinterest_native_error_code(
+        RuntimeError("page.goto: net::ERR_TIMED_OUT at https://www.pinterest.com/")
+    ) == "net_err_timed_out"
+    assert pinterest_mod._pinterest_native_error_code(
+        RuntimeError("page.goto: net::ERR_CONNECTION_RESET")
+    ) == "net_err_connection_reset"
+    assert pinterest_mod._pinterest_native_error_code(
+        RuntimeError("empty_public_page")
+    ) == "empty_public_page"
+
+
 def test_pinterest_cookie_snapshot_filters_to_pinterest_domain(tmp_path):
     snapshot = tmp_path / "cookies.json"
     snapshot.write_text(json.dumps({"cookies": [

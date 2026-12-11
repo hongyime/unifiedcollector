@@ -156,6 +156,12 @@ def _pinterest_native_error_code(exc: Exception) -> str:
     message = str(exc)
     if message in _PINTEREST_NATIVE_ERROR_CODES:
         return message
+    low = message.lower()
+    if "timeout" in low:
+        return "timeout"
+    net_match = re.search(r"net::(err_[a-z_]+)", low)
+    if net_match:
+        return f"net_{net_match.group(1)}"
     return type(exc).__name__.lower()
 
 
