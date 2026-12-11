@@ -663,7 +663,7 @@ class WorkerService:
             f"Credentials working again — collection resumed."
         )
 
-    async def _mark_source_healthy(self, source: str, verified: bool = True, content: bool = False, **kwargs):
+    async def _mark_source_healthy(self, source: str, verified: bool = True, content: bool = False, **kwargs) -> bool:
         """Heartbeat a successful cycle into source_health.
 
         Without this, last_success_at was NEVER written (only auth-pause/dead/
@@ -671,29 +671,43 @@ class WorkerService:
         "no run in <forever>" and fired false alarms. This also auto-clears a
         stale 'dead' status when a previously-dead source starts working again
         (e.g. lemon8 after the hang fix).
+
+        Bounded acquire: an unbounded wait here stalls the watchdog loop
+        itself under pool pressure (telegram realtime bursts), freezing
+        source_health until the pool drains. Returns False on timeout so
+        callers can retry next tick instead of wedging.
         """
+        conn = None
         try:
-            async with self.pool.acquire() as conn:
-                await conn.execute(
-                    "INSERT INTO source_health "
-                    "  (source, status, last_error, last_success_at, last_checked_at, last_content_at, "
-                    "   freshness_state, blocker, crash_count, updated_at) "
-                    "VALUES ($1, $2, NULL, CASE WHEN $3 THEN NOW() ELSE NULL END, "
-                    " CASE WHEN $3 THEN NOW() ELSE NULL END, CASE WHEN $4 THEN NOW() ELSE NULL END, "
-                    " CASE WHEN $3 THEN 'checked' ELSE 'unknown' END, NULL, 0, NOW()) "
-                    "ON CONFLICT (source) DO UPDATE "
-                    "SET status=CASE WHEN $3 THEN 'running' ELSE source_health.status END, "
-                    "    last_error=CASE WHEN $3 THEN NULL ELSE source_health.last_error END, "
-                    "    last_success_at=CASE WHEN $3 THEN NOW() ELSE source_health.last_success_at END, "
-                    "    last_checked_at=CASE WHEN $3 THEN NOW() ELSE source_health.last_checked_at END, "
-                    "    last_content_at=CASE WHEN $4 THEN NOW() ELSE source_health.last_content_at END, "
-                    "    freshness_state=CASE WHEN $3 THEN 'checked' ELSE source_health.freshness_state END, "
-                    "    blocker=CASE WHEN $3 THEN NULL ELSE source_health.blocker END, "
-                    "    crash_count=CASE WHEN $3 THEN 0 ELSE source_health.crash_count END, updated_at=NOW()",
-                    source, "running" if verified else "idle", verified, content,
-                )
+            conn = await asyncio.wait_for(self.pool.acquire(), timeout=30)
+            await conn.execute(
+                "INSERT INTO source_health "
+                "  (source, status, last_error, last_success_at, last_checked_at, last_content_at, "
+                "   freshness_state, blocker, crash_count, updated_at) "
+                "VALUES ($1, $2, NULL, CASE WHEN $3 THEN NOW() ELSE NULL END, "
+                " CASE WHEN $3 THEN NOW() ELSE NULL END, CASE WHEN $4 THEN NOW() ELSE NULL END, "
+                " CASE WHEN $3 THEN 'checked' ELSE 'unknown' END, NULL, 0, NOW()) "
+                "ON CONFLICT (source) DO UPDATE "
+                "SET status=CASE WHEN $3 THEN 'running' ELSE source_health.status END, "
+                "    last_error=CASE WHEN $3 THEN NULL ELSE source_health.last_error END, "
+                "    last_success_at=CASE WHEN $3 THEN NOW() ELSE source_health.last_success_at END, "
+                "    last_checked_at=CASE WHEN $3 THEN NOW() ELSE source_health.last_checked_at END, "
+                "    last_content_at=CASE WHEN $4 THEN NOW() ELSE source_health.last_content_at END, "
+                "    freshness_state=CASE WHEN $3 THEN 'checked' ELSE source_health.freshness_state END, "
+                "    blocker=CASE WHEN $3 THEN NULL ELSE source_health.blocker END, "
+                "    crash_count=CASE WHEN $3 THEN 0 ELSE source_health.crash_count END, updated_at=NOW()",
+                source, "running" if verified else "idle", verified, content,
+            )
+            return True
         except Exception:
             logger.debug("Failed to heartbeat source_health for %s", source, exc_info=True)
+            return False
+        finally:
+            if conn is not None:
+                try:
+                    await asyncio.shield(self.pool.release(conn))
+                except Exception:
+                    logger.debug("source_health heartbeat release failed", exc_info=True)
 
     async def _mark_source_degraded(self, source: str, error: str) -> None:
         """Persist an actionable failed-check state without stopping the worker."""
@@ -1304,8 +1318,8 @@ class WorkerService:
                 if _lc is not None:
                     _pc = getattr(_lc, "progress_count", None)
                     if _pc is not None and _pc > self._last_success_progress.get(source, -1):
-                        self._last_success_progress[source] = _pc
-                        await self._mark_source_healthy(source, content=True)
+                        if await self._mark_source_healthy(source, content=True):
+                            self._last_success_progress[source] = _pc
                 if task.done():
                     crashes = self._crash_counts.get(source, 0)
                     if crashes >= self.max_restarts:

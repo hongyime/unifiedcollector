@@ -896,6 +896,8 @@ services:
       # per-cycle heartbeat stops — give the watchdog a 24h budget so it doesn't
       # kill the parked-but-healthy listener (matches whatsapp's setting).
       COLLECTOR_HANG_TIMEOUT_SECONDS: "86400"
+      DB_POOL_MAX_SIZE: "16"
+      COLLECTOR_HEALTH_REPORT_TIMEOUT_SECONDS: "90"
       # Restart quickly for true MTProto ignore-storms or session DB locks.
       # Recoverable Telethon "wrong session ID" reconnect warnings are ignored.
       COLLECTOR_SELFHEAL_LOG_WINDOW: "300"
