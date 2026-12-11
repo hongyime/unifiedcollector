@@ -125,6 +125,10 @@ _YTDLP_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[KMGT]?i?B?$", re.IGNORECASE)
 _YTDLP_FILESIZE_FILTER_SKIP_RE = re.compile(r"does not pass filter \([^)]*filesize", re.IGNORECASE)
 _YTDLP_FORMAT_FRAGMENT_RE = re.compile(r"^(?P<vid>.+?)\.f[0-9A-Za-z_-]+$")
 _YTDLP_SUBTITLE_429_RE = re.compile(r"HTTP Error 429|Too Many Requests", re.I)
+_YTDLP_BOT_WALL_RE = re.compile(
+    r"sign in to confirm you|cookies are no longer valid|confirm you(?:'re| are) not a bot",
+    re.I,
+)
 
 
 class _TranscriptRateLimited(Exception):
@@ -3061,6 +3065,8 @@ class YoutubeCollector(BaseCollector):
                     WHERE NOT EXISTS (
                         SELECT 1 FROM youtube_transcripts t WHERE t.video_id = v.id
                     )
+                    AND (v.platform_published_at IS NULL
+                         OR v.platform_published_at < NOW() - INTERVAL '48 hours')
                     AND (v.last_transcript_attempt_at IS NULL
                          OR v.last_transcript_attempt_at < NOW() - INTERVAL '24 hours')
                     ORDER BY v.platform_published_at DESC NULLS LAST
@@ -3190,6 +3196,17 @@ class YoutubeCollector(BaseCollector):
             # Find any .vtt files yt-dlp dropped
             vtt_files = sorted(Path(tmpdir).rglob("*.vtt"))
             if not vtt_files:
+                if _YTDLP_BOT_WALL_RE.search(combined_output):
+                    logger.warning(
+                        "YouTube transcript: bot wall / invalid cookies for %s",
+                        platform_video_id,
+                    )
+                    await self._mark_transcript_attempt(
+                        video_uuid,
+                        status="failed",
+                        error="bot_wall_or_invalid_cookies",
+                    )
+                    return
                 logger.info("YouTube transcript: no VTT for %s (skipping)", platform_video_id)
                 await self._mark_transcript_attempt(
                     video_uuid,

@@ -1061,6 +1061,33 @@ async def test_metadata_only_fetches_ignore_no_formats_error(monkeypatch):
         assert "--ignore-no-formats-error" in cmd
 
 
+@pytest.mark.asyncio
+async def test_transcript_bot_wall_is_failed_not_unavailable(monkeypatch, caplog):
+    coll = _new_collector(monkeypatch)
+    coll.pool._conn.fetchrow = AsyncMock(return_value=None)
+
+    def _fake_run(cmd, *args, **kwargs):
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.stdout = ""
+        proc.stderr = (
+            "WARNING: The provided YouTube account cookies are no longer valid.\n"
+            "WARNING: Sign in to confirm you're not a bot.\n"
+            "[info] There are no subtitles for the requested languages"
+        )
+        return proc
+
+    monkeypatch.setattr(youtube_mod.subprocess, "run", _fake_run)
+    with caplog.at_level("WARNING", logger="src.collectors.youtube"):
+        await coll._fetch_transcript("video-uuid", "VID123")
+
+    calls = coll.pool._conn.execute.await_args_list
+    assert any(
+        "bot_wall_or_invalid_cookies" in str(c.args) for c in calls
+    )
+    assert any("bot wall" in r.getMessage() for r in caplog.records)
+
+
 # ── collect() error path ─────────────────────────────────────────────────
 
 
