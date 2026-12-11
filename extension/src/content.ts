@@ -2960,7 +2960,25 @@ const tiktok = {
       homeUrl: "https://www.tiktok.com/following",
     })) return { targets: 1, saved: 0, discovered: 0 };
     const revisit = await maybeStartTikTokRevisit(owner);
-    if (revisit && revisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
+    if (revisit && revisit.navigating) {
+      if (/\/@[^/?#]+\/video\/\d+/.test(location.pathname)) {
+        const dwellNow = Date.now();
+        let dwell = null;
+        try { dwell = (await chrome.storage.local.get("uc_tiktok_dwell")).uc_tiktok_dwell || null; } catch (e) { dwell = null; }
+        const sameUrl = dwell && dwell.url === location.href;
+        const cycles = sameUrl ? Number(dwell.cycles || 1) + 1 : 1;
+        const since = sameUrl && Number(dwell.since || 0) > 0 ? Number(dwell.since) : dwellNow;
+        if (sameUrl && (cycles > 2 || dwellNow - since > 8 * 60 * 1000)) {
+          try { await chrome.storage.local.remove("uc_tiktok_dwell"); } catch (e) {}
+          clog("info", `TikTok dwell guard: leaving ${location.pathname} for /following`, "tiktok");
+          await sleep(jitter(1200));
+          location.href = "https://www.tiktok.com/following";
+          return { targets: 1, saved: 0, discovered: 0, navigating: true };
+        }
+        try { await chrome.storage.local.set({ uc_tiktok_dwell: { url: location.href, since, cycles } }); } catch (e) {}
+      }
+      return { targets: 1, saved: 0, discovered: 0 };
+    }
     // After a detail page visit for structured extraction, return to /following
     const detailVisitKey = "uc_tiktok_detail_visit_last";
     const lastDetailVisit = Number(localStorage.getItem(detailVisitKey) || "0");
