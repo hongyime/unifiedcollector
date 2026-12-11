@@ -908,6 +908,17 @@ class StravaCollector(BaseCollector):
                 logger.warning("strava: early GPS backfill failed: %s", e)
         # --- END EDIT (GPS-first drain) ---
 
+        # Athlete profile photos were only ever downloaded for the
+        # authenticated athlete; every other athlete kept just the URL in
+        # strava_athletes.profile. Drain a bounded batch through the same
+        # download_media path as activity photos, before the roster crawl.
+        if os.getenv("STRAVA_PROFILE_PHOTO_BACKFILL_FIRST", "true").lower() == "true":
+            try:
+                pp_batch = int(os.getenv("STRAVA_PROFILE_PHOTO_BACKFILL_BATCH", "10"))
+                await self._backfill_missing_profile_photos(batch_size=pp_batch)
+            except Exception as e:
+                logger.warning("strava: early profile photo backfill failed: %s", e)
+
         owner_ids_scraped: set[str] = set()
         if self._follow_scrape_enabled and self._use_web and self._cookie_accounts:
             try:
@@ -2517,6 +2528,47 @@ class StravaCollector(BaseCollector):
                     logger.debug("strava: photo media failure accounting failed", exc_info=True)
         if downloaded:
             logger.info("strava: photo media backfilled %d/%d items", downloaded, len(items))
+        return downloaded
+
+    async def _backfill_missing_profile_photos(self, batch_size: int = 10) -> int:
+        if not self.pool:
+            return 0
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT a.platform_athlete_id, a.username, a.profile
+                FROM strava_athletes a
+                WHERE a.profile IS NOT NULL
+                  AND a.profile LIKE 'https://%.cloudfront.net/%'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_items mi
+                      WHERE mi.source = 'strava'
+                        AND mi.content_type = 'profile_photo'
+                        AND mi.content_id = 'profile_' || a.platform_athlete_id::text
+                  )
+                ORDER BY a.updated_at DESC NULLS LAST
+                LIMIT $1
+            """, batch_size)
+        downloaded = 0
+        for row in rows:
+            if self._stop.is_set():
+                break
+            aid = str(row["platform_athlete_id"])
+            item = {
+                "entity_id": aid,
+                "entity_name": row["username"] or aid,
+                "content_type": "profile_photo",
+                "content_id": f"profile_{aid}",
+                "url": row["profile"],
+                "extension": "jpg",
+                "collection_surface": "native",
+            }
+            try:
+                if await self.download_media(item):
+                    downloaded += 1
+            except Exception as e:
+                logger.warning("strava: profile photo backfill failed %s: %s", aid, e)
+        if downloaded:
+            logger.info("strava: profile photo backfilled %d/%d items", downloaded, len(rows))
         return downloaded
 
     @staticmethod
