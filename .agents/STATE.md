@@ -120,6 +120,33 @@ delay 0.25s, spider caps repos=3/commits=30/issues=10/neighbors=100
 TikTok dwell guard also fires during active revisits; 2h sampler #1 had
 one 765s video run, sampler #2 one 901s run before the revisit-bypass fix.
 
+ROUND 7 (2026-12-11, uncommitted working tree): Threads cadence up
+(collection_schedules interval 6h->1h + browser rotation 30m->10m in live
+common.env; runs 3/40min after, media uplift pending extension harvests).
+Telegram health: pool 5->16 + health timeout 90s in compose, and worker
+_mark_source_healthy is now bounded (30s) with the watchdog progress marker
+advanced only on success — source_health telegram unstuck (10:42Z -> fresh);
+intermittent single health-report timeouts remain under bursts. Pinterest
+"0 media" was a drained pending queue (0 eligible), not a download bug;
+native scrape failures are Playwright timeouts, now classified instead of
+opaque "error". Airbnb now downloads listing photos + host avatars to
+media_items (was URL-only); Bluesky now downloads profile avatars (draining
+5,171 backlog at 10/cycle) + bounded author-feed post images (was
+profile-only, zero media). Strava profile photos now backfilled for all
+athletes (10,661 URLs were stored, none downloaded; 10/cycle via
+download_media). Secondary-feed audit: youtube_transcripts dead since
+2026-12-10 08:21Z — yt-dlp subtitle path now gets bot-wall/invalid-cookie
+responses ("no VTT" was misleading at INFO); candidates also picked
+<48h-old videos that rarely have captions yet. Code now marks those
+failed/bot_wall_or_invalid_cookies at WARNING and requires >48h-old videos;
+the underlying rotated YouTube SID needs a browser re-login (operator).
+SpiderFoot idle is by design: RECON_ALLOWLIST empty, ALLOW_UNSCOPED=0, and
+spider_queue/recon_targets have no pending work (3,006 blocked). Strava
+verified: GPS streams, activity photos, kudos, comments, segments/efforts,
+followers/following all fresh; profile photos were the one URL-only gap (now
+fixed). WhatsApp still awaiting operator QR re-pair (both bridges
+awaiting_scan, no media since 2026-11-09).
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
