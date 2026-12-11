@@ -1346,6 +1346,21 @@ def test_x_profile_target_page_is_not_preempted_by_new_media_revisit():
     assert 'maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget })' in x_block
 
 
+def test_instagram_tagged_backfill_sweep_is_bounded_and_tagged_only():
+    content = _read("extension/content.js")
+    tagged = content.split("async getTagged(userId, username)", 1)[1].split("async getFollows(", 1)[0]
+    # Self-pairs (tagger == tagged profile) never emit a relationship.
+    assert "String(it.user.pk) === taggedUserId" in tagged
+    assert "uc_ig_tagged_backfill_done" in content
+    assert "tagged backfill" in content
+    backfill = content.split("const pending = pool", 1)[1].split(
+        "return { targets: visited, saved, discovered };", 1
+    )[0]
+    assert 'type: "tagged_in"' in backfill
+    assert 'type: "ingest"' not in backfill
+    assert ".slice(0, 3)" in backfill
+
+
 def test_instagram_tagged_posts_use_graphql_first():
     content = _read("extension/content.js")
     tagged = content.split("async getTagged(userId, username)", 1)[1].split("async getFollows(", 1)[0]

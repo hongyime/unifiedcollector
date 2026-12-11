@@ -110,6 +110,8 @@ def test_instagram_tagged_in_drops_rows_missing_core_fields():
     n = asyncio.run(_posts.save_ig_tagged_in(_Pool(conn), [
         {"tagged_username": "x", "tagger_username": "y", "platform_post_id": "p1"},
         {"tagged_username": "x", "tagged_user_id": "1", "tagger_username": "y", "platform_post_id": ""},
+        {"tagged_username": "x", "tagged_user_id": "1", "tagger_username": "y", "platform_post_id": "p2"},
+        {"tagged_username": "x", "tagged_user_id": "1", "tagger_username": "x", "tagger_user_id": "1", "platform_post_id": "p3"},
     ]))
     assert n == 0
     assert conn.execute.await_count == 0

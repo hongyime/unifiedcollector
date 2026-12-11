@@ -328,7 +328,9 @@ async def save_ig_tagged_in(pool, relationships) -> int:
         tagger_username = str(rel.get("tagger_username") or "").strip().lstrip("@")
         tagger_user_id = str(rel.get("tagger_user_id") or "").strip()
         platform_post_id = str(rel.get("platform_post_id") or "").strip()
-        if not tagged_username or not tagged_user_id or not tagger_username or not platform_post_id:
+        if not tagged_username or not tagged_user_id or not tagger_username or not tagger_user_id or not platform_post_id:
+            continue
+        if tagger_user_id == tagged_user_id:
             continue
         key = (tagged_user_id, tagger_user_id, platform_post_id)
         if key in seen:

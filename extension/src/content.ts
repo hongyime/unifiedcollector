@@ -1743,6 +1743,7 @@ const instagram = {
       return (taggedUserId && uid === taggedUserId) || (taggedUsername && uname.toLowerCase() === taggedUsername.toLowerCase());
     };
     const addTaggedIn = (it) => {
+      if (taggedUserId && it.user && it.user.pk != null && String(it.user.pk) === taggedUserId) return;
       const platformPostId = it.id || it.pk || it.code || null;
       const shortcode = it.shortcode || it.code || null;
       const sourceUrl = shortcode ? `https://www.instagram.com/p/${shortcode}/` : (it.permalink || null);
@@ -2054,6 +2055,11 @@ const instagram = {
       await hsleep(9000);
     }
 
+    // Tagged-backfill cursor: profiles whose tagged tab PASS 2 has already
+    // scanned this session (persisted across cycles/restarts, extension storage).
+    const taggedDoneList = (await fbWalkGet("uc_ig_tagged_backfill_done", [])) || [];
+    const taggedDone = new Set(taggedDoneList.map((u) => String(u).toLowerCase()));
+
     // PASS 2 — DEEP scrape a small random handful (timeline + posts + comments + tagged).
     const deep = shuffle(pool.slice()).slice(0, igTargetBudget());
     clog("info", `deep scrape: ${deep.length} profile(s)`, "instagram");
@@ -2068,6 +2074,7 @@ const instagram = {
         await this._sendProfile(user);
         const r = await this._deep(user, t.username, hop);
         saved += r.saved; discovered += r.discovered;
+        taggedDone.add(String(t.username).toLowerCase());
       } catch (e) {
         if (e instanceof WallError) {
           const mins = await applyThrottleWall("instagram", "deep-profile");
@@ -2077,6 +2084,45 @@ const instagram = {
         clog("warn", `scrape failed ${t.username}: ${e.message}`, "instagram");
       }
       await hsleep(22000); // ~13–35s between profiles
+    }
+
+    // PASS 3 — tagged_in backfill sweep (bounded, resumable): profiles the
+    // deep pass has not scanned yet get a tagged-only pass (no media
+    // re-download; bridge dedupes pairs idempotently) so historical
+    // tagger -> tagged relationships accumulate for the analyzer.
+    try {
+      const pending = pool
+        .filter((t) => !taggedDone.has(String(t.username).toLowerCase()))
+        .slice(0, 3);
+      if (pending.length) clog("info", `tagged backfill: ${pending.length} profile(s)`, "instagram");
+      for (const t of pending) {
+        try {
+          const user = await getUser(t.username);
+          if (user && user.id && user.is_verified !== true && okProfile(user)) {
+            const tg = await this.getTagged(user.id, t.username);
+            if (tg.tagged_in && tg.tagged_in.length) {
+              await send({ type: "tagged_in", platform: "instagram", username: t.username, tagged_in: tg.tagged_in });
+              clog("info", `${t.username}: backfill +${tg.tagged_in.length} tagged_in relationship(s)`, "instagram");
+            }
+            taggedDone.add(String(t.username).toLowerCase());
+          } else {
+            taggedDone.add(String(t.username).toLowerCase());
+          }
+        } catch (e) {
+          if (e instanceof WallError) {
+            await fbWalkSet("uc_ig_tagged_backfill_done", [...taggedDone].slice(-5000));
+            const mins = await applyThrottleWall("instagram", "tagged-backfill");
+            clog("warn", `throttled in tagged-backfill — backing off ${mins}m (persisted)`, "instagram");
+            return { targets: visited, saved, discovered, walled: true };
+          }
+          clog("warn", `tagged backfill failed ${t.username}: ${e.message}`, "instagram");
+        }
+        await hsleep(15000);
+      }
+      await fbWalkSet("uc_ig_tagged_backfill_done", [...taggedDone].slice(-5000));
+    } catch (e) {
+      if (e instanceof WallError) throw e;
+      clog("warn", `tagged backfill sweep failed: ${e.message}`, "instagram");
     }
     return { targets: visited, saved, discovered };
   },
