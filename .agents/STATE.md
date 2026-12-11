@@ -110,6 +110,16 @@ buffers weak fanout and neighbors. Full GitHub tests pass; live flush
 probe inserted a commit (`commit_before=0 commit_after=1 progress=1`) and
 real spider cycles continued with no buffered-edge/traceback lines.
 
+TAGGED_IN + TUNING (2026-12-11, commits b49e2f04, d64550f1, b12421b8,
+1b201fa7): Instagram emits explicit `tagged_in` pairs (deduped in Python,
+unique `(tagged_user_id, tagger_user_id, platform_post_id)`); live rows
+53 total. Snapchat tuned to 16/cycle, 2-4s pacing (trailing hour ~293-310,
+10m buckets ~40-61). GitHub tuned to concurrency 6, API delay 1.0s, user
+delay 0.25s, spider caps repos=3/commits=30/issues=10/neighbors=100
+(trailing hour ~159-231 done; tokens ~2.5-3.4k remaining of 5k each).
+TikTok dwell guard also fires during active revisits; 2h sampler #1 had
+one 765s video run, sampler #2 one 901s run before the revisit-bypass fix.
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.
