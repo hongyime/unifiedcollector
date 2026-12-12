@@ -133,7 +133,22 @@ async function openControlTabsPage() {
       return;
     }
   } catch (e) {}
-  await chrome.tabs.create({ url, pinned: false });
+  // Land in the window holding most tabs (the main CDP window) instead of
+  // letting tabs.create pick the focused window or spawn a new one.
+  let windowId = null;
+  try {
+    const all = await chrome.tabs.query({});
+    const counts = new Map();
+    for (const t of all || []) {
+      if (t.windowId == null) continue;
+      counts.set(t.windowId, (counts.get(t.windowId) || 0) + 1);
+    }
+    let best = 0;
+    for (const [wid, c] of counts.entries()) {
+      if (c > best || (c === best && (windowId == null || wid < windowId))) { windowId = wid; best = c; }
+    }
+  } catch (e) {}
+  await chrome.tabs.create({ url, pinned: false, ...(windowId != null ? { windowId } : {}) });
 }
 
 $("tabsBtn").addEventListener("click", () => {

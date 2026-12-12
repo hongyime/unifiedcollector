@@ -134,13 +134,28 @@ def _bridge_cors_origins() -> set[str]:
     return {origin.strip() for origin in raw.split(",") if origin.strip()}
 
 
+def _bridge_cors_origin_allowed(origin: str) -> bool:
+    if origin in _bridge_cors_origins():
+        return True
+    # The extension's content-script direct fallback fetches from the platform
+    # page's https origin, and extension pages use chrome-extension://.
+    # Reflecting those origins is safe here: every route except GET /health
+    # and /livez still requires the shared secret, which a web origin cannot
+    # supply, so reflection grants no data access by itself.
+    return origin.startswith(("https://", "chrome-extension://"))
+
+
 @web.middleware
 async def bridge_cors_middleware(request, handler):
     resp = await handler(request)
     origin = request.headers.get("Origin")
-    if origin and origin in _bridge_cors_origins() and isinstance(resp, web.Response):
+    if origin and _bridge_cors_origin_allowed(origin) and isinstance(resp, web.Response):
         resp.headers["Access-Control-Allow-Origin"] = origin
         resp.headers["Vary"] = "Origin"
+        # Chrome Local Network Access (public https page -> 127.0.0.1) fails
+        # unless the private-network grant is present; echo it on every
+        # reflected response, not just preflights that request it.
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
     return resp
 
 

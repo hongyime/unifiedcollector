@@ -537,6 +537,37 @@ export async function scraperGroupHint() {
   } catch (e) { return null; }
 }
 
+// No tab group exists (the common case): still pin new tabs to the main
+// window — the one holding most scraper tabs, else most tabs overall, else
+// the first normal window. Without a windowId, tabs.create lands in the
+// focused window or spawns a new one, which is how stray windows appear.
+export async function canonicalScraperWindowId() {
+  try {
+    const vote = (tabs) => {
+      const counts = new Map();
+      for (const t of tabs || []) {
+        const wid = Number(t && t.windowId);
+        if (!Number.isFinite(wid)) continue;
+        counts.set(wid, (counts.get(wid) || 0) + 1);
+      }
+      let best = null, bestCount = 0;
+      for (const [wid, c] of counts.entries()) {
+        if (c > bestCount || (c === bestCount && (best == null || wid < best))) { best = wid; bestCount = c; }
+      }
+      return best;
+    };
+    const patterns = scraperUrlPatterns();
+    const scraperTabs = patterns.length ? await chrome.tabs.query({ url: patterns }) : [];
+    const fromScraper = vote(scraperTabs);
+    if (fromScraper != null) return fromScraper;
+    const fromAll = vote(await chrome.tabs.query({}));
+    if (fromAll != null) return fromAll;
+    const wins = (await chrome.windows.getAll({ type: "normal" })) || [];
+    const ids = wins.map((w) => Number(w && w.id)).filter(Number.isFinite);
+    return ids.length ? Math.min(...ids) : null;
+  } catch (e) { return null; }
+}
+
 // Wrap chrome.tabs.create so newly-opened scraper tabs (a) land in the same
 // window as the existing social group and (b) immediately join that group.
 // Falls back silently to a plain tabs.create if there's no group to join or
@@ -545,6 +576,10 @@ export async function createTabInSocialGroup(createOptions, hint) {
   const groupHint = hint === undefined ? await scraperGroupHint() : hint;
   const opts = { ...createOptions };
   if (groupHint && Number.isFinite(groupHint.windowId)) opts.windowId = groupHint.windowId;
+  else {
+    const wid = await canonicalScraperWindowId();
+    if (wid != null) opts.windowId = wid;
+  }
   const created = await chrome.tabs.create(opts);
   if (groupHint && Number.isFinite(groupHint.groupId) && created && created.id != null) {
     try { await chrome.tabs.group({ tabIds: [created.id], groupId: groupHint.groupId }); }

@@ -399,6 +399,10 @@ app = FastAPI(title="UnifiedCollector Dashboard")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:8700"],
+    # The extension service worker fetches /social/scrape-config from its
+    # chrome-extension:// origin; without this the preflight is rejected
+    # (simple GETs only worked via host-permission CORS exemption).
+    allow_origin_regex=r"chrome-extension://[a-p]+",
     allow_methods=["*"],
     allow_headers=["*"],
 )

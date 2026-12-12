@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // extension/src/shared/ingest_client.ts
+  // src/shared/ingest_client.ts
   var DEFAULT_INGEST = "http://127.0.0.1:8765";
   var DEFAULT_CONTROL = "http://127.0.0.1:8700";
   var _cachedIngestBase = null;
@@ -82,7 +82,7 @@
     }
   }
 
-  // extension/src/shared/log.ts
+  // src/shared/log.ts
   var LOG_KEY = "ucLog";
   var LOG_MAX = 200;
   async function log(level, msg) {
@@ -97,7 +97,7 @@
     console.log(`[UC ${level}] ${msg}`);
   }
 
-  // extension/src/background/scrape_config.ts
+  // src/background/scrape_config.ts
   var _scrapeConfigDisabled = /* @__PURE__ */ new Set();
   var _scrapeConfig = {};
   var _scrapeConfigFetchedAt = 0;
@@ -159,7 +159,7 @@
     return { ...profile, mode: "near_live_polling", volume_profile: "normal" };
   }
 
-  // extension/src/background/tab_recovery.ts
+  // src/background/tab_recovery.ts
   var HOME_NAV_HARD_REFRESH_PLATFORMS = /* @__PURE__ */ new Set(["x", "threads", "lemon8"]);
   var lastForcedCycleByTab = {};
   var lastForcedReloadByTab = {};
@@ -624,7 +624,7 @@
     }
   }
 
-  // extension/src/background/util.ts
+  // src/background/util.ts
   var _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   var _jitterMs = (base, spread = 0.55) => Math.round(base * (1 - spread + Math.random() * spread * 2));
   var _humanGap = (base) => {
@@ -647,7 +647,7 @@
     return out;
   }
 
-  // extension/src/background/tab_selection.ts
+  // src/background/tab_selection.ts
   async function autoTabsEnabled() {
     const { ucAutoTabs } = await chrome.storage.local.get("ucAutoTabs");
     return ucAutoTabs !== false;
@@ -1128,10 +1128,45 @@
       return null;
     }
   }
+  async function canonicalScraperWindowId() {
+    try {
+      const vote = (tabs) => {
+        const counts = /* @__PURE__ */ new Map();
+        for (const t of tabs || []) {
+          const wid = Number(t && t.windowId);
+          if (!Number.isFinite(wid)) continue;
+          counts.set(wid, (counts.get(wid) || 0) + 1);
+        }
+        let best = null, bestCount = 0;
+        for (const [wid, c] of counts.entries()) {
+          if (c > bestCount || c === bestCount && (best == null || wid < best)) {
+            best = wid;
+            bestCount = c;
+          }
+        }
+        return best;
+      };
+      const patterns = scraperUrlPatterns();
+      const scraperTabs = patterns.length ? await chrome.tabs.query({ url: patterns }) : [];
+      const fromScraper = vote(scraperTabs);
+      if (fromScraper != null) return fromScraper;
+      const fromAll = vote(await chrome.tabs.query({}));
+      if (fromAll != null) return fromAll;
+      const wins = await chrome.windows.getAll({ type: "normal" }) || [];
+      const ids = wins.map((w) => Number(w && w.id)).filter(Number.isFinite);
+      return ids.length ? Math.min(...ids) : null;
+    } catch (e) {
+      return null;
+    }
+  }
   async function createTabInSocialGroup(createOptions, hint) {
     const groupHint = hint === void 0 ? await scraperGroupHint() : hint;
     const opts = { ...createOptions };
     if (groupHint && Number.isFinite(groupHint.windowId)) opts.windowId = groupHint.windowId;
+    else {
+      const wid = await canonicalScraperWindowId();
+      if (wid != null) opts.windowId = wid;
+    }
     const created = await chrome.tabs.create(opts);
     if (groupHint && Number.isFinite(groupHint.groupId) && created && created.id != null) {
       try {
@@ -1255,7 +1290,7 @@
     }
   }
 
-  // extension/src/background/page_recovery.ts
+  // src/background/page_recovery.ts
   var PAGE_RECOVERY_PREFIX = "uc-page-recovery:";
   var PAGE_RECOVERY_STATE_KEY = "ucPageRecovery";
   var PAGE_RECOVERY_MAX_ATTEMPTS = 3;
@@ -1516,7 +1551,7 @@
     }
   }
 
-  // extension/src/background/status.ts
+  // src/background/status.ts
   async function setStatus(patch) {
     const { ucStatus = {} } = await chrome.storage.local.get("ucStatus");
     await chrome.storage.local.set({ ucStatus: { ...ucStatus, ...patch } });
@@ -1526,7 +1561,7 @@
     return ucStatus;
   }
 
-  // extension/src/background/heartbeat.ts
+  // src/background/heartbeat.ts
   var SCRAPER_HEARTBEAT_TIMEOUT_MS = 12e3;
   var SCRAPER_HEARTBEAT_CONCURRENCY = 3;
   function extensionVersion() {
@@ -1699,7 +1734,7 @@
     }
   }
 
-  // extension/src/background/loops.ts
+  // src/background/loops.ts
   var KICK_DEBOUNCE_MS = 3e4;
   async function ensureLoops(reason) {
     const forceCycle = /browser_content_stale|manual|scrape|tabs_page|stale/i.test(reason || "");
@@ -1816,7 +1851,7 @@
     return out;
   }
 
-  // extension/src/background/browser_upload.ts
+  // src/background/browser_upload.ts
   var BROWSER_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
   var BROWSER_UPLOAD_IMAGE_MIN_BYTES = 2e4;
   var BROWSER_UPLOAD_FETCH_TIMEOUT_MS = 45e3;
@@ -2172,7 +2207,7 @@
     }
   }
 
-  // extension/src/background/memory.ts
+  // src/background/memory.ts
   var MEMORY_SENSITIVE_PLATFORMS = /* @__PURE__ */ new Set(["facebook", "threads"]);
   var MEMORY_RELOAD_THRESHOLD_JS_MB = 250;
   var MEMORY_RELOAD_DOM_NODES = 4e4;
@@ -2338,7 +2373,7 @@
     return { checked, reloaded, reasons };
   }
 
-  // extension/src/background/revisit_watchdog.ts
+  // src/background/revisit_watchdog.ts
   var BROWSER_REVISIT_WATCHDOG_PREFIX = "uc-browser-revisit-watchdog:";
   var BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS = 12e4;
   var BROWSER_REVISIT_RESULT_TIMEOUT_MS = 10 * 60 * 1e3;
@@ -2472,7 +2507,7 @@
     await chrome.alarms.create(alarmName, { when: next.deadline_at });
   }
 
-  // extension/src/background/content_injection.ts
+  // src/background/content_injection.ts
   var CONTENT_SCRIPT_FILE = "dist/content.js";
   var CONTENT_INJECT_DEBOUNCE_MS = 60 * 1e3;
   var _lastContentInjectByTab = {};
@@ -2553,7 +2588,7 @@
     return injected;
   }
 
-  // extension/src/shared/platforms.ts
+  // src/shared/platforms.ts
   var UC_PLATFORMS = [
     { id: "instagram", label: "Instagram", url: "https://www.instagram.com/", host: "www.instagram.com", cookieUrl: "https://www.instagram.com", cookie: "sessionid", scraper: true },
     // Threads moved threads.net → threads.com in Apr 2025 (.net just redirects).
@@ -2574,7 +2609,7 @@
     { id: "youtube", label: "YouTube", url: "https://www.youtube.com/", host: "www.youtube.com", cookieUrl: "https://www.youtube.com", cookie: "SID", scraper: true }
   ];
 
-  // extension/src/background/startup.ts
+  // src/background/startup.ts
   var ALARM = "uc-scrape";
   var WATCHDOG_MIN = 7;
   var ALARM_REFRESH = "uc-refresh";
@@ -2635,7 +2670,7 @@
     }
   }
 
-  // extension/src/background.ts
+  // src/background.ts
   self.addEventListener("error", (event) => {
     const detail = {
       kind: "sw_error_event",

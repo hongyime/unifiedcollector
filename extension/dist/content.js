@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // extension/src/shared/storage_helpers.ts
+  // src/shared/storage_helpers.ts
   var lsGet = (k, d) => {
     try {
       const v = localStorage.getItem(k);
@@ -41,7 +41,7 @@
     return Math.max(min, Math.min(max, n));
   }
 
-  // extension/src/shared/throttle.ts
+  // src/shared/throttle.ts
   var DEFAULT_THROTTLE_BACKOFF_MINS = {
     instagram: 75,
     threads: 20,
@@ -101,7 +101,7 @@
     return wallMins;
   }
 
-  // extension/src/shared/cooldown.ts
+  // src/shared/cooldown.ts
   function instagramLoggedInOwner() {
     try {
       const username = window._sharedData?.config?.viewer?.username;
@@ -186,7 +186,7 @@
     return "";
   }
 
-  // extension/src/native_scrapers.ts
+  // src/native_scrapers.ts
   function cleanText(value, limit = 1e3) {
     if (typeof value !== "string") return null;
     const text = value.replace(/\s+/g, " ").trim();
@@ -596,7 +596,7 @@
     return null;
   }
 
-  // extension/src/shared/ingest_client.ts
+  // src/shared/ingest_client.ts
   var DEFAULT_INGEST = "http://127.0.0.1:8765";
   var DEFAULT_CONTROL = "http://127.0.0.1:8700";
   var _cachedIngestBase = null;
@@ -641,7 +641,7 @@
     return secret ? { "X-UC-Bridge-Secret": secret } : {};
   }
 
-  // extension/src/shared/social_comments.ts
+  // src/shared/social_comments.ts
   var MAX_WALK_DEPTH = 64;
   function numOrNull(value) {
     const n = typeof value === "string" ? Number(value) : value;
@@ -752,7 +752,7 @@
     return out;
   }
 
-  // extension/src/content.ts
+  // src/content.ts
   (() => {
     const UC_CONTENT_VERSION = (() => {
       try {
@@ -1025,10 +1025,9 @@
       if (!request) return null;
       const type = String(msg && msg.type || "message");
       const timeoutMs = directSendTimeoutMs(msg);
-      if (!directFetchAllowed()) {
-        const proxied = await trySwFetchProxy(request);
-        return proxied;
-      }
+      const proxied = await trySwFetchProxy(request);
+      if (proxied) return proxied;
+      if (!directFetchAllowed()) return null;
       try {
         const response = await withDeadline(
           fetch(DIRECT_INGEST_BASE + request.path, {
@@ -1043,8 +1042,6 @@
         const body = await response.json().catch(() => ({}));
         return { ok: response.ok, direct_fallback: true, status: response.status, ...body };
       } catch (directError) {
-        const proxied = await trySwFetchProxy(request);
-        if (proxied) return proxied;
         throw directError;
       }
     }

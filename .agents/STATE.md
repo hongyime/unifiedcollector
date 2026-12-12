@@ -160,6 +160,27 @@ media re-download), resumable via chrome.storage.local cursor
 15s pacing + WallError throttle as PASS 2. Backfill universe: 762
 profiles have tagged media but only 16 accounts had pairs pre-sweep.
 
+ROUND 9 (2026-12-12, committed + deployed): Extension CORS + tab
+proliferation. Bridge sent no ACAO (allowlist unset) and TikTok/Meta CSP
++ Chrome LNA refuse page-context fetches to 127.0.0.1 before CORS;
+isolated-world probes (CDP + scripting.executeScript) prove every
+platform direct fetch fails (LocalNetworkAccessPermissionDenied / CSP).
+Fix: bridge reflects https:// + chrome-extension:// origins and always
+sends Allow-Private-Network (secret still gates all non-health routes,
+live-verified 401); content fallback is SW-proxy-first everywhere (direct
+= last resort only), removing console CORS/CSP errors. Dashboard :8700
+CORS allows chrome-extension://[a-p]+ (preflight was 400; now 200+ACAO,
+evil origins still rejected). Tabs: ungrouped tabs made the group hint
+null and tabs.create spawn stray windows; canonicalScraperWindowId()
+pins creation (incl. popup control tab) to the main CDP window. Live:
+1 window, tabBudget ok:true violations:[], extension reloaded + tabs
+hard-refreshed 6/6, control tab reopened after reload (Chrome closes
+extension pages on reload). Agent rule: never create CDP pages/tabs
+when testing (no /json/new, no MCP new_page on :9223) — attach to
+existing targets/SW only; earlier accumulation was agent CDP/MCP pages
+plus windowless tabs.create. chrome-daily-recycle.timer = backstop.
+Tests: dashboard + bridge + extension pass (pytest exit 0).
+
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to
 `.agents/handoffs/2026-12-03-state-archive.md`.

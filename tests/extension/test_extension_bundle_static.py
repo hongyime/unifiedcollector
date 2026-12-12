@@ -304,7 +304,7 @@ def test_scraper_tabs_are_limited_to_scheduler_selected_platforms():
     assert "Open scheduled tabs" in tabs_html
     assert "Six resident social tabs stay open: four permanent and two rotating" in tabs_js
     assert "closeDuplicateControlTabs" in tabs_js
-    assert 'chrome.tabs.create({ url, pinned: false })' in _read("extension/popup.js")
+    assert 'chrome.tabs.create({ url, pinned: false, ...windowId != null ? { windowId }' in _read("extension/popup.js")
 
 
 def test_scraper_tab_failover_persists_one_probe_without_preempting_residents():

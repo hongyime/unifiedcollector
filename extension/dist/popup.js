@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // extension/src/shared/log.ts
+  // src/shared/log.ts
   var LOG_KEY = "ucLog";
   async function readLog() {
     try {
@@ -17,7 +17,7 @@
     }
   }
 
-  // extension/src/shared/ingest_client.ts
+  // src/shared/ingest_client.ts
   var DEFAULT_INGEST = "http://127.0.0.1:8765";
   var DEFAULT_CONTROL = "http://127.0.0.1:8700";
   var _cachedIngestBase = null;
@@ -59,7 +59,7 @@
     return _cachedIngestBase;
   }
 
-  // extension/src/popup.ts
+  // src/popup.ts
   var $ = (id) => document.getElementById(id);
   var SCRAPER_URLS = [
     "https://www.instagram.com/*",
@@ -177,7 +177,24 @@
       }
     } catch (e) {
     }
-    await chrome.tabs.create({ url, pinned: false });
+    let windowId = null;
+    try {
+      const all = await chrome.tabs.query({});
+      const counts = /* @__PURE__ */ new Map();
+      for (const t of all || []) {
+        if (t.windowId == null) continue;
+        counts.set(t.windowId, (counts.get(t.windowId) || 0) + 1);
+      }
+      let best = 0;
+      for (const [wid, c] of counts.entries()) {
+        if (c > best || c === best && (windowId == null || wid < windowId)) {
+          windowId = wid;
+          best = c;
+        }
+      }
+    } catch (e) {
+    }
+    await chrome.tabs.create({ url, pinned: false, ...windowId != null ? { windowId } : {} });
   }
   $("tabsBtn").addEventListener("click", () => {
     openControlTabsPage().catch(() => {

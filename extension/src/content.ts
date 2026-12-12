@@ -380,19 +380,15 @@ async function directSendFallback(msg, error) {
   const type = String((msg && msg.type) || "message");
   const timeoutMs = directSendTimeoutMs(msg);
 
-  // On page origins whose CSP `connect-src` blocks http://127.0.0.1:*
-  // (instagram/threads/facebook), do NOT attempt the direct fetch: it would
-  // raise a "Refused to connect" console error before failing, even if we
-  // .catch() the promise. Go straight to the extension-origin SW proxy.
-  if (!directFetchAllowed()) {
-    const proxied = await trySwFetchProxy(request);
-    return proxied; // may be null; send() treats null as "no fallback"
-  }
-
-  // With the PNA opt-in removed, a direct fetch here only works from
-  // extension-origin contexts; the normal path is content → SW message →
-  // background fetch, which is CORS-exempt. The header is still attached so
-  // the fallback is not rejected by the bridge's secret check.
+  // SW proxy first on every platform: page-context direct fetches are
+  // refused before CORS on most origins (CSP connect-src on Meta/TikTok,
+  // Chrome LNA elsewhere) and only add console errors. The SW runs in
+  // extension origin, exempt from page CSP/LNA. Direct fetch is last
+  // resort only, for when the SW itself is unreachable, and skipped on
+  // platforms whose CSP refuses it outright.
+  const proxied = await trySwFetchProxy(request);
+  if (proxied) return proxied;
+  if (!directFetchAllowed()) return null;
   try {
     const response = await withDeadline(
       fetch(DIRECT_INGEST_BASE + request.path, {
@@ -407,14 +403,6 @@ async function directSendFallback(msg, error) {
     const body = await response.json().catch(() => ({}));
     return { ok: response.ok, direct_fallback: true, status: response.status, ...body };
   } catch (directError) {
-    // Chrome's Local Network Access / PNA policy blocks direct fetches to
-    // 127.0.0.1 from some page origins (observed: https://www.lemon8-app.com)
-    // regardless of CORS headers — the block fires before preflight. Fall
-    // back to a SW-proxied fetch: the service worker runs in extension
-    // origin (127.0.0.1/* declared in host_permissions), so its fetch is
-    // exempt from LNA and reaches the ingest bridge.
-    const proxied = await trySwFetchProxy(request);
-    if (proxied) return proxied;
     throw directError;
   }
 }

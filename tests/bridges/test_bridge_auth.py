@@ -72,9 +72,39 @@ async def test_cors_no_allowlist_does_not_reflect(monkeypatch):
         bridge_cors_middleware,
         "POST",
         "/social/ingest",
-        headers={"Origin": "https://evil.example"},
+        headers={"Origin": "http://evil.example"},
     )
     assert "Access-Control-Allow-Origin" not in resp.headers
+
+
+async def test_cors_reflects_https_and_extension_origins(monkeypatch):
+    # Content-script direct fallback fetches run with the platform page's
+    # https origin; extension pages use chrome-extension://.
+    monkeypatch.delenv("BRIDGE_CORS_ALLOWED_ORIGINS", raising=False)
+    for origin in ("https://www.tiktok.com", "chrome-extension://abc123"):
+        resp = await _call(
+            bridge_cors_middleware,
+            "POST",
+            "/social/ingest",
+            headers={"Origin": origin},
+        )
+        assert resp.headers["Access-Control-Allow-Origin"] == origin
+        assert resp.headers["Vary"] == "Origin"
+
+
+async def test_cors_echoes_private_network_preflight(monkeypatch):
+    monkeypatch.delenv("BRIDGE_CORS_ALLOWED_ORIGINS", raising=False)
+    resp = await _call(
+        bridge_cors_middleware,
+        "POST",
+        "/social/ingest",
+        headers={
+            "Origin": "https://www.tiktok.com",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert resp.headers["Access-Control-Allow-Origin"] == "https://www.tiktok.com"
+    assert resp.headers["Access-Control-Allow-Private-Network"] == "true"
 
 
 async def test_cors_reflects_allowlisted_origin(monkeypatch):
