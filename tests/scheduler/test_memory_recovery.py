@@ -97,4 +97,4 @@ async def test_sustained_pressure_schedules_one_lowest_priority_non_realtime_col
     await handler.run(_ctx(db, start))
     await handler.run(_ctx(db, start + timedelta(seconds=61)))
     await asyncio.sleep(0)
-    assert db.actions == [{"target": "unifiedcollector_collector_airbnb", "action": "pause"}]
+    assert db.actions == [{"target": "unifiedcollector_collector_profiles", "action": "pause"}]

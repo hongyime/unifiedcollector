@@ -40,7 +40,11 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # capture deleted); env-only.
 # 2026-12-12: UC_EXTENSION_EXPECTED_VERSION 1.23.128->1.23.129 for the CORS/tab
 # fix rollout; env-only, reviewed in the same commit.
-FROZEN_COMPOSE_SHA256 = "6d9d1825aa7dd6578e96729d0c0985e2d4f53383c0190dffa240e2b40b0efb36"
+# 2026-12-13: T06 profile-probe consolidation — collector_snapchat/airbnb/
+# bluesky/pinterest replaced by one collector_profiles service (768m, runner
+# without --source, env union of the four). Reviewed in the same commit;
+# storage-root default unchanged.
+FROZEN_COMPOSE_SHA256 = "a351f75490a096a9d4bbd62fbf0604d2a102db2d99f42272ecc4ee649b676a7e"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

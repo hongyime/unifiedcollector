@@ -95,42 +95,18 @@
       "zero_spend_reason": "Self-hosted collector; no paid data vendor or fallback."
     },
     {
-      "service": "collector_snapchat",
-      "provider": "Snapchat public web endpoints",
-      "charge_status": "No direct API billing path in configured client; platform terms risk",
-      "credentials_required": "None for public pages",
+      "service": "collector_profiles",
+      "provider": "Snapchat/Airbnb/Bluesky/Pinterest public endpoints (consolidated profile probes)",
+      "charge_status": "No direct API billing path in configured clients; platform terms/rate risk",
+      "credentials_required": "Varies by source; optional client keys or existing session state, none purchased",
       "effective_enablement": "enabled",
-      "zero_spend_reason": "Public HTTP only; no paid data vendor or fallback."
+      "zero_spend_reason": "Consolidated self-hosted probes (T06); no paid data vendor or fallback."
     },
     {
       "service": "collector_lemon8",
       "provider": "Lemon8 web/app API endpoints",
       "charge_status": "No direct API billing path in configured client; platform terms/rate risk",
       "credentials_required": "Existing user session may be used",
-      "effective_enablement": "enabled",
-      "zero_spend_reason": "Self-hosted client; no paid data vendor or fallback."
-    },
-    {
-      "service": "collector_airbnb",
-      "provider": "Airbnb public web/client API",
-      "charge_status": "No external paid data provider configured; provider API terms/rate risk remains",
-      "credentials_required": "AIRBNB_PUBLIC_API_KEY optional client parameter",
-      "effective_enablement": "enabled",
-      "zero_spend_reason": "Direct provider requests only; no purchased API/proxy fallback."
-    },
-    {
-      "service": "collector_bluesky",
-      "provider": "Bluesky AT Protocol public/PDS endpoints",
-      "charge_status": "Public protocol endpoints; no paid fallback configured",
-      "credentials_required": "App password optional for authenticated account data",
-      "effective_enablement": "enabled",
-      "zero_spend_reason": "Self-hosted protocol client; no purchased data vendor."
-    },
-    {
-      "service": "collector_pinterest",
-      "provider": "Pinterest web/native public endpoints",
-      "charge_status": "No direct API billing path in configured client; platform terms/rate risk",
-      "credentials_required": "Existing user browser/session state when available",
       "effective_enablement": "enabled",
       "zero_spend_reason": "Self-hosted client; no paid data vendor or fallback."
     },
