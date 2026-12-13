@@ -30,6 +30,10 @@ services:
     command: python -m src.dashboard.main
   node_worker:
     command: node worker.js
+
+volumes:
+  pgdata:
+  sessions_data:
 """
 
 
@@ -48,6 +52,7 @@ def test_inventory_sigma_and_sources():
     assert inv["sigma_max"] == 8 + 3 + pi.DEFAULT_MAX + 4 + pi.DEFAULT_MAX
     assert "wa-bridge-1" not in by_name
     assert "node_worker" in inv["uncovered"]
+    assert "pgdata" not in inv["all_services"] and "sessions_data" not in inv["all_services"]
 
 
 def test_summarize_samples_peak():

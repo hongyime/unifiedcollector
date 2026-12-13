@@ -9,7 +9,7 @@ import asyncio
 from src.bridges import ig_ingest
 
 
-class _BulkConn:
+class _BaseConn:
     def __init__(self):
         self.executes = []
         self.fetch_calls = []
@@ -19,6 +19,27 @@ class _BulkConn:
         self.ig = {}  # platform_user_id -> [id, username]
         self._seq = 0
 
+    def _next(self):
+        self._seq += 1
+        return self._seq
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls += 1
+        pid, uname = args[0], args[1]
+        cur = self.tiktok.setdefault(pid, [self._next(), uname])
+        cur[1] = uname
+        return cur[0]
+
+    async def fetchrow(self, query, *args):
+        self.fetchrow_calls += 1
+        return None
+
+    async def execute(self, query, *args):
+        self.executes.append((query, args))
+        return "INSERT 0 1"
+
+
+class _BulkConn(_BaseConn):
     async def fetch(self, query, *args):
         self.fetch_calls.append((query, args))
         if "tiktok_profiles" in query and "unnest" in query:
@@ -52,28 +73,9 @@ class _BulkConn:
             ]
         raise AssertionError(f"unexpected bulk fetch: {query[:80]}")
 
-    async def fetchval(self, query, *args):
-        self.fetchval_calls += 1
-        pid, uname = args[0], args[1]
-        cur = self.tiktok.setdefault(pid, [self._next(), uname])
-        cur[1] = uname
-        return cur[0]
 
-    async def fetchrow(self, query, *args):
-        self.fetchrow_calls += 1
-        return None
-
-    async def execute(self, query, *args):
-        self.executes.append((query, args))
-        return "INSERT 0 1"
-
-    def _next(self):
-        self._seq += 1
-        return self._seq
-
-
-class _SeqConn(_BulkConn):
-    fetch = None  # no fetch(): forces the sequential fallback path
+class _SeqConn(_BaseConn):
+    pass  # no fetch(): forces the sequential fallback path
 
 
 class _Acquire:
@@ -121,6 +123,7 @@ def test_tiktok_authors_resolved_in_one_bulk_pass():
 
 def test_tiktok_falls_back_sequential_without_fetch():
     conn = _SeqConn()
+    assert not hasattr(conn, "fetch")
     posts = [_tt_post("v1", "alice", "100"), _tt_post("v2", "alice", "100")]
     n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "tiktok", posts))
     assert n == 2
@@ -143,3 +146,19 @@ def test_instagram_stub_created_once_per_uid():
     post_args = [a for _, a in conn.executes]
     assert post_args[0][1] == post_args[1][1] == str(conn.ig["999"][0])
     assert post_args[2][1] == "existing-id"
+
+
+def test_instagram_bare_post_before_stub_post_attaches_to_same_batch_stub():
+    # Intentional deviation from sequential (documented in _posts.py): stubs
+    # are created before the bare-post username lookup, so this bare post
+    # attaches instead of landing NULL as it would sequentially.
+    conn = _BulkConn()
+    posts = [
+        {"platform_post_id": "baremedia", "author_username": "carol", "caption": "first"},
+        {"platform_post_id": "111_999", "author_username": "carol", "caption": "second"},
+    ]
+    n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "instagram", posts))
+    assert n == 2
+    assert conn.fetchrow_calls == 0 and conn.fetchval_calls == 0
+    post_args = [a for _, a in conn.executes]
+    assert post_args[0][1] == post_args[1][1] == str(conn.ig["999"][0])

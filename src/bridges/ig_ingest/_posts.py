@@ -5,10 +5,10 @@ Split out of ``__init__.py`` (split step 11); re-exported there.
 import logging
 from ._handles import _derive_handle_from_caption
 from ._handles import _enqueue_lemon8_profile_targets
-from ._handles import _ig_author_uid
 from ._handles import _enqueue_tiktok_profile_targets
 from ._handles import _enqueue_x_profile_targets
 from ._handles import _ensure_ig_profile
+from ._handles import _ig_author_uid
 from ._handles import _owner_account_for_follow
 from ._handles import _record_x_post_graph
 from ._ids import _VERIFIED_FILTER_PLATFORMS
@@ -40,6 +40,9 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
         # one profile round trip per post. Deduped last-username-wins for
         # TikTok (matches sequential ON CONFLICT UPDATE semantics) and
         # first-username stub for Instagram (matches _ensure_ig_profile).
+        # One intentional difference: uid stubs are created before the
+        # bare-post username lookup, so a bare post earlier in the batch can
+        # attach to a same-batch stub (sequential left it NULL).
         # Falls back to the sequential path when the connection has no
         # fetch() (test fakes) or the bulk query fails.
         _tt_bulk: dict | None = None

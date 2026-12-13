@@ -23,7 +23,7 @@ from pathlib import Path
 
 DEFAULT_MIN = 1  # src/db/connection.py DB_POOL_MIN_SIZE default
 DEFAULT_MAX = 5  # src/db/connection.py DB_POOL_MAX_SIZE default
-SKIP_SERVICES = {"postgres", "redis", "rabbitmq", "wa-bridge-1", "wa-bridge-2", "schema_init"}
+SKIP_SERVICES = {"postgres", "redis", "rabbitmq", "wa-bridge-1", "wa-bridge-2", "schema_init", "recon_egress_guard"}
 OWN_POOL_MAX = {"collector_profiles": 4}  # profile_only_runner.py all-mode create_pool max_size
 BUDGET_LIMIT = 160  # sigma + reserve target vs max_connections=200 (T02 enforces)
 

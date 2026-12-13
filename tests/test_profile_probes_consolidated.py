@@ -21,11 +21,24 @@ def test_single_consolidated_profile_service():
     assert svc["mem_limit"] == "768m"
     env = svc["environment"]
     for key in (
+        "DATABASE_URL",
+        "COLLECTOR_STARTUP_DELAY_SECONDS",
+        "COLLECTOR_VAULT_ROOT",
+        "PROFILE_ROUND_ROBIN_INTERVAL_SECONDS",
+        "NATIVE_PUBLIC_DISCOVERY_ENABLED",
         "SNAPCHAT_PROBE_ENABLED",
+        "SNAPCHAT_NATIVE_ENABLED",
+        "SNAPCHAT_FOLLOW_EDGE_ALLOWLIST",
+        "SNAPCHAT_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED",
         "AIRBNB_PROBE_ENABLED",
+        "AIRBNB_NATIVE_ENABLED",
+        "AIRBNB_PUBLIC_API_KEY",
         "BLUESKY_PROBE_ENABLED",
-        "PINTEREST_PROBE_ENABLED",
         "BLUESKY_STREAM_CANARY_ENABLED",
+        "BLUESKY_STREAM_CANARY_INTERVAL_SECONDS",
+        "PINTEREST_PROBE_ENABLED",
+        "PINTEREST_NATIVE_ENABLED",
+        "PINTEREST_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED",
     ):
         assert key in env, key
 
