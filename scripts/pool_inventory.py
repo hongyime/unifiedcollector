@@ -45,6 +45,14 @@ def parse_pool_value(raw: str | None, default: int) -> tuple[int, str]:
     return default, "unresolved-var"
 
 
+def _record_service_line(services: dict, current: str, line: str) -> None:
+    if _PYTHON_CMD_RE.search(line) or ("<<:" in line and ("collector-common" in line or "profile-probe" in line)):
+        services[current]["python"] = True
+    pm = _POOL_RE.match(line)
+    if pm:
+        services[current]["pool"][pm.group(1)] = pm.group(2)
+
+
 def _parse_service_blocks(text: str) -> dict[str, dict]:
     services: dict[str, dict] = {}
     current: str | None = None
@@ -61,14 +69,8 @@ def _parse_service_blocks(text: str) -> dict[str, dict]:
         if m:
             current = m.group(1)
             services[current] = {"pool": {}, "python": False}
-            continue
-        if current is None:
-            continue
-        if _PYTHON_CMD_RE.search(line) or ("<<:" in line and ("collector-common" in line or "profile-probe" in line)):
-            services[current]["python"] = True
-        pm = _POOL_RE.match(line)
-        if pm:
-            services[current]["pool"][pm.group(1)] = pm.group(2)
+        elif current is not None:
+            _record_service_line(services, current, line)
     return services
 
 

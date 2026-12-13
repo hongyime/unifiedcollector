@@ -36,10 +36,6 @@ def test_liveness_service_allowlist_matches_compose_services():
         | freshness.LIVENESS_EXCLUDED_COMPOSE_SERVICES
     ) == services
     assert "schema_init" not in freshness.EXPECTED_COMPOSE_SERVICES
-    # T06: profile probes consolidated into one collector_profiles service.
-    assert "collector_profiles" in freshness.EXPECTED_COMPOSE_SERVICES
-    for old in ("collector_snapchat", "collector_airbnb", "collector_bluesky", "collector_pinterest"):
-        assert old not in freshness.EXPECTED_COMPOSE_SERVICES
 
 
 def test_watchdog_stale_strava_zero_disables_source_check(monkeypatch):

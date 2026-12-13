@@ -119,6 +119,38 @@ async def _batch_resolve_authors(conn, platform, posts):
     return _tt_bulk, _ig_bulk, _ig_uname
 
 
+async def _resolve_profile_id(conn, platform, p, ppid, author, tt_bulk, ig_bulk, ig_uname):
+    if platform == "tiktok":
+        _tt_key = str(p.get("author_platform_id") or author)
+        profile_id = tt_bulk.get(_tt_key) if tt_bulk is not None else None
+        if profile_id is None:
+            profile_id = await conn.fetchval(
+                """
+                INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
+                VALUES ($1,$2,now(),now())
+                ON CONFLICT (platform_user_id) DO UPDATE SET
+                   username=EXCLUDED.username, updated_at=now()
+                RETURNING id
+                """,
+                _tt_key, author,
+            )
+        return profile_id
+    profile_id = None
+    _resolved = False
+    if ig_bulk is not None:
+        _uid = _ig_author_uid(ppid)
+        if _uid:
+            if _uid in ig_bulk:
+                profile_id, _resolved = ig_bulk[_uid], True
+        else:
+            _uname = p.get("author_username") or p.get("username") or None
+            if _uname and str(_uname).lower() in ig_uname:
+                profile_id, _resolved = ig_uname[str(_uname).lower()], True
+    if not _resolved:
+        profile_id = await _ensure_ig_profile(conn, ppid, p)
+    return profile_id
+
+
 async def _save_posts(pool, platform, posts, collection_surface: str = "unknown") -> int:
     """Upsert post metadata (caption, engagement, hashtags, mentions) into the
     platform's posts table. TikTok browser rows are first-party embedded state,
@@ -155,19 +187,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     author = (p.get("author_username") or "").strip().lstrip("@")
                     if not author:
                         continue
-                    _tt_key = str(p.get("author_platform_id") or author)
-                    profile_id = _tt_bulk.get(_tt_key) if _tt_bulk is not None else None
-                    if profile_id is None:
-                        profile_id = await conn.fetchval(
-                            """
-                            INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
-                            VALUES ($1,$2,now(),now())
-                            ON CONFLICT (platform_user_id) DO UPDATE SET
-                               username=EXCLUDED.username, updated_at=now()
-                            RETURNING id
-                            """,
-                            _tt_key, author,
-                        )
+                    profile_id = await _resolve_profile_id(conn, platform, p, ppid, author, _tt_bulk, _ig_bulk, _ig_uname)
                     await conn.execute(
                         """
                         INSERT INTO tiktok_posts
@@ -208,19 +228,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     # profile and attach profile_id at insert time so the post is
                     # never orphaned. COALESCE on UPDATE so a later collection that
                     # already set profile_id is never clobbered back to NULL.
-                    profile_id = None
-                    _resolved = False
-                    if _ig_bulk is not None:
-                        _uid = _ig_author_uid(ppid)
-                        if _uid:
-                            if _uid in _ig_bulk:
-                                profile_id, _resolved = _ig_bulk[_uid], True
-                        else:
-                            _uname = p.get("author_username") or p.get("username") or None
-                            if _uname and str(_uname).lower() in _ig_uname:
-                                profile_id, _resolved = _ig_uname[str(_uname).lower()], True
-                    if not _resolved:
-                        profile_id = await _ensure_ig_profile(conn, ppid, p)
+                    profile_id = await _resolve_profile_id(conn, platform, p, ppid, None, _tt_bulk, _ig_bulk, _ig_uname)
                     await conn.execute(
                         """
                         INSERT INTO instagram_posts
