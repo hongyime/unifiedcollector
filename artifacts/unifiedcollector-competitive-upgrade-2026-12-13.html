@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="visual-explainer-version" content="1.0.0">
+<title>unifiedcollector competitive upgrade — 19 tickets (2026-12-13)</title>
+<style>
+:root{--background:#101418;--surface:#171D23;--raised:#202830;--border:#36434F;--text:#E8EDF2;--muted:#A8B5C2;--accent:#67D4E8;--accent-soft:#182D34;--radius:12px;font-family:"Segoe UI",system-ui,-apple-system,sans-serif;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--background);color:var(--text);font-size:17px;line-height:1.65}a{color:var(--accent);text-underline-offset:4px}a:hover{text-decoration-thickness:2px}button,summary,a{-webkit-tap-highlight-color:transparent}button:focus-visible,summary:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:5px}button{font:inherit}svg{display:block;max-width:100%;height:auto}svg text{font-family:"Segoe UI",system-ui,sans-serif}p{margin:0 0 16px}h1,h2,h3{line-height:1.15;letter-spacing:-.025em}h1{font-size:clamp(32px,5vw,52px);font-weight:650;max-width:780px;margin:20px 0}h2{font-size:27px;font-weight:600;margin:0 0 12px}h3{font-size:19px;font-weight:600;margin:0 0 10px}code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}code{font-size:.88em;color:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.7;margin:0}small,.muted{color:var(--muted)}[hidden]{display:none!important}
+.page{width:min(1080px,calc(100% - 80px));margin:auto}.masthead{padding:28px 0;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);gap:16px}.brand{font-size:14px;font-weight:650;letter-spacing:.035em}.brand::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-right:10px}.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600}.intro{padding:52px 0 32px}.lead{font-size:19px;color:var(--muted);max-width:750px}.toc{display:flex;gap:26px;padding:0 0 28px;border-bottom:1px solid var(--border);flex-wrap:wrap}.toc a{font-size:14px;color:var(--muted);text-decoration:none}.toc a:hover{color:var(--accent)}.toc span{color:var(--accent);margin-right:7px}.section{padding:40px 0;border-bottom:1px solid var(--border)}.section-heading{display:flex;gap:18px;align-items:baseline;margin-bottom:20px}.number{font-size:13px;color:var(--accent);font-family:ui-monospace,Consolas,monospace}.section-description{max-width:760px;color:var(--muted)}.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:28px}.flow{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:1fr 1fr 1fr;gap:36px}.flow li{position:relative;padding:8px 0}.flow li:not(:last-child)::after{content:"→";position:absolute;right:-25px;top:37px;color:var(--accent);font-size:23px}.step-kicker{color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.09em;display:block;margin-bottom:12px}.flow p{font-size:15px;color:var(--muted);margin-bottom:0}.caption{font-size:14px;color:var(--muted);margin:16px 0 0;max-width:850px}.diagram-tabs{display:flex;gap:8px;margin:24px 0 14px;flex-wrap:wrap}.diagram-tabs button{border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--muted);font-size:13px;padding:8px 14px;cursor:pointer}.diagram-tabs button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}.diagram{margin:0}.diagram+.diagram{margin-top:24px}.diagram-frame{overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:24px}.diagram-frame svg{min-width:680px;width:100%}.diagram-label{font-size:13px;color:var(--muted);margin-bottom:16px}.reading-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:48px}.reading-grid p{color:var(--muted);font-size:16px}.rule{border-left:2px solid var(--accent);padding-left:20px;margin:28px 0}.rule p{color:var(--text)}details{border-top:1px solid var(--border);padding:16px 0}details:last-child{border-bottom:1px solid var(--border)}summary{cursor:pointer;font-size:15px;font-weight:600}details>p,details>pre{margin:14px 0 0;color:var(--muted)}.next{list-style:none;counter-reset:actions;padding:0;margin:0}.next li{counter-increment:actions;display:grid;grid-template-columns:32px 1fr;gap:14px;padding:18px 0;border-top:1px solid var(--border)}.next li:first-child{border-top:0;padding-top:0}.next li::before{content:counter(actions,decimal-leading-zero);font-size:13px;color:var(--accent);padding-top:3px;font-family:ui-monospace,Consolas,monospace}.next strong{font-weight:600}.next p{color:var(--muted);font-size:15px;margin:4px 0 0}.footer{padding:24px 0 40px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:20px}.node{fill:var(--raised);stroke:var(--border);stroke-width:1.5}.node-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}.edge{fill:none;stroke:var(--muted);stroke-width:1.5}.edge-accent{fill:none;stroke:var(--accent);stroke-width:1.5}.svg-text{fill:var(--text);font-size:17px}.svg-sub{fill:var(--muted);font-size:13px}.boundary{fill:none;stroke:var(--border);stroke-width:1.5;stroke-dasharray:6 5}
+@media(max-width:700px){.page{width:calc(100% - 40px)}.masthead{padding:20px 0}.intro{padding:34px 0 24px}.lead{font-size:17px}.section{padding:30px 0}.section-heading{gap:12px}.reading-grid{grid-template-columns:1fr;gap:24px}.panel{padding:22px}.flow{grid-template-columns:1fr;gap:28px}.flow li:not(:last-child)::after{content:"↓";left:0;right:auto;top:auto;bottom:-29px}.diagram-frame{padding:18px}.footer{flex-direction:column;gap:6px}.toc{gap:18px}.masthead .eyebrow{font-size:10px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{:root{--background:#FFFFFF;--surface:#FFFFFF;--raised:#F2F4F5;--border:#67727D;--text:#111820;--muted:#344350;--accent:#075A6B;--accent-soft:#E8F0F2;color-scheme:light}body{font-size:11pt}.page{width:100%}.intro,.section{padding:20px 0}.toc,.diagram-tabs{display:none!important}.diagram[hidden]{display:block!important}.diagram-frame{overflow:visible;break-inside:avoid}.diagram-frame svg{min-width:0}.reading-grid{display:block}details>*{display:block}h1{font-size:30pt}a{color:var(--accent)}.footer{padding-bottom:0}}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="masthead"><div class="brand">Visual Explainer</div><div class="eyebrow">Shared style · v1.0</div></header>
+  <main>
+    <div class="intro">
+      <div class="eyebrow">unifiedcollector · competitive upgrade · 2026-12-13</div>
+      <h1>19 tickets to stop masked failures — and measure what matters.</h1>
+      <p class="lead">A read-only, local-first collector (35 containers, one host) researched against best-in-class OSS, every claim re-grounded locally. The pattern to kill: primary feeds look healthy while secondary feeds (transcripts, comments, segments) silently die. Snapshot at harvest: 35/35 containers healthy, full test suite exit 0, Postgres at 62/200 connections.</p>
+    </div>
+    <nav class="toc" aria-label="Document sections"><a href="#overview"><span>01</span>Visual overview</a><a href="#details"><span>02</span>Details</a><a href="#next-steps"><span>03</span>Next steps</a></nav>
+
+    <section class="section" id="overview" aria-labelledby="overview-title">
+      <div class="section-heading"><span class="number">01</span><h2 id="overview-title">Visual overview</h2></div>
+      <p class="section-description">Measure first (connections, uptime, subfeed outcomes), fix the seams, then let each change prove itself with a deterministic test — heavy bets only behind a spike gate.</p>
+      <div class="panel">
+        <ol class="flow" aria-label="Upgrade workflow">
+          <li><span class="step-kicker">Measure</span><h3>Make the invisible measurable.</h3><p>DB connection peak, per-subfeed outcomes, time-weighted uptime — today all three are estimates or snapshots.</p></li>
+          <li><span class="step-kicker">Fix seams</span><h3>Consolidate and classify.</h3><p>5 probe containers → 1 runner, batched bridge writes, classified retry/pairing states, proven restores.</p></li>
+          <li><span class="step-kicker">Prove</span><h3>Every item carries its test.</h3><p>19 tickets, each with file scope, dependencies and a pass/fail acceptance check. The 10x bet is spike-gated.</p></li>
+        </ol>
+      </div>
+      
+<figure class="diagram" id="context-view">
+<p class="caption">On a narrow screen, scroll the diagram sideways.</p>
+<div class="diagram-frame" tabindex="0" role="region" aria-label="Ticket dependency waves diagram; scroll horizontally on narrow screens">
+<div class="diagram-label">Ticket waves · dependencies flow left to right</div>
+<svg viewBox="0 0 940 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="dag-title dag-desc">
+<title id="dag-title">unifiedcollector upgrade ticket waves</title><desc id="dag-desc">Wave 1 has eleven tickets with no dependencies. Wave 2 follows measurement and seams. Wave 3 needs subfeed outcomes. The final spike gate needs measurements, caps, sampler, probes and vault sweep.</desc>
+<defs><marker id="dag-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="#A8B5C2"/></marker></defs>
+<text x="20" y="28" class="svg-sub">WAVE 1 · START ANYWHERE (11)</text>
+<rect x="20" y="40" width="150" height="44" rx="8" class="node-accent"/><text x="95" y="67" text-anchor="middle" class="svg-text">T01 measure DB</text>
+<rect x="20" y="94" width="150" height="44" rx="8" class="node"/><text x="95" y="121" text-anchor="middle" class="svg-text">T03 sampler calc</text>
+<rect x="20" y="148" width="150" height="44" rx="8" class="node"/><text x="95" y="175" text-anchor="middle" class="svg-text">T05 subfeed outcomes</text>
+<rect x="20" y="202" width="150" height="44" rx="8" class="node"/><text x="95" y="229" text-anchor="middle" class="svg-text">T06 probes · T07 bridge</text>
+<rect x="20" y="256" width="150" height="44" rx="8" class="node"/><text x="95" y="283" text-anchor="middle" class="svg-text">T10/T11/T13/T14/T15/T18</text>
+<path d="M170 62 H250" class="edge" marker-end="url(#dag-arrow)"/>
+<path d="M170 116 H210 V140 H250" class="edge" marker-end="url(#dag-arrow)"/>
+<path d="M170 170 H250" class="edge" marker-end="url(#dag-arrow)"/>
+<text x="20" y="150" class="svg-sub"></text>
+<text x="258" y="28" class="svg-sub">WAVE 2 · SEAMS APPLIED (4)</text>
+<rect x="258" y="40" width="160" height="44" rx="8" class="node-accent"/><text x="338" y="67" text-anchor="middle" class="svg-text">T02 pool caps</text>
+<rect x="258" y="94" width="160" height="44" rx="8" class="node"/><text x="338" y="121" text-anchor="middle" class="svg-text">T04 sampler wired</text>
+<rect x="258" y="148" width="160" height="44" rx="8" class="node"/><text x="338" y="175" text-anchor="middle" class="svg-text">T08 browser E2E</text>
+<rect x="258" y="202" width="160" height="44" rx="8" class="node"/><text x="338" y="229" text-anchor="middle" class="svg-text">T12 WA lifecycle</text>
+<path d="M418 62 H498" class="edge" marker-end="url(#dag-arrow)"/>
+<path d="M418 170 H498" class="edge" marker-end="url(#dag-arrow)"/>
+<text x="506" y="28" class="svg-sub">WAVE 3 · NEEDS OUTCOMES (3)</text>
+<rect x="506" y="40" width="170" height="44" rx="8" class="node"/><text x="591" y="67" text-anchor="middle" class="svg-text">T09 extraction spike</text>
+<rect x="506" y="94" width="170" height="44" rx="8" class="node"/><text x="591" y="121" text-anchor="middle" class="svg-text">T16 per-feature CI</text>
+<rect x="506" y="148" width="170" height="44" rx="8" class="node"/><text x="591" y="175" text-anchor="middle" class="svg-text">T17 quota broker</text>
+<path d="M676 95 H760 V150 H792" class="edge" marker-end="url(#dag-arrow)"/>
+<path d="M418 116 H736 V190 H792" class="edge" marker-end="url(#dag-arrow)"/>
+<path d="M170 224 H230 V230 H258" class="edge" marker-end="url(#dag-arrow)"/>
+<text x="784" y="28" class="svg-sub">GATE</text>
+<rect x="784" y="130" width="140" height="64" rx="8" class="node-accent"/><text x="854" y="157" text-anchor="middle" class="svg-text">T19 X1 spike</text><text x="854" y="179" text-anchor="middle" class="svg-sub">go / no-go only</text>
+</svg>
+</div>
+<figcaption class="caption">19 tickets, no cycles. T01 (measure DB connections) is startable today; T19 needs measurements, caps, sampler, probe consolidation and the vault sweep before its go/no-go gate.</figcaption>
+</figure>
+    </section>
+
+    <section class="section" id="details" aria-labelledby="details-title">
+      <div class="section-heading"><span class="number">02</span><h2 id="details-title">Details</h2></div>
+      <div class="reading-grid">
+        <div><h3>What the research found</h3><p>External research (Cairn, on a separate research host) produced 10 upgrade blocks across 4 categories; local re-grounding then verified all 22 cited URLs (HTTP 200), corrected yt-dlp stars to 215k, discarded an unverified Baileys license claim, and measured Postgres live at 62/200 connections. Two net-new items and one 10x bet came from local evidence.</p><div class="rule"><p>Do-not-build traps: no proxy-rotation service, no browser farm, no extra recon modules, no monitoring platform before the local seams are measured.</p></div><p>Competitors are all $0 self-hosted OSS: yt-dlp, gallery-dl (GPL-2.0 — patterns only), Scrapy, Playwright, Telethon, Baileys, SpiderFoot, PgBouncer/restic/pgBackRest (measure-first only).</p></div>
+        <div>
+          <details open><summary>Top 5 highest-ROI wins</summary><p><strong>B1</strong> probes+bridge batching (frees ≤768 MiB reserved) · <strong>D1</strong> connection budget (snapshot already 62/200) · <strong>D3</strong> uptime sampler · <strong>A1</strong> per-subfeed outcomes · <strong>D2</strong> weekly restore drill. Each maps to tickets T06/T07, T01/T02, T03/T04, T05, T14 with the tests in the board below.</p></details>
+          <details><summary>Baseline blind spots</summary><p>No time-weighted uptime, no per-feature success rates, frontend coverage = AppShell only, no WhatsApp unit suite, no automated browser/bridge E2E. Tickets T03/T16/T08/T11 build exactly those seams.</p></details>
+          <details><summary>The 10x bet (T19/X1)</summary><p>Collapse per-source containers toward one supervised runtime — spike-gated: 7-day parallel run must prove stall isolation, freshness within 10% of baseline, and &lt;100 peak DB connections, or the answer is no-go. Trade-off stated: bigger blast radius, mitigated by per-source sub-processes.</p></details>
+        </div>
+      </div>
+      <h3 style="margin-top:36px">All 19 tickets</h3>
+      <p class="caption">Execution order is numbering order; dependencies reference ticket IDs. T01 is startable immediately.</p>
+      <div class="panel" style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:14px"><thead><tr><th align="left" style="padding:8px">ID</th><th align="left" style="padding:8px">Ticket</th><th align="left" style="padding:8px">Depends on</th><th align="left" style="padding:8px">Primary acceptance test</th></tr></thead><tbody><tr><td><code>T01</code></td><td>D1 measure DB peak + pool inventory</td><td>—</td><td>24h pg_stat_activity peak + per-service Σ maxima report</td></tr><tr><td><code>T02</code></td><td>D1 apply pool caps Σ ≤ 160/200</td><td>T01</td><td>pool-budget test green; peak <160, zero exhaustion</td></tr><tr><td><code>T03</code></td><td>D3 health-sample schema + uptime calc</td><td>—</td><td>pure-function tests: exact uptime/coverage/restarts</td></tr><tr><td><code>T04</code></td><td>D3 wire sampler into watchdog</td><td>T03</td><td>stopped service shows outage; ≥99% samples/1h soak</td></tr><tr><td><code>T05</code></td><td>A1 per-subfeed outcome records</td><td>—</td><td>primary-OK + transcript-fail fixture = partial, never complete</td></tr><tr><td><code>T06</code></td><td>B1a consolidate 5 probe containers → 1 runner</td><td>—</td><td>5 fixtures → 5 outcomes; reserved 960→192 MiB</td></tr><tr><td><code>T07</code></td><td>B1b batch bridge author resolution</td><td>—</td><td>author queries ≤ batch count; keys = sequential baseline</td></tr><tr><td><code>T08</code></td><td>B2 extension→bridge contract E2E seam</td><td>T07</td><td>fails on invalid msg / lost checkpoint / duplicate retry</td></tr><tr><td><code>T09</code></td><td>A2 extraction measurement + streaming spike</td><td>T05</td><td>identical metadata ×2 runs, bounded temp, MiB table</td></tr><tr><td><code>T10</code></td><td>C1 Telegram classified FloodWait states</td><td>—</td><td>mocked wait honored, no early retry, health classified</td></tr><tr><td><code>T11</code></td><td>C2a WhatsApp bridge unit-test seam</td><td>—</td><td>offline npm test green, deterministic 408 double</td></tr><tr><td><code>T12</code></td><td>C2b WA lifecycle states + stale-pair alert</td><td>T11</td><td>fake 408 → disconnected + pairing-required, no fake success</td></tr><tr><td><code>T13</code></td><td>C3 recon provenance + run summary</td><td>—</td><td>fixture ok/fail/skip → 100% attributed, counts match</td></tr><tr><td><code>T14</code></td><td>D2 backup checksum + weekly restore drill</td><td>—</td><td>isolated restore exit 0 + smoke + checksum; corrupt cases fail loud</td></tr><tr><td><code>T15</code></td><td>N1 media-vault integrity sweep (report-only)</td><td>—</td><td>exactly the seeded bad IDs reported; nothing modified</td></tr><tr><td><code>T16</code></td><td>Eval: per-feature success rates in CI</td><td>T05</td><td>fixture junitxml → hand-counted per-feature rates</td></tr><tr><td><code>T17</code></td><td>N3 cross-collector quota broker</td><td>T05</td><td>bucket=2, 3rd call deferred with reason, none dropped</td></tr><tr><td><code>T18</code></td><td>N2 analyzer change-feed export seam</td><td>—</td><td>fixture PKs+tombstones exact; re-export dedupes</td></tr><tr><td><code>T19</code></td><td>X1 single-runtime consolidation spike (gate)</td><td>T01,T02,T04,T06,T15</td><td>go/no-go report vs thresholds; no-go is success</td></tr></tbody></table></div>
+    </section>
+
+    <section class="section" id="next-steps" aria-labelledby="next-title">
+      <div class="section-heading"><span class="number">03</span><h2 id="next-title">Next steps</h2></div>
+      <ol class="next"><li><div><strong>Start T01 today.</strong><p>Run the 24h connection-peak sampler — it settles the 220–250 vs 200 pool scare with data, and unblocks T02 and the T19 gate.</p></div></li><li><div><strong>Run wave 1 in parallel.</strong><p>T03, T05, T06, T07, T10, T11, T13, T14, T15, T18 have no dependencies; each is one focused session with its test in the same ticket.</p></div></li><li><div><strong>Gate the bet last.</strong><p>T19/X1 only after T01+T02+T04+T06+T15 land measurements. Source documents: proposal and ticket board in the repo under docs/research/ and .agents/tickets/ (2026-12-13).</p></div></li></ol>
+    </section>
+  </main>
+  <footer class="footer"><span>Visual Explainer · Shared presentation standard</span><span>Standalone HTML · No runtime dependencies</span></footer>
+</div>
+<script>
+(() => {
+  const controls = document.getElementById('diagram-controls');
+  const buttons = [...controls.querySelectorAll('button[data-view]')];
+  function show(id) {
+    for (const button of buttons) {
+      const selected = button.dataset.view === id;
+      button.setAttribute('aria-pressed', String(selected));
+      document.getElementById(button.dataset.view).hidden = !selected;
+    }
+  }
+  controls.hidden = false;
+  for (const button of buttons) button.addEventListener('click', () => show(button.dataset.view));
+  show('context-view');
+})();
+</script>
+</body>
+</html>

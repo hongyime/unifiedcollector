@@ -1,3 +1,16 @@
+# RESEARCH (2026-12-13): Competitive-upgrade proposal complete, awaiting Bryan's pick
+
+Proposal: `docs/research/03-unifiedcollector-competitive-upgrade-proposal-2026-12-13.md`
+(raw Cairn harvest: `docs/research/02-unifiedcollector-cairn-harvest-2026-12-13.md`,
+E14 project `proj_002`, also saved on E14 under its `docs/research/02-…`).
+Bryan approved all items 2026-12-13 → tickets (19, DAG, evals as acceptance):
+`.agents/tickets/2026-12-13-competitive-upgrade/tickets.md` (T01 startable now).
+No code edited, nothing committed. Note: `docs/` is gitignored — the two
+`docs/research/` files are local-only until force-added on commit.
+Published HTML: https://35z0xgqp7drt.postplan.dev (local:
+`artifacts/unifiedcollector-competitive-upgrade-2026-12-13.html`, scrubbed —
+no hostnames/IPs/secrets; check_html passed). Next: execute T01 on Bryan's word.
+
 # CURRENT TASK (2026-12-05): Fix all masked secondary-feed failures
 
 Full brief: `.agents/handoffs/2026-12-05-masked-feed-triage.md`. All fixes

@@ -17,7 +17,7 @@ flowchart LR
 
   subgraph Collection[UnifiedCollector services]
     Workers[Timed source workers<br/>YouTube · TikTok · Instagram · Lemon8<br/>GitHub · Strava · Search · Website · Exposure]
-    Profiles[Five profile-only services<br/>Snapchat · PayPal · Airbnb · Bluesky · Pinterest]
+    Profiles[One consolidated profile-probe service<br/>Snapchat · Airbnb · Bluesky · Pinterest]
     Spiderfoot[collector_spiderfoot<br/>SpiderFoot · Maigret · GHunt]
     Ext[Extension content/page hooks<br/>background service worker]
     Bridge[Multi-platform HTTP ingest bridge<br/>src.bridges.ig_ingest :8765]
@@ -194,7 +194,7 @@ The `media_items` table has required source/entity/content/path fields, while `s
 | **Bluesky** | **No posts collected by this profile-only probe.** | AT Protocol profile probe requires a DID and records handle, display name, description, avatar, follower/following/post counts and indexed time. |
 | **Pinterest** | **No posts collected.** | Profile probe records display name, bio, avatar, follower/pin/board counts. Username-to-Gmail is only emitted as a low-confidence discovered-link heuristic, not verified email. |
 
-The five profile-only services are queue-driven, rate-limited probes. They write one platform profile row per successful username and mark not-found/error status; they do not download media or build a spider queue.
+The four profile-only sources run in one consolidated service (`collector_profiles`, T06) as queue-driven, rate-limited probes. They write one platform profile row per successful username and mark not-found/error status; they do not download media or build a spider queue.
 
 ## Scheduling, health, and recovery
 
@@ -229,7 +229,7 @@ The efficiency audit also identified remaining pressure points. These are risks 
 
 | Area | Concrete finding | Status and practical impact |
 |---|---|---|
-| **Profile-probe containers** | Compose still runs five 192 MiB profile-only services (960 MiB reserved in total), while `profile_only_runner.py` can run all five sources in one process. | Consolidation was excluded from the approved changes. The separate services isolate stalls, but retain the extra memory limits, processes, and database pools. |
+| **Profile-probe containers** | **Done (T06, 2026-12-13):** the four sources run in one `collector_profiles` service (768m limit, one pool) via `profile_only_runner.py` without `--source`; previously four services reserved 192m×3 + 512m. | Per-source exception isolation is retained in-process; a hard stall in one source's cycle can delay the others until its internal timeouts fire — the accepted trade-off, revisit if stall incidents appear. |
 | **Bridge post writes** | `_save_posts()` still resolves Instagram authors through per-post profile lookups/inserts and then inserts posts one at a time. | Candidate/revisit and profile-target batching is done; this separate author/post loop remains sequential and can add round trips on large browser batches. |
 | **Global PostgreSQL pool budget** | The audit estimated a theoretical 220–250 application connections across active pools against PostgreSQL's configured ceiling of 200. | This is a peak-capacity estimate, not evidence of observed saturation. Pool caps are per process, so measure combined live pool demand before raising any cap. |
 | **Browser and container memory** | Instagram Playwright collection launches isolated Chromium processes per profile/post operation, while the separate cookie-vault service manages host Chrome sessions. Five profile workers and other capped services can also peak together. | The audit flags potential browser churn and host memory contention. The cookie vault does not make the Instagram worker reuse its browser process. |
