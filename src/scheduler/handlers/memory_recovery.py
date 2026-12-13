@@ -14,12 +14,11 @@ logger = logging.getLogger(__name__)
 
 # Realtime capacity is reserved: these sources are never automatically paused.
 _ELIGIBLE = (
-    "unifiedcollector_collector_airbnb", "unifiedcollector_collector_snapchat",
-    "unifiedcollector_collector_pinterest", "unifiedcollector_collector_website",
+    "unifiedcollector_collector_profiles", "unifiedcollector_collector_website",
     "unifiedcollector_collector_search", "unifiedcollector_collector_exposure",
     "unifiedcollector_collector_github", "unifiedcollector_collector_lemon8",
     "unifiedcollector_collector_instagram", "unifiedcollector_collector_tiktok",
-    "unifiedcollector_collector_youtube", "unifiedcollector_collector_bluesky",
+    "unifiedcollector_collector_youtube",
     "unifiedcollector_collector_strava", "unifiedcollector_collector_facebook",
     "unifiedcollector_collector_x", "unifiedcollector_collector_threads",
 )

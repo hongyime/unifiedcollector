@@ -4,21 +4,19 @@ from __future__ import annotations
 from scripts.verify_env_split import parse_compose
 
 _PROBES = (
-    "collector_snapchat",
-    "collector_airbnb",
-    "collector_bluesky",
-    "collector_pinterest",
+    "SNAPCHAT_PROBE_ENABLED",
+    "AIRBNB_PROBE_ENABLED",
+    "BLUESKY_PROBE_ENABLED",
+    "PINTEREST_PROBE_ENABLED",
 )
 
 
-def test_profile_anchor_is_applied_to_each_service() -> None:
+def test_profile_anchor_is_applied_to_the_consolidated_service() -> None:
     env_files, inline_env = parse_compose()
     assert "volumes" not in env_files
     assert "depends_on" not in env_files
     assert "env_file" not in env_files
     assert "collector" not in env_files
-    for name in _PROBES:
-        assert any(entry.endswith("common.env") for entry in env_files[name])
-        source = name.removeprefix("collector_")
-        probe = source.upper() + "_PROBE_ENABLED"
-        assert probe in inline_env[name]
+    assert any(entry.endswith("common.env") for entry in env_files["collector_profiles"])
+    for probe in _PROBES:
+        assert probe in inline_env["collector_profiles"]

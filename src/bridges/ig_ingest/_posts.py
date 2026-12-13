@@ -8,6 +8,7 @@ from ._handles import _enqueue_lemon8_profile_targets
 from ._handles import _enqueue_tiktok_profile_targets
 from ._handles import _enqueue_x_profile_targets
 from ._handles import _ensure_ig_profile
+from ._handles import _ig_author_uid
 from ._handles import _owner_account_for_follow
 from ._handles import _record_x_post_graph
 from ._ids import _VERIFIED_FILTER_PLATFORMS
@@ -25,6 +26,131 @@ logger = logging.getLogger("social_ingest")
 # ---------------------------------------------------------------------------
 # structured post + comment metadata (captions/likes/comments threads)
 # ---------------------------------------------------------------------------
+async def _batch_resolve_authors(conn, platform, posts):
+    # Batch author resolution (T07): one bulk upsert per page instead of
+    # one profile round trip per post. Deduped last-username-wins for
+    # TikTok (matches sequential ON CONFLICT UPDATE semantics) and
+    # first-username stub for Instagram (matches _ensure_ig_profile).
+    # One intentional difference: uid stubs are created before the
+    # bare-post username lookup, so a bare post earlier in the batch can
+    # attach to a same-batch stub (sequential left it NULL).
+    # Falls back to the sequential path when the connection has no
+    # fetch() (test fakes) or the bulk query fails.
+    _tt_bulk: dict | None = None
+    _ig_bulk: dict | None = None
+    _ig_uname: dict = {}
+    if hasattr(conn, "fetch"):
+        try:
+            if platform == "tiktok":
+                _candidates: dict[str, str] = {}
+                for _p in posts:
+                    if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(_p):
+                        continue
+                    if not str(_p.get("platform_post_id") or ""):
+                        continue
+                    _author = (_p.get("author_username") or "").strip().lstrip("@")
+                    if _author:
+                        _candidates[str(_p.get("author_platform_id") or _author)] = _author
+                if _candidates:
+                    _rows = await conn.fetch(
+                        """
+                        INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
+                        SELECT u.pid, u.uname, now(), now()
+                        FROM unnest($1::text[], $2::text[]) AS u(pid, uname)
+                        ON CONFLICT (platform_user_id) DO UPDATE SET
+                           username=EXCLUDED.username, updated_at=now()
+                        RETURNING platform_user_id, id
+                        """,
+                        list(_candidates), list(_candidates.values()),
+                    )
+                    _tt_bulk = {str(_r["platform_user_id"]): _r["id"] for _r in _rows}
+            elif platform == "instagram":
+                _uid_unames: dict[str, str | None] = {}
+                _usernames: dict[str, None] = {}
+                for _p in posts:
+                    if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(_p):
+                        continue
+                    _ppid = str(_p.get("platform_post_id") or "")
+                    if not _ppid:
+                        continue
+                    _uid = _ig_author_uid(_ppid)
+                    if _uid:
+                        _uid_unames.setdefault(
+                            _uid, _p.get("author_username") or _p.get("username") or None
+                        )
+                    else:
+                        _uname = _p.get("author_username") or _p.get("username") or None
+                        if _uname:
+                            _usernames[str(_uname).lower()] = None
+                _ig_bulk = {}
+                if _uid_unames:
+                    _rows = await conn.fetch(
+                        "SELECT platform_user_id, id FROM instagram_profiles "
+                        "WHERE platform_user_id = ANY($1::text[])",
+                        list(_uid_unames),
+                    )
+                    _ig_bulk = {str(_r["platform_user_id"]): str(_r["id"]) for _r in _rows}
+                    _missing = [u for u in _uid_unames if u not in _ig_bulk]
+                    if _missing:
+                        _rows = await conn.fetch(
+                            """
+                            INSERT INTO instagram_profiles (platform_user_id, username)
+                            SELECT u.pid, u.uname FROM unnest($1::text[], $2::text[]) AS u(pid, uname)
+                            ON CONFLICT (platform_user_id) DO UPDATE SET
+                                username = COALESCE(instagram_profiles.username, EXCLUDED.username)
+                            RETURNING platform_user_id, id
+                            """,
+                            _missing, [_uid_unames[u] for u in _missing],
+                        )
+                        _ig_bulk.update({str(_r["platform_user_id"]): str(_r["id"]) for _r in _rows})
+                if _usernames:
+                    _rows = await conn.fetch(
+                        "SELECT lower(username) AS lu, id FROM instagram_profiles "
+                        "WHERE lower(username) = ANY($1::text[])",
+                        list(_usernames),
+                    )
+                    for _r in _rows:
+                        _ig_uname.setdefault(str(_r["lu"]), str(_r["id"]))
+        except Exception:
+            logger.debug("batch author resolution failed for %s; using sequential path", platform, exc_info=True)
+            _tt_bulk = None
+            _ig_bulk = None
+            _ig_uname = {}
+    return _tt_bulk, _ig_bulk, _ig_uname
+
+
+async def _resolve_profile_id(conn, platform, p, ppid, author, tt_bulk, ig_bulk, ig_uname):
+    if platform == "tiktok":
+        _tt_key = str(p.get("author_platform_id") or author)
+        profile_id = tt_bulk.get(_tt_key) if tt_bulk is not None else None
+        if profile_id is None:
+            profile_id = await conn.fetchval(
+                """
+                INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
+                VALUES ($1,$2,now(),now())
+                ON CONFLICT (platform_user_id) DO UPDATE SET
+                   username=EXCLUDED.username, updated_at=now()
+                RETURNING id
+                """,
+                _tt_key, author,
+            )
+        return profile_id
+    profile_id = None
+    _resolved = False
+    if ig_bulk is not None:
+        _uid = _ig_author_uid(ppid)
+        if _uid:
+            if _uid in ig_bulk:
+                profile_id, _resolved = ig_bulk[_uid], True
+        else:
+            _uname = p.get("author_username") or p.get("username") or None
+            if _uname and str(_uname).lower() in ig_uname:
+                profile_id, _resolved = ig_uname[str(_uname).lower()], True
+    if not _resolved:
+        profile_id = await _ensure_ig_profile(conn, ppid, p)
+    return profile_id
+
+
 async def _save_posts(pool, platform, posts, collection_surface: str = "unknown") -> int:
     """Upsert post metadata (caption, engagement, hashtags, mentions) into the
     platform's posts table. TikTok browser rows are first-party embedded state,
@@ -33,7 +159,9 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
         return 0
     n = 0
     default_surface = normalize_collection_surface(collection_surface)
+    posts = list(posts)
     async with pool.acquire() as conn:
+        _tt_bulk, _ig_bulk, _ig_uname = await _batch_resolve_authors(conn, platform, posts)
         for p in posts:
             if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(p):
                 continue
@@ -59,16 +187,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     author = (p.get("author_username") or "").strip().lstrip("@")
                     if not author:
                         continue
-                    profile_id = await conn.fetchval(
-                        """
-                        INSERT INTO tiktok_profiles (platform_user_id, username, collected_at, updated_at)
-                        VALUES ($1,$2,now(),now())
-                        ON CONFLICT (platform_user_id) DO UPDATE SET
-                           username=EXCLUDED.username, updated_at=now()
-                        RETURNING id
-                        """,
-                        str(p.get("author_platform_id") or author), author,
-                    )
+                    profile_id = await _resolve_profile_id(conn, platform, p, ppid, author, _tt_bulk, _ig_bulk, _ig_uname)
                     await conn.execute(
                         """
                         INSERT INTO tiktok_posts
@@ -109,7 +228,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     # profile and attach profile_id at insert time so the post is
                     # never orphaned. COALESCE on UPDATE so a later collection that
                     # already set profile_id is never clobbered back to NULL.
-                    profile_id = await _ensure_ig_profile(conn, ppid, p)
+                    profile_id = await _resolve_profile_id(conn, platform, p, ppid, None, _tt_bulk, _ig_bulk, _ig_uname)
                     await conn.execute(
                         """
                         INSERT INTO instagram_posts

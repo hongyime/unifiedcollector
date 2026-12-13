@@ -96,10 +96,12 @@ SERVICE_SOURCES: dict[str, list[str]] = {
     "collector_x": ["src/core/extractor_fallback.py", "src/core/subprocess_downloader.py", "src/core/vault.py", "src/db"],
     "collector_threads": ["src/core/extractor_fallback.py", "src/core/subprocess_downloader.py", "src/core/vault.py", "src/db"],
     "collector_github": COMMON_WORKER_PATHS + ["src/collectors/github"],
-    "collector_snapchat": PROFILE_PROBE_PATHS + ["src/collectors/snapchat"],
-    "collector_airbnb": PROFILE_PROBE_PATHS + ["src/collectors/airbnb"],
-    "collector_bluesky": PROFILE_PROBE_PATHS + ["src/collectors/bluesky"],
-    "collector_pinterest": PROFILE_PROBE_PATHS + ["src/collectors/pinterest"],
+    "collector_profiles": PROFILE_PROBE_PATHS + [
+        "src/collectors/snapchat",
+        "src/collectors/airbnb",
+        "src/collectors/bluesky",
+        "src/collectors/pinterest",
+    ],
     "collector_strava": COMMON_WORKER_PATHS + [
         "src/collectors/strava",
         "src/core/strava_route_queue.py",
