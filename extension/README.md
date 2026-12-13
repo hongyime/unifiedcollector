@@ -119,4 +119,6 @@ by `manifest.json` under `dist/`.
 - `src/popup.ts`, `src/tabs.ts` — popup and platform-tab management
 - `../src/bridges/ig_ingest/` — collector-side aiohttp ingest package
 
-<!-- extension version is auto-bumped by scripts/hooks/pre-commit on any extension change. -->
+<!-- extension version is auto-bumped by scripts/hooks/pre-commit on any extension change;
+the hook syncs manifest.json, src/inject.ts, package.json/lock, compose
+UC_EXTENSION_EXPECTED_VERSION, the frozen compose-hash guard, and dist/. -->

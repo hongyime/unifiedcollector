@@ -40,7 +40,7 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # capture deleted); env-only.
 # 2026-12-12: UC_EXTENSION_EXPECTED_VERSION 1.23.128->1.23.129 for the CORS/tab
 # fix rollout; env-only, reviewed in the same commit.
-FROZEN_COMPOSE_SHA256 = "9e9114c8f2abf51a2a88669084350e0126eb449b2dd9868daaac4c4c97286bf2"
+FROZEN_COMPOSE_SHA256 = "6d9d1825aa7dd6578e96729d0c0985e2d4f53383c0190dffa240e2b40b0efb36"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

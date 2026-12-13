@@ -180,6 +180,10 @@ when testing (no /json/new, no MCP new_page on :9223) — attach to
 existing targets/SW only; earlier accumulation was agent CDP/MCP pages
 plus windowless tabs.create. chrome-daily-recycle.timer = backstop.
 Tests: dashboard + bridge + extension pass (pytest exit 0).
+Hook: scripts/hooks/pre-commit installed via core.hooksPath (executable
+bit fixed in 6fc4b971) and extended to sync ALL version spots on bump
+(manifest, inject.ts, package.json/lock, compose expected-version,
+frozen compose hash, dist build); live bump to 1.23.130 done through it.
 
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to

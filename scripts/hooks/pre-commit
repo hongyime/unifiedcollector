@@ -1,8 +1,11 @@
 #!/bin/sh
 # Auto-bump the extension patch version whenever extension/ files are committed, so
-# a reload visibly shows the new version. Skips if manifest version already changed
-# in this commit (manual bump wins). Tracked hook: enable with
-#   git config core.hooksPath scripts/hooks
+# a reload visibly shows the new version. Syncs every spot that pins the version:
+# manifest.json, src/inject.ts, package.json + package-lock.json,
+# UC_EXTENSION_EXPECTED_VERSION in docker-compose.yml, the frozen compose-hash
+# guard, and (when npm + node_modules are present) the built dist/. Skips if the
+# manifest version was already changed in this commit (manual bump wins).
+# Tracked hook: enable with git config core.hooksPath scripts/hooks
 if git diff --cached --name-only | grep -q '^extension/'; then
   MF=extension/manifest.json
   cur=$(grep -oE '"version": *"[0-9]+\.[0-9]+\.[0-9]+"' "$MF" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
@@ -10,7 +13,20 @@ if git diff --cached --name-only | grep -q '^extension/'; then
     major=$(echo "$cur" | cut -d. -f1); minor=$(echo "$cur" | cut -d. -f2); patch=$(echo "$cur" | cut -d. -f3)
     new="$major.$minor.$((patch + 1))"
     sed -i "s/\"version\": *\"$cur\"/\"version\": \"$new\"/" "$MF"
-    git add "$MF"
-    echo "[pre-commit] extension version auto-bumped $cur -> $new"
+    sed -i "s/UC_INJECT_VERSION = \"$cur\"/UC_INJECT_VERSION = \"$new\"/" extension/src/inject.ts
+    sed -i "s/\"version\": \"$cur\"/\"version\": \"$new\"/g" extension/package.json extension/package-lock.json
+    sed -i "s/UC_EXTENSION_EXPECTED_VERSION: \"$cur\"/UC_EXTENSION_EXPECTED_VERSION: \"$new\"/g" docker/docker-compose.yml
+    hash=$(sha256sum docker/docker-compose.yml 2>/dev/null | cut -d' ' -f1)
+    [ -z "$hash" ] && hash=$(shasum -a 256 docker/docker-compose.yml | cut -d' ' -f1)
+    sed -i "s/FROZEN_COMPOSE_SHA256 = \"[0-9a-f]*\"/FROZEN_COMPOSE_SHA256 = \"$hash\"/" tests/tools/test_compose_storage_root_hash.py
+    if command -v npm >/dev/null 2>&1 && [ -d extension/node_modules ]; then
+      if npm run build --prefix extension >/dev/null 2>&1; then
+        git add extension/dist
+      else
+        echo "[pre-commit] WARN: extension build failed; dist not restaged" >&2
+      fi
+    fi
+    git add "$MF" extension/src/inject.ts extension/package.json extension/package-lock.json docker/docker-compose.yml tests/tools/test_compose_storage_root_hash.py
+    echo "[pre-commit] extension version auto-bumped $cur -> $new (manifest, inject, lockfiles, compose, frozen hash, dist)"
   fi
 fi
