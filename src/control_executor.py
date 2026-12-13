@@ -16,13 +16,13 @@ logger = logging.getLogger(__name__)
 # Only public/messaging collector workers are controllable. Infrastructure,
 # browsers, bridges, sessions, dashboards, and the scheduler are deliberately absent.
 ALLOWED_SERVICES = frozenset({
-    "unifiedcollector_collector_airbnb", "unifiedcollector_collector_beeper",
-    "unifiedcollector_collector_bluesky", "unifiedcollector_collector_exposure",
+    "unifiedcollector_collector_beeper",
+    "unifiedcollector_collector_exposure",
     "unifiedcollector_collector_facebook",
     "unifiedcollector_collector_github", "unifiedcollector_collector_instagram",
     "unifiedcollector_collector_lemon8",
-    "unifiedcollector_collector_pinterest", "unifiedcollector_collector_search",
-    "unifiedcollector_collector_snapchat", "unifiedcollector_collector_strava",
+    "unifiedcollector_collector_profiles", "unifiedcollector_collector_search",
+    "unifiedcollector_collector_strava",
     "unifiedcollector_collector_telegram", "unifiedcollector_collector_tiktok",
     "unifiedcollector_collector_threads",
     "unifiedcollector_collector_whatsapp", "unifiedcollector_collector_website",

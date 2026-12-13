@@ -799,64 +799,39 @@ services:
     restart: unless-stopped
     logging: *bounded-json-logs
 
-  # Profile probes each run alone so one stalled source cannot block the
-  # other four. Shared image, memory, and mounts live in x-profile-probe.
-  # Environment stays on each service: a YAML merge replaces that map
-  # instead of combining it. 192m each; the old shared cap was 256m.
-  collector_snapchat:
+  # Profile probes consolidated (T06): the runner without --source runs all
+  # four sources in one process, round-robin with per-source exception
+  # isolation and its own env gates. Shared image/mounts live in
+  # x-profile-probe. mem_limit 768m covers the largest measured single-source
+  # peak (Pinterest ~456MiB sampled 2026-12-13) plus the other three idle
+  # collectors; the previous reserved total was 192m x3 + 512m = 1088m.
+  collector_profiles:
     <<: *profile-probe
-    container_name: unifiedcollector_collector_snapchat
-    command: python -m src.collectors.profile_only_runner --source snapchat
+    container_name: unifiedcollector_collector_profiles
+    command: python -m src.collectors.profile_only_runner
+    mem_limit: 768m
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "30"
+      COLLECTOR_VAULT_ROOT: /vault
+      PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
+      NATIVE_PUBLIC_DISCOVERY_ENABLED: "${NATIVE_PUBLIC_DISCOVERY_ENABLED:-0}"
       SNAPCHAT_PROBE_ENABLED: "${SNAPCHAT_PROBE_ENABLED:-1}"
       SNAPCHAT_NATIVE_ENABLED: "${SNAPCHAT_NATIVE_ENABLED:-1}"
       SNAPCHAT_FOLLOW_EDGE_ALLOWLIST: "${SNAPCHAT_FOLLOW_EDGE_ALLOWLIST:-}"
-      NATIVE_PUBLIC_DISCOVERY_ENABLED: "${NATIVE_PUBLIC_DISCOVERY_ENABLED:-0}"
       SNAPCHAT_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED: "${SNAPCHAT_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED:-1}"
-      PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
-  collector_airbnb:
-    <<: *profile-probe
-    container_name: unifiedcollector_collector_airbnb
-    command: python -m src.collectors.profile_only_runner --source airbnb
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
-      COLLECTOR_STARTUP_DELAY_SECONDS: "60"
       AIRBNB_PROBE_ENABLED: "${AIRBNB_PROBE_ENABLED:-1}"
       AIRBNB_NATIVE_ENABLED: "${AIRBNB_NATIVE_ENABLED:-1}"
-      NATIVE_PUBLIC_DISCOVERY_ENABLED: "${NATIVE_PUBLIC_DISCOVERY_ENABLED:-0}"
       AIRBNB_PUBLIC_API_KEY: "${AIRBNB_PUBLIC_API_KEY:-}"
-      PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
-  collector_bluesky:
-    <<: *profile-probe
-    container_name: unifiedcollector_collector_bluesky
-    command: python -m src.collectors.profile_only_runner --source bluesky
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
-      COLLECTOR_STARTUP_DELAY_SECONDS: "75"
-      COLLECTOR_VAULT_ROOT: /vault
       BLUESKY_PROBE_ENABLED: "${BLUESKY_PROBE_ENABLED:-1}"
       # Canary passed on 2026-12-05 (cursor persisted, reconnect + DB
       # readback receipt state=ready); enables the Jetstream profile-change
       # stream that refreshes tracked profiles between round-robin probes.
       BLUESKY_STREAM_CANARY_ENABLED: "${BLUESKY_STREAM_CANARY_ENABLED:-1}"
       BLUESKY_STREAM_CANARY_INTERVAL_SECONDS: "${BLUESKY_STREAM_CANARY_INTERVAL_SECONDS:-21600}"
-      PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
-  collector_pinterest:
-    <<: *profile-probe
-    container_name: unifiedcollector_collector_pinterest
-    command: python -m src.collectors.profile_only_runner --source pinterest
-    mem_limit: 512m
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
-      COLLECTOR_STARTUP_DELAY_SECONDS: "90"
-      COLLECTOR_VAULT_ROOT: /vault
       PINTEREST_PROBE_ENABLED: "${PINTEREST_PROBE_ENABLED:-1}"
       PINTEREST_NATIVE_ENABLED: "${PINTEREST_NATIVE_ENABLED:-1}"
-      NATIVE_PUBLIC_DISCOVERY_ENABLED: "${NATIVE_PUBLIC_DISCOVERY_ENABLED:-0}"
       PINTEREST_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED: "${PINTEREST_PROBE_NATIVE_PUBLIC_DISCOVERY_ENABLED:-1}"
-      PROFILE_ROUND_ROBIN_INTERVAL_SECONDS: "${PROFILE_ROUND_ROBIN_INTERVAL_SECONDS:-60}"
 
   # Browser/extension capture stays primary. These isolated processes only
   # claim their own exhausted fallback jobs and never drive browser login.
