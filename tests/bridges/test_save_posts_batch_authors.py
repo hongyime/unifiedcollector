@@ -40,37 +40,48 @@ class _BaseConn:
 
 
 class _BulkConn(_BaseConn):
+    def _bulk_tiktok(self, args):
+        rows = []
+        for pid, uname in zip(args[0], args[1], strict=True):
+            cur = self.tiktok.setdefault(pid, [self._next(), uname])
+            cur[1] = uname
+            rows.append({"platform_user_id": pid, "id": cur[0]})
+        return rows
+
+    def _ig_existing(self, args):
+        return [
+            {"platform_user_id": pid, "id": self.ig[pid][0]}
+            for pid in args[0]
+            if pid in self.ig
+        ]
+
+    def _bulk_ig_insert(self, args):
+        rows = []
+        for pid, uname in zip(args[0], args[1], strict=True):
+            cur = self.ig.setdefault(pid, [self._next(), uname])
+            if cur[1] is None:
+                cur[1] = uname
+            rows.append({"platform_user_id": pid, "id": cur[0]})
+        return rows
+
+    def _ig_by_username(self, args):
+        wanted = set(args[0])
+        return [
+            {"lu": pid_id[1].lower(), "id": pid_id[0]}
+            for pid_id in self.ig.values()
+            if pid_id[1] and pid_id[1].lower() in wanted
+        ]
+
     async def fetch(self, query, *args):
         self.fetch_calls.append((query, args))
         if "tiktok_profiles" in query and "unnest" in query:
-            rows = []
-            for pid, uname in zip(args[0], args[1], strict=True):
-                cur = self.tiktok.setdefault(pid, [self._next(), uname])
-                cur[1] = uname
-                rows.append({"platform_user_id": pid, "id": cur[0]})
-            return rows
+            return self._bulk_tiktok(args)
         if "platform_user_id = ANY" in query:
-            return [
-                {"platform_user_id": pid, "id": self.ig[pid][0]}
-                for pid in args[0]
-                if pid in self.ig
-            ]
+            return self._ig_existing(args)
         if "INSERT INTO instagram_profiles" in query and "unnest" in query:
-            rows = []
-            for pid, uname in zip(args[0], args[1], strict=True):
-                cur = self.ig.setdefault(pid, [self._next(), uname])
-                if cur[1] is None:
-                    cur[1] = uname
-                rows.append({"platform_user_id": pid, "id": cur[0]})
-            return rows
+            return self._bulk_ig_insert(args)
         if "lower(username) = ANY" in query:
-            wanted = set(args[0])
-            return [
-                {"lu": uname.lower(), "id": pid_id[0]}
-                for pid_id in self.ig.values()
-                if pid_id[1] and pid_id[1].lower() in wanted
-                for uname in [pid_id[1]]
-            ]
+            return self._ig_by_username(args)
         raise AssertionError(f"unexpected bulk fetch: {query[:80]}")
 
 

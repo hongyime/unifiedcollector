@@ -2737,7 +2737,9 @@ def test_threads_facebook_post_upsert_backfills_blank_author():
 
 
 def test_tiktok_browser_structured_rows_have_profile_and_comment_upserts():
-    posts = inspect.getsource(ig_ingest._save_posts)
+    from src.bridges.ig_ingest._posts import _batch_resolve_authors
+
+    posts = inspect.getsource(ig_ingest._save_posts) + inspect.getsource(_batch_resolve_authors)
     comments = inspect.getsource(ig_ingest._save_comments)
 
     assert '"tiktok"' in posts

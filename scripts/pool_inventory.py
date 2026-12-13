@@ -45,7 +45,7 @@ def parse_pool_value(raw: str | None, default: int) -> tuple[int, str]:
     return default, "unresolved-var"
 
 
-def inventory_from_compose(text: str) -> dict:
+def _parse_service_blocks(text: str) -> dict[str, dict]:
     services: dict[str, dict] = {}
     current: str | None = None
     in_services = False
@@ -64,35 +64,44 @@ def inventory_from_compose(text: str) -> dict:
             continue
         if current is None:
             continue
-        if _PYTHON_CMD_RE.search(line) or "<<:" in line and ("collector-common" in line or "profile-probe" in line):
+        if _PYTHON_CMD_RE.search(line) or ("<<:" in line and ("collector-common" in line or "profile-probe" in line)):
             services[current]["python"] = True
         pm = _POOL_RE.match(line)
         if pm:
             services[current]["pool"][pm.group(1)] = pm.group(2)
+    return services
+
+
+def _entry_for(name: str, data: dict) -> dict | None:
+    if name in SKIP_SERVICES:
+        return None
+    max_raw = data["pool"].get("DB_POOL_MAX_SIZE")
+    if max_raw is None and not data["python"] and name not in OWN_POOL_MAX:
+        return None
+    if name in OWN_POOL_MAX and max_raw is None:
+        effective_max, source = OWN_POOL_MAX[name], "runner-code"
+    else:
+        effective_max, source = parse_pool_value(max_raw, DEFAULT_MAX)
+    effective_min, _ = parse_pool_value(data["pool"].get("DB_POOL_MIN_SIZE"), DEFAULT_MIN)
+    return {"service": name, "min": effective_min, "max": effective_max, "max_source": source}
+
+
+def inventory_from_compose(text: str) -> dict:
+    services = _parse_service_blocks(text)
     entries = []
     uncovered = []
-    in_services_section = set(services)
     for name, data in services.items():
-        if name in SKIP_SERVICES:
-            continue
-        max_raw = data["pool"].get("DB_POOL_MAX_SIZE")
-        if max_raw is None and not data["python"] and name not in OWN_POOL_MAX:
+        entry = _entry_for(name, data)
+        if entry is not None:
+            entries.append(entry)
+        elif name not in SKIP_SERVICES:
             uncovered.append(name)
-            continue
-        if name in OWN_POOL_MAX and max_raw is None:
-            effective_max, source = OWN_POOL_MAX[name], "runner-code"
-        else:
-            effective_max, source = parse_pool_value(max_raw, DEFAULT_MAX)
-        effective_min, _ = parse_pool_value(data["pool"].get("DB_POOL_MIN_SIZE"), DEFAULT_MIN)
-        entries.append(
-            {"service": name, "min": effective_min, "max": effective_max, "max_source": source}
-        )
     entries.sort(key=lambda e: e["service"])
     return {
         "entries": entries,
         "sigma_max": sum(e["max"] for e in entries),
         "uncovered": sorted(uncovered),
-        "all_services": sorted(in_services_section),
+        "all_services": sorted(services),
     }
 
 
