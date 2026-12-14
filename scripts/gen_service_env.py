@@ -4,6 +4,7 @@
 For every docker/env/<name>.env.example with a sibling <name>.env,
 append any keys missing from the runtime file using the template's
 default value. Existing values are NEVER overwritten or printed.
+Empty template defaults are skipped (unset != empty for many pg/client libs).
 Idempotent: a second run adds 0 keys.
 """
 from pathlib import Path
@@ -31,7 +32,7 @@ def sync(env_dir: Path = ENV_DIR) -> dict[str, int]:
         if not runtime.exists():
             continue
         have = _keys(runtime)
-        missing = [(k, v) for k, v in _keys(tpl).items() if k not in have]
+        missing = [(k, v) for k, v in _keys(tpl).items() if k not in have and v != ""]
         if not missing:
             added[runtime.name] = 0
             continue

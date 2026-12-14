@@ -1195,6 +1195,7 @@ services:
       RECON_USERNAME_MODULES: "${RECON_USERNAME_MODULES:-maigret}"
       RECON_USERNAME_ENGINE: "${RECON_USERNAME_ENGINE:-maigret}"
       RECON_ADMISSION_POLICY_PATH: "/app/config/task-37-admission-policy.json"
+      RECON_ADMISSION_SHARED_GID: "1000"
       RECON_ADMISSION_STATE_PATH: "/var/lib/unifiedcollector/recon-admission/task-37-admission-state.json"
       # Reduced-spam defaults (was 6h digest + 15min delta). See scheduler/__init__.py.
       STATUS_HEARTBEAT_INTERVAL_HOURS: "${STATUS_HEARTBEAT_INTERVAL_HOURS:-24}"
