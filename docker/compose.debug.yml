@@ -1,0 +1,36 @@
+# Debug overlay (SEC-004): py-spy attach for SIGCHLD-wedge diagnostics.
+# Usage: docker compose -f docker/docker-compose.yml -f docker/compose.debug.yml up -d
+services:
+  collector_youtube:
+    cap_add:
+    - SYS_PTRACE
+  collector_tiktok:
+    cap_add:
+    - SYS_PTRACE
+  collector_search:
+    cap_add:
+    - SYS_PTRACE
+  collector_strava:
+    cap_add:
+    - SYS_PTRACE
+  collector_website:
+    cap_add:
+    - SYS_PTRACE
+  collector_exposure:
+    cap_add:
+    - SYS_PTRACE
+  collector_lemon8:
+    cap_add:
+    - SYS_PTRACE
+  collector_telegram:
+    cap_add:
+    - SYS_PTRACE
+  collector_beeper:
+    cap_add:
+    - SYS_PTRACE
+  collector_whatsapp:
+    cap_add:
+    - SYS_PTRACE
+  collector_instagram:
+    cap_add:
+    - SYS_PTRACE

@@ -59,6 +59,17 @@ def _config() -> tuple[str, str, str]:
     )
 
 
+def _apply_thread(fields: dict, thread_id, env_thread: str) -> None:
+    """Set message_thread_id from explicit override else env thread."""
+    effective = thread_id if thread_id is not None else env_thread
+    if effective in (None, ""):
+        return
+    try:
+        fields["message_thread_id"] = int(effective)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        logger.warning("invalid telegram thread id: %r", effective)
+
+
 def _post(token: str, payload: dict) -> bool:
     """Blocking POST to sendMessage. Returns True on HTTP 200. Never raises."""
     global _TEXT_COOLDOWN_UNTIL
@@ -120,7 +131,7 @@ def _split_text(text: str, *, limit: int | None = None) -> list[str]:
     return parts or [""]
 
 
-async def send(text: str, parse_mode: str = "HTML") -> bool:
+async def send(text: str, parse_mode: str = "HTML", thread_id=None) -> bool:
     """Send a message to the configured chat. No-op (False) if unconfigured."""
     token, chat_id, thread = _config()
     if not token or not chat_id:
@@ -132,11 +143,7 @@ async def send(text: str, parse_mode: str = "HTML") -> bool:
         "parse_mode": parse_mode,
         "disable_web_page_preview": True,
     }
-    if thread:
-        try:
-            base_payload["message_thread_id"] = int(thread)
-        except ValueError:
-            logger.warning("invalid TELEGRAM_THREAD_ID=%r (not an int)", thread)
+    _apply_thread(base_payload, thread_id, thread)
 
     parts = _split_text(text)
     ok = True
@@ -362,7 +369,7 @@ def _coerce_media_result(result) -> tuple[bool, int, str, str]:
 
 
 async def send_document_detailed(url_or_path: str, caption: str = "",
-                                 parse_mode: str = "HTML") -> tuple[bool, int, str, str]:
+                                 parse_mode: str = "HTML", thread_id=None) -> tuple[bool, int, str, str]:
     """Send media as a document and keep bounded Telegram error detail."""
     token, chat_id, thread = _config()
     if not token or not chat_id:
@@ -373,11 +380,7 @@ async def send_document_detailed(url_or_path: str, caption: str = "",
         "caption": _truncate_caption(caption),
         "parse_mode": parse_mode,
     }
-    if thread:
-        try:
-            fields["message_thread_id"] = int(thread)
-        except ValueError:
-            logger.warning("invalid TELEGRAM_THREAD_ID=%r", thread)
+    _apply_thread(fields, thread_id, thread)
     try:
         result = await asyncio.to_thread(
             _post_media_detailed, token, "sendDocument", "document", url_or_path, fields,
@@ -416,7 +419,7 @@ async def send_document_to_detailed(chat_id: int, url_or_path: str, caption: str
 
 async def send_photo_detailed(url_or_path: str, caption: str = "",
                               parse_mode: str = "HTML",
-                              disable_notification: bool = False) -> tuple[bool, int, str, str]:
+                              disable_notification: bool = False, thread_id=None) -> tuple[bool, int, str, str]:
     """Send a photo and keep bounded Telegram error detail for fallback buckets."""
     token, chat_id, thread = _config()
     if not token or not chat_id:
@@ -429,11 +432,7 @@ async def send_photo_detailed(url_or_path: str, caption: str = "",
     }
     if disable_notification:
         fields["disable_notification"] = "true"
-    if thread:
-        try:
-            fields["message_thread_id"] = int(thread)
-        except ValueError:
-            logger.warning("invalid TELEGRAM_THREAD_ID=%r", thread)
+    _apply_thread(fields, thread_id, thread)
     try:
         result = await asyncio.to_thread(
             _post_media_detailed, token, "sendPhoto", "photo", url_or_path, fields,
@@ -446,6 +445,7 @@ async def send_photo_detailed(url_or_path: str, caption: str = "",
                 url_or_path,
                 caption=caption,
                 parse_mode=parse_mode,
+                thread_id=thread_id,
             )
             if doc_ok or doc_retry > 0:
                 return doc_ok, doc_retry, "document_fallback", doc_description
@@ -458,7 +458,7 @@ async def send_photo_detailed(url_or_path: str, caption: str = "",
 
 async def send_photo(url_or_path: str, caption: str = "",
                      parse_mode: str = "HTML",
-                     disable_notification: bool = False) -> tuple[bool, int]:
+                     disable_notification: bool = False, thread_id=None) -> tuple[bool, int]:
     """Send a photo. ``url_or_path`` can be a public URL or local file path.
 
     Returns (ok, retry_after_seconds). retry_after > 0 only on 429.
@@ -469,12 +469,13 @@ async def send_photo(url_or_path: str, caption: str = "",
         caption=caption,
         parse_mode=parse_mode,
         disable_notification=disable_notification,
+        thread_id=thread_id,
     )
     return ok, retry_after
 
 
 async def send_document(url_or_path: str, caption: str = "",
-                        parse_mode: str = "HTML") -> tuple[bool, int]:
+                        parse_mode: str = "HTML", thread_id=None) -> tuple[bool, int]:
     """Send media as a document fallback when Telegram cannot process a photo.
 
     This preserves the operator log entry for odd/corrupt/unsupported images
@@ -485,6 +486,7 @@ async def send_document(url_or_path: str, caption: str = "",
         url_or_path,
         caption=caption,
         parse_mode=parse_mode,
+        thread_id=thread_id,
     )
     return ok, retry_after
 
@@ -492,7 +494,7 @@ async def send_document(url_or_path: str, caption: str = "",
 async def send_video_detailed(url_or_path: str, caption: str = "",
                               parse_mode: str = "HTML",
                               thumbnail_path: str | None = None,
-                              disable_notification: bool = False) -> tuple[bool, int, str, str]:
+                              disable_notification: bool = False, thread_id=None) -> tuple[bool, int, str, str]:
     """Send a video and keep bounded Telegram error detail for fallback buckets."""
     token, chat_id, thread = _config()
     if not token or not chat_id:
@@ -506,11 +508,7 @@ async def send_video_detailed(url_or_path: str, caption: str = "",
     }
     if disable_notification:
         fields["disable_notification"] = "true"
-    if thread:
-        try:
-            fields["message_thread_id"] = int(thread)
-        except ValueError:
-            logger.warning("invalid TELEGRAM_THREAD_ID=%r", thread)
+    _apply_thread(fields, thread_id, thread)
     _ = thumbnail_path
     try:
         result = await asyncio.to_thread(
@@ -525,6 +523,7 @@ async def send_video_detailed(url_or_path: str, caption: str = "",
                 url_or_path,
                 caption=caption,
                 parse_mode=parse_mode,
+                thread_id=thread_id,
             )
             if doc_ok or doc_retry > 0:
                 return doc_ok, doc_retry, "document_fallback", doc_description
@@ -537,7 +536,7 @@ async def send_video_detailed(url_or_path: str, caption: str = "",
 async def send_video(url_or_path: str, caption: str = "",
                      parse_mode: str = "HTML",
                      thumbnail_path: str | None = None,
-                     disable_notification: bool = False) -> tuple[bool, int]:
+                     disable_notification: bool = False, thread_id=None) -> tuple[bool, int]:
     """Send a video. ``url_or_path`` can be a public URL or local file path.
 
     ``thumbnail_path`` is currently informational: multipart upload of an extra
@@ -553,6 +552,7 @@ async def send_video(url_or_path: str, caption: str = "",
         parse_mode=parse_mode,
         thumbnail_path=thumbnail_path,
         disable_notification=disable_notification,
+        thread_id=thread_id,
     )
     return ok, retry_after
 

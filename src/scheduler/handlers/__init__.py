@@ -15,6 +15,7 @@ extracted. Step 15 will collapse the residual ``Scheduler`` shims.
 from __future__ import annotations
 
 from .archive_fallback import ArchiveFallbackHandler
+from .auto_target_seed import AutoTargetSeedHandler
 from .base import PeriodicHandler, SchedulerContext
 from .bridge_unpaired_alert import BridgeUnpairedAlertHandler
 from .browser_rotation import BrowserRotationHandler
@@ -53,6 +54,7 @@ HANDLERS: list[PeriodicHandler] = [
     MemoryRecoveryHandler(),
     ArchiveFallbackHandler(),
     BrowserRotationHandler(),
+    AutoTargetSeedHandler(),
 ]
 
 __all__ = [

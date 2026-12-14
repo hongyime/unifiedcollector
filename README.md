@@ -5,8 +5,8 @@
 Read-only ingestion service that scrapes 14 social platforms
 (github, youtube, strava, search, website, tiktok, lemon8, whatsapp,
 telegram, instagram, beeper/matrix, threads, facebook, x) and writes
-into one shared Postgres database. Runs as a 28-service default Docker
-Compose stack on a Docker host; opt-in profiles add services. Feeds a downstream
+into one shared Postgres database. Runs as a 33-service default Docker
+Compose stack (docker/docker-compose.yml) on a Docker host; opt-in profiles add services. Feeds a downstream
 `unifiedanalyzer` (separate repository) that does identity resolution and
 timelines.
 
@@ -93,7 +93,7 @@ pwsh scripts/register-browser-autorecover-task.ps1
 pwsh scripts/register-browser-maintenance-task.ps1
 ```
 
-Success looks like `docker compose ps` reporting all 30 services `Up`
+Success looks like `docker compose ps` reporting all 33 services `Up`
 with `(healthy)` on the 22 that define healthchecks, and
 `curl http://localhost:8700/health` returning `{"status":"ok",...}`.
 
@@ -256,7 +256,7 @@ npm test
 Pop-Location
 ```
 
-Passes 2/2 tests in ~13 s on Windows (the config forces
+Runs in CI (`.github/workflows/python-ci.yml` frontend job: `npm test -- --run` + `npm run build`); the config forces
 `pool: "threads"` because `forks` times out on this platform).
 
 **Environment split verifier** (SEC-003 CI check):
@@ -270,7 +270,7 @@ Runs also in CI on any PR that touches compose, `docker/env/**`,
 
 **What is not covered:**
 - Frontend beyond `AppShell` render — no route-by-route coverage.
-- WhatsApp bridge (TypeScript) has no unit tests.
+- WhatsApp bridge (TypeScript) unit tests live in `src/bridges/whatsapp/test/` and run in CI (Node 20/24).
 - End-to-end integration tests requiring a live RabbitMQ +
   Chrome-with-extension are not automated; they were run manually
   during the audit.

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_id": "collector-production-recovery-2026-10-23-domain-username-r3",
+  "policy_id": "collector-production-recovery-2026-12-14-domain-username-email-r4",
   "enabled": true,
   "approved_source_identities": [
     "collector:discovered_links",
@@ -14,12 +14,22 @@
     "collector:github_commits"
   ],
   "approved_account_identities": [],
-  "approved_target_types": ["domain", "username"],
-  "cohorts": [5, 25, 100, 250],
+  "approved_target_types": [
+    "domain",
+    "username",
+    "email",
+    "ip"
+  ],
+  "cohorts": [
+    5,
+    25,
+    100,
+    250
+  ],
   "limits": {
     "max_claims": 250,
     "max_egress_bytes": 1073741824,
-    "deadline_seconds": 1800
+    "deadline_seconds": 3600
   },
   "stage_gates": {
     "max_queue_age_seconds": 86400,
@@ -30,15 +40,25 @@
     "max_unresolved_targets": 0
   },
   "paid_or_uncertain_modules_excluded": [
-    "sfp_badpackets", "sfp_c99", "sfp_censys", "sfp_dehashed",
-    "sfp_fsecure_riddler", "sfp_haveibeenpwned", "sfp_projectdiscovery",
-    "sfp_seon", "sfp_shodan", "sfp_sociallinks", "sfp_spur",
-    "sfp_whoisology", "sfp_whoxy", "serper"
+    "sfp_badpackets",
+    "sfp_c99",
+    "sfp_censys",
+    "sfp_dehashed",
+    "sfp_fsecure_riddler",
+    "sfp_haveibeenpwned",
+    "sfp_projectdiscovery",
+    "sfp_seon",
+    "sfp_shodan",
+    "sfp_sociallinks",
+    "sfp_spur",
+    "sfp_whoisology",
+    "sfp_whoxy",
+    "serper"
   ],
   "sibling_work": {
     "maigret_fp_refresh": {
-      "enabled": false,
-      "max_claims": 0
+      "enabled": true,
+      "max_claims": 25
     }
   }
 }

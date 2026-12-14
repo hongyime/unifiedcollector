@@ -85,7 +85,8 @@ def validate_policy(policy: dict[str, Any]) -> None:
         raise AdmissionPolicyError("approved_account_identities must be an exact-identity list")
     if len(accounts) != len(set(accounts)):
         raise AdmissionPolicyError("approved_account_identities must be unique")
-    if not isinstance(target_types, list) or not target_types or any(x not in {"domain", "username", "ip"} for x in target_types):
+    # "email" admitted 2026-12-14: operator authorized all emails/usernames/domains.
+    if not isinstance(target_types, list) or not target_types or any(x not in {"domain", "username", "ip", "email"} for x in target_types):
         raise AdmissionPolicyError("approved_target_types must be a nonempty public target-type list")
     if len(target_types) != len(set(target_types)):
         raise AdmissionPolicyError("approved_target_types must be unique")

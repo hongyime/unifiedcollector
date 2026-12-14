@@ -1471,3 +1471,36 @@ async def test_send_video_falls_back_to_document_when_local_upload_too_large(mon
         ("sendVideo", "video", "C:\\vault\\large.mp4"),
         ("sendDocument", "document", "C:\\vault\\large.mp4"),
     ]
+
+
+def test_source_thread_id_map_and_fallback(monkeypatch):
+    from src.notifications import realtime_feed
+
+    monkeypatch.setenv(
+        "REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON",
+        '{"youtube": 111, "system-alerts": 999, "bad": "x"}',
+    )
+    assert realtime_feed.source_thread_id({"source": "YouTube"}) == 111
+    assert realtime_feed.source_thread_id({"source": "unknown"}) == 999
+    monkeypatch.delenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", raising=False)
+    assert realtime_feed.source_thread_id({"source": "youtube"}) is None
+
+
+async def test_deliver_one_passes_source_thread(monkeypatch):
+    from src.notifications import realtime_feed, telegram
+
+    seen: dict = {}
+
+    async def fake_photo_detailed(target, caption="", parse_mode="HTML", disable_notification=False, thread_id=None):
+        seen["thread_id"] = thread_id
+        return True, 0, "", ""
+
+    monkeypatch.setattr(telegram, "send_photo_detailed", fake_photo_detailed)
+    monkeypatch.setenv(
+        "REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", '{"tiktok": 4242}'
+    )
+    ok, _, kind, _, _ = await realtime_feed._deliver_one(
+        {"source": "tiktok", "content_type": "image", "source_url": "https://example.com/a.jpg"}
+    )
+    assert ok and kind == "media"
+    assert seen["thread_id"] == 4242

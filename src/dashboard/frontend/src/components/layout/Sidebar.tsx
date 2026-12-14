@@ -7,25 +7,17 @@ import {
   Database,
   Activity,
   AlertTriangle,
-  Settings,
   Target,
   Calendar,
   PlayCircle,
-  Network,
-  Users,
-  Link2,
   ImageIcon,
-  Bike,
-  MessageCircle,
   QrCode,
-  KeyRound,
   Radar,
   ShieldAlert,
 } from "lucide-react";
 
-// Per-platform sections: each social/messaging/other platform gets its own entry
-// -> /platform/<name> (a generic overview: what's been collected + recent activity).
-// Specialized pages (strava feed, telegram onboard, wa link) are linked from there.
+// Slimmed 2026-12-14 (Phase 1 F4): ops pages only. Per-platform
+// browsing lives in Telegram source topics + control bot now.
 const groups = [
   {
     label: "Overview",
@@ -34,51 +26,12 @@ const groups = [
       { to: "/collectors", label: "Collectors", icon: Database },
       { to: "/coverage", label: "Coverage", icon: ShieldAlert },
       { to: "/browse", label: "All media", icon: ImageIcon },
-      { to: "/stories", label: "Stories", icon: ImageIcon },
-    ],
-  },
-  {
-    label: "Social",
-    items: [
-      { to: "/platform/instagram", label: "Instagram", icon: ImageIcon },
-      { to: "/tiktok/feed", label: "TikTok", icon: ImageIcon },
-      { to: "/lemon8/feed", label: "Lemon8", icon: ImageIcon },
-      { to: "/threads/feed", label: "Threads", icon: ImageIcon },
-      { to: "/platform/x", label: "X", icon: ImageIcon },
-      { to: "/platform/facebook", label: "Facebook", icon: ImageIcon },
-      { to: "/youtube/feed", label: "YouTube", icon: ImageIcon },
-    ],
-  },
-  {
-    label: "Messaging",
-    items: [
-      { to: "/telegram/chats", label: "Telegram", icon: MessageCircle },
-      { to: "/whatsapp/chats", label: "WhatsApp", icon: MessageCircle },
-      { to: "/beeper/chats", label: "Beeper", icon: MessageCircle },
-      { to: "/discord/chats", label: "Discord", icon: MessageCircle },
-    ],
-  },
-  {
-    label: "Other",
-    items: [
-      { to: "/strava/feed", label: "Strava", icon: Bike },
-      { to: "/github/feed", label: "GitHub", icon: Database },
-      { to: "/platform/search", label: "Search", icon: Activity },
-      { to: "/platform/website", label: "Website", icon: Network },
-    ],
-  },
-  {
-    label: "People & links",
-    items: [
-      { to: "/social/users", label: "Social Users", icon: Users },
-      { to: "/whatsapp/links", label: "Links", icon: Link2 },
-      { to: "/graph", label: "Raw Graph", icon: Network },
+      { to: "/media", label: "Media", icon: ImageIcon },
     ],
   },
   {
     label: "Manage",
     items: [
-      { to: "/accounts", label: "Accounts", icon: KeyRound },
       { to: "/whatsapp/link", label: "Link Device", icon: QrCode },
       { to: "/targets", label: "Targets", icon: Target },
       { to: "/recon", label: "Recon", icon: Radar },
@@ -91,7 +44,6 @@ const groups = [
     items: [
       { to: "/health", label: "Health", icon: Activity },
       { to: "/dlq", label: "Dead Letters", icon: AlertTriangle },
-      { to: "/settings", label: "Settings", icon: Settings },
     ],
   },
 ];

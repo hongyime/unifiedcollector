@@ -6,6 +6,7 @@ and queues the returned DID. This collector calls
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -94,6 +95,38 @@ def _bluesky_post_images(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
+
+def _bluesky_posts(payload: Any) -> list[dict[str, Any]]:
+    """Parse app.bsky.feed.getAuthorFeed payload into post rows."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(payload, dict):
+        return out
+    for item in payload.get("feed") or []:
+        if not isinstance(item, dict):
+            continue
+        post = item.get("post") or {}
+        uri = str(post.get("uri") or "")
+        if not uri:
+            continue
+        author = post.get("author") or {}
+        record = post.get("record") or {}
+        out.append({
+            "uri": uri,
+            "cid": str(post.get("cid") or ""),
+            "did": str(author.get("did") or ""),
+            "handle": str(author.get("handle") or ""),
+            "text": str(record.get("text") or ""),
+            "created_at": _parse_indexed_at(record.get("createdAt")),
+            "indexed_at": _parse_indexed_at(post.get("indexedAt")),
+            "like_count": post.get("likeCount"),
+            "repost_count": post.get("repostCount"),
+            "reply_count": post.get("replyCount"),
+            "quote_count": post.get("quoteCount"),
+            "embed": post.get("embed"),
+            "raw": post,
+        })
+    return out
+
 class BlueskyCollector(ProfileOnlyCollector):
     SOURCE_NAME = "bluesky"
     PROFILE_TABLE = "bluesky_profiles"
@@ -157,6 +190,12 @@ class BlueskyCollector(ProfileOnlyCollector):
             )
         except Exception as exc:
             logger.warning("Bluesky avatar download failed %s: %s", username, exc)
+        did = str(result.fields.get("did") or "")
+        if did:
+            try:
+                await self._download_author_post_images(did, limit=0)
+            except Exception as exc:
+                logger.warning("Bluesky author posts failed %s: %s", username, exc)
 
     async def _download_avatar(
         self, *, entity_id: str, entity_name: str, avatar_url: Any,
@@ -290,6 +329,44 @@ class BlueskyCollector(ProfileOnlyCollector):
             collection_surface="native",
         )
 
+
+    async def _upsert_posts(self, payload: Any) -> int:
+        """Store author-feed post rows (text/counts) keyed by AT URI."""
+        if self.pool is None:
+            return 0
+        rows = _bluesky_posts(payload)
+        if not rows:
+            return 0
+        stored = 0
+        async with self.pool.acquire() as conn:
+            for row in rows:
+                await conn.execute(
+                    """
+                    INSERT INTO bluesky_posts
+                        (uri, cid, did, handle, text, created_at, indexed_at,
+                         like_count, repost_count, reply_count, quote_count,
+                         embed, raw)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb)
+                    ON CONFLICT (uri) DO UPDATE SET
+                        text = EXCLUDED.text,
+                        like_count = EXCLUDED.like_count,
+                        repost_count = EXCLUDED.repost_count,
+                        reply_count = EXCLUDED.reply_count,
+                        quote_count = EXCLUDED.quote_count,
+                        embed = EXCLUDED.embed,
+                        raw = EXCLUDED.raw,
+                        collected_at = now()
+                    """,
+                    row["uri"], row["cid"] or None, row["did"] or None,
+                    row["handle"] or None, row["text"], row["created_at"],
+                    row["indexed_at"], row["like_count"], row["repost_count"],
+                    row["reply_count"], row["quote_count"],
+                    json.dumps(row["embed"]) if row["embed"] is not None else None,
+                    json.dumps(row["raw"]),
+                )
+                stored += 1
+        return stored
+
     async def _download_author_post_images(self, did: str, *, limit: int = 10) -> int:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -305,6 +382,7 @@ class BlueskyCollector(ProfileOnlyCollector):
             if r.status_code != 200:
                 return 0
             payload = r.json()
+        await self._upsert_posts(payload)
         stored = 0
         for image in _bluesky_post_images(payload):
             if stored >= limit:

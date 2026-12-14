@@ -15,6 +15,7 @@ subparsers, and returns the merged dispatch dict for ``src/main.py`` to use.
 from __future__ import annotations
 
 from src.cli.commands import (
+    auto_seed,
     backfill_discovered_links,
     core_ops,
     coverage,
@@ -40,6 +41,7 @@ _MODULES = [
     backfill_discovered_links,
     schedule_target,
     verified_exclusion,
+    auto_seed,
 ]
 
 

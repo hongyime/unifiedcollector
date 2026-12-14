@@ -1,19 +1,14 @@
 name: unifiedcollector
 
-# SECURITY NOTE (SEC-004): several collector services carry `cap_add: SYS_PTRACE`
-# to allow py-spy attach for the SIGCHLD-wedge diagnostics documented in
-# collector_youtube/collector_tiktok comments. This broadens the container's
-# capability set slightly. It is retained deliberately because:
-#   - the rig is single-tenant on the operator's host,
-#   - py-spy is the only tool that has successfully caught the WSL2 SIGCHLD
-#     wedges (see git-log for the freeze fix commits), and
-#   - Docker Compose does not support conditional cap_add without a full
-#     override-file split.
-# To disable PTRACE across the stack: remove every `SYS_PTRACE` line below,
-# then `docker compose up -d`. To split into a security-hardened base + a
-# debug overlay, create docker-compose.debug.yml with the cap_add blocks and
-
-# strip them from this file. Track under SEC-004.
+# SECURITY NOTE (SEC-004, updated 2026-12-14): SYS_PTRACE cap_add was removed
+# from the production base for all 11 collector services; py-spy attach for
+# SIGCHLD-wedge diagnostics is now opt-in via the debug overlay:
+#   docker compose -f docker/docker-compose.yml -f docker/compose.debug.yml up -d
+# ACCEPTED RISK (docker.sock): watchdog + control_executor mount
+# /var/run/docker.sock so they can restart wedged containers (this has
+# recovered real hangs; see .agents/JOURNAL.md). The socket is root-equivalent
+# if either container is compromised. Accepted for this single-tenant rig;
+# revisit with a restart-proxy service if the host threat model changes.
 x-collector-common: &collector-common
   # Shared runtime contract for source workers; service-specific environment, mounts, memory, and healthchecks stay local.
   image: unifiedcollector-collector:latest
@@ -283,8 +278,6 @@ services:
       YOUTUBE_FAMOUS_SUB_CAP: "${YOUTUBE_FAMOUS_SUB_CAP:-2000}"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -344,8 +337,6 @@ services:
       TIKTOK_GALLERY_DL_ENABLED: "true"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -488,8 +479,6 @@ services:
       DB_POOL_MAX_SIZE: "4"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -539,8 +528,6 @@ services:
       DB_POOL_MAX_SIZE: "4"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -665,8 +652,6 @@ services:
       DB_POOL_MAX_SIZE: "6"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -724,8 +709,6 @@ services:
       COLLECTOR_CYCLE_SLEEP_EXPOSURE: "${COLLECTOR_CYCLE_SLEEP_EXPOSURE:-21600}"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -773,8 +756,6 @@ services:
       LEMON8_FYP_DETAIL_PER_CYCLE: "4"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -916,8 +897,6 @@ services:
       TELEGRAM_SPIDER_QUEUE_MAX: "20000"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -1000,8 +979,6 @@ services:
       BEEPER_TOMBSTONE_RETRY_MARKER: "2026-07-29-initial-cache-probe"
       BEEPER_TOMBSTONE_RETRY_LIMIT: "5"
       BEEPER_TOMBSTONE_RETRY_MIN_AGE_DAYS: "7"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -1067,8 +1044,6 @@ services:
       WA_CONTACT_BATCH_TIMEOUT_MS: "250"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -1111,8 +1086,6 @@ services:
       INSTAGRAM_COLLECTOR_ENABLED: "false"
     extra_hosts:
       - "host.docker.internal:172.20.0.1"
-    cap_add:
-      - SYS_PTRACE
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"

@@ -115,6 +115,38 @@ def _int(name: str, default: int, *, min_value: int = 0) -> int:
     return max(min_value, val)
 
 
+def _source_thread_map() -> dict[str, int]:
+    """Parse REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON (source -> topic id)."""
+    raw = os.getenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("invalid REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON")
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, val in parsed.items():
+        try:
+            out[str(key).strip().lower()] = int(val)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def source_thread_id(payload: dict) -> int | None:
+    """Topic id for payload source; system-alerts fallback; None = env default."""
+    thread_map = _source_thread_map()
+    if not thread_map:
+        return None
+    source = str(payload.get("source") or "").strip().lower()
+    if source in thread_map:
+        return thread_map[source]
+    return thread_map.get("system-alerts")
+
+
 def _queue_key() -> str:
     return os.getenv("REALTIME_POST_FEED_QUEUE_KEY", QUEUE_KEY_DEFAULT).strip() or QUEUE_KEY_DEFAULT
 
@@ -928,6 +960,8 @@ async def _deliver_one(payload: dict) -> tuple[bool, int, str, str | None, dict[
     from src.notifications import telegram
 
     caption = format_caption(payload)
+    thread_id = source_thread_id(payload)
+    thread_kw: dict[str, Any] = {"thread_id": thread_id} if thread_id is not None else {}
     file_path = _resolve_media_path(payload)
     used_source_url_target = False
     if file_path:
@@ -942,7 +976,7 @@ async def _deliver_one(payload: dict) -> tuple[bool, int, str, str | None, dict[
 
     if target is None:
         # No media accessible; still surface the post as text.
-        ok = await telegram.send(caption)
+        ok = await telegram.send(caption, **thread_kw)
         return bool(ok), 0, "text_only", None, {}
 
     # SHIP #1: media reposts are silent — Telegram won't ping phones for
@@ -951,22 +985,22 @@ async def _deliver_one(payload: dict) -> tuple[bool, int, str, str | None, dict[
         detailed = getattr(telegram, "send_video_detailed", None)
         if detailed:
             ok, retry_after, error_code, description = await detailed(
-                target, caption=caption, disable_notification=True,
+                target, caption=caption, disable_notification=True, **thread_kw,
             )
         else:
             ok, retry_after = await telegram.send_video(
-                target, caption=caption, disable_notification=True,
+                target, caption=caption, disable_notification=True, **thread_kw,
             )
             error_code, description = "", ""
     else:
         detailed = getattr(telegram, "send_photo_detailed", None)
         if detailed:
             ok, retry_after, error_code, description = await detailed(
-                target, caption=caption, disable_notification=True,
+                target, caption=caption, disable_notification=True, **thread_kw,
             )
         else:
             ok, retry_after = await telegram.send_photo(
-                target, caption=caption, disable_notification=True,
+                target, caption=caption, disable_notification=True, **thread_kw,
             )
             error_code, description = "", ""
     telegram_result = {
@@ -976,12 +1010,12 @@ async def _deliver_one(payload: dict) -> tuple[bool, int, str, str | None, dict[
     if ok or retry_after > 0:
         return ok, retry_after, "media", target, telegram_result
     if not used_source_url_target:
-        text_ok = await telegram.send(_local_media_text_fallback(caption, target))
+        text_ok = await telegram.send(_local_media_text_fallback(caption, target), **thread_kw)
         return bool(text_ok), 0, "local_media_text_fallback", target, telegram_result
     # Remote source_url targets are often post pages or signed URLs Telegram
     # cannot fetch directly. Preserve the operator signal as text instead of
     # silently logging ok=False and dropping the row.
-    text_ok = await telegram.send(caption)
+    text_ok = await telegram.send(caption, **thread_kw)
     return bool(text_ok), 0, "remote_text_fallback", target, telegram_result
 
 

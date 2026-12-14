@@ -76,6 +76,24 @@ jobs:
       - run: npm test
       - run: npm audit --omit=dev --audit-level=high
 
+  frontend:
+    name: Dashboard Frontend (Vitest + build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: src/dashboard/frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/dashboard/frontend/package-lock.json
+      - run: npm ci --ignore-scripts --no-fund
+      - run: npm test -- --run
+      - run: npm run build
+
   schema-boot:
     name: Clean Volume Boot
     runs-on: ubuntu-latest

@@ -38,6 +38,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
+# Deno JS runtime for yt-dlp EJS challenge solving (YouTube SABR formats
+# are withheld without it; verified live 2026-12-14, deno 2.9.9).
+RUN curl -fsSL -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip \
+    && python3 -m zipfile -e /tmp/deno.zip /tmp/deno-bin \
+    && install -m 0755 /tmp/deno-bin/deno /usr/local/bin/deno \
+    && rm -rf /tmp/deno.zip /tmp/deno-bin \
+    && deno --version | head -1
 COPY --from=dependencies /opt/collector-venv /opt/collector-venv
 COPY --from=dependencies /ms-playwright /ms-playwright
 RUN python -m playwright install-deps chromium \

@@ -1,3 +1,9 @@
+# PHASE 1+2 FULL-SEND (2026-12-14): env/CI/purge/SPA/topics/auto-seed/bluesky/EJS/recon-arm
+Plan: terminal spec in session (Phase 0 A1-A6 done 2026-12-14; Bryan answers: priority telegram>instagram>whatsapp>beeper>strava>tiktok, recon all-authorized, targets auto-find/auto-add, ASAP window, media keep-all unless forced then 120d).
+Landed in code (see commit): env-split FAIL 48->0 (18 vars documented); dead ci.yml removed, frontend CI job added; F1a purge (pacing 12.7M->135k rows via swap, browser_ingest_events >90d deleted 1,893,502 batched, profile_probe terminal rows deleted, paypal pending->skipped (PayPal retired by migration 20261105), github_spider_queue terminal 55,794 deleted, cleared WA session dirs removed via bridge container); SPA slimmed to kept routes incl whatsapp/link QR (per-platform feeds/graph/accounts/settings pages deleted, API untouched); TG realtime_feed per-source topic routing via REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON (20 topics created in The Prawn Hub 402662-402681, recorded in docker/env/realtime_feed.env; control topic unchanged); env generator scripts/gen_service_env.py; pool sampler scripts/pool_sampler.py (65s sample peak 67/200, caps unchanged); auto-seed targets (src/core/auto_target_seed.py + CLI auto-seed-targets + scheduler handler, live-seeded 301 rows at limit 50/source, strava 0 candidates format); bluesky_posts migration + author-feed post rows; YouTube deno 2.9.9 in collector image (live-proven: formats withheld without EJS solver, listed with deno); recon policy r4 (email+ip types, maigret sibling on) - rotate/activate at deploy; SYS_PTRACE removed from prod compose (docker/compose.debug.yml overlay), docker.sock accepted-risk documented in compose header; bridge _save_posts batched executemany flush w/ per-item fallback; github spider runtime batch 20->60 (queue 1.8M pending ~208/h claimed at audit); website runtime timeout 3600->900 (230/260 errors were wall-clock cap); frozen compose hash updated; slow credential test given 180s timeout (pre-existing ~28s).
+Operator pending: WhatsApp QR scan (dashboard page opened in Chrome; bridges awaiting_scan), GHunt interactive login (~/.malfrats/ghunt/creds.m absent - bin+mount ready).
+Next: deploy (pull GHCR, recreate affected, recon rotate+activate, schema_init), verify healths + topic routing + bluesky_posts table.
+
 # RESEARCH (2026-12-13): Competitive-upgrade proposal complete, awaiting Bryan's pick
 
 Proposal: `docs/research/03-unifiedcollector-competitive-upgrade-proposal-2026-12-13.md`
@@ -9,7 +15,18 @@ No code edited, nothing committed. Note: `docs/` is gitignored — the two
 `docs/research/` files are local-only until force-added on commit.
 Published HTML: https://35z0xgqp7drt.postplan.dev (local:
 `artifacts/unifiedcollector-competitive-upgrade-2026-12-13.html`, scrubbed —
-no hostnames/IPs/secrets; check_html passed). Next: execute T01 on Bryan's word.
+no hostnames/IPs/secrets; check_html passed).
+WAVE 1 MERGED + DEPLOYED 2026-12-13 (full-send): PR #46, squash commit 72bf3671
+on main — T01 pool sampler (Σ=154, live peak ~62), T06 collector_profiles
+consolidation, T07 bridge author batching. Deployed same day: browser_ingest +
+collector_profiles recreated (already ingesting, 102 POSTs/6m at verify), old four
+probe containers removed after watchdog/scheduler/control_executor were also
+recreated — the pre-recreate watchdog had resurrected the stopped old probes
+once (in-memory old EXPECTED set). Post-deploy verified: 32 unifiedcollector
+containers all healthy; snapchat/airbnb/bluesky/pinterest source_health fresh
+within minutes via collector_profiles only. Known reds accepted with disclosure on the PR:
+env-split-verify (pre-existing on main, identical 48) and CodeScene delta
+(new-file 8.16/10). Remaining tickets T02–T05, T08–T19 in the ticket board.
 
 # CURRENT TASK (2026-12-05): Fix all masked secondary-feed failures
 
@@ -133,70 +150,7 @@ delay 0.25s, spider caps repos=3/commits=30/issues=10/neighbors=100
 TikTok dwell guard also fires during active revisits; 2h sampler #1 had
 one 765s video run, sampler #2 one 901s run before the revisit-bypass fix.
 
-ROUND 7 (2026-12-11, uncommitted working tree): Threads cadence up
-(collection_schedules interval 6h->1h + browser rotation 30m->10m in live
-common.env; runs 3/40min after, media uplift pending extension harvests).
-Telegram health: pool 5->16 + health timeout 90s in compose, and worker
-_mark_source_healthy is now bounded (30s) with the watchdog progress marker
-advanced only on success — source_health telegram unstuck (10:42Z -> fresh);
-intermittent single health-report timeouts remain under bursts. Pinterest
-"0 media" was a drained pending queue (0 eligible), not a download bug;
-native scrape failures are Playwright timeouts, now classified instead of
-opaque "error". Airbnb now downloads listing photos + host avatars to
-media_items (was URL-only); Bluesky now downloads profile avatars (draining
-5,171 backlog at 10/cycle) + bounded author-feed post images (was
-profile-only, zero media). Strava profile photos now backfilled for all
-athletes (10,661 URLs were stored, none downloaded; 10/cycle via
-download_media). Secondary-feed audit: youtube_transcripts dead since
-2026-12-10 08:21Z — yt-dlp subtitle path now gets bot-wall/invalid-cookie
-responses ("no VTT" was misleading at INFO); candidates also picked
-<48h-old videos that rarely have captions yet. Code now marks those
-failed/bot_wall_or_invalid_cookies at WARNING and requires >48h-old videos;
-the underlying rotated YouTube SID needs a browser re-login (operator).
-SpiderFoot idle is by design: RECON_ALLOWLIST empty, ALLOW_UNSCOPED=0, and
-spider_queue/recon_targets have no pending work (3,006 blocked). Strava
-verified: GPS streams, activity photos, kudos, comments, segments/efforts,
-followers/following all fresh; profile photos were the one URL-only gap (now
-fixed). WhatsApp still awaiting operator QR re-pair (both bridges
-awaiting_scan, no media since 2026-11-09).
-
-ROUND 8 (2026-12-11): Instagram tagged_in triage complete. Forward path
-(already live from b49e2f04) verified on both GraphQL and REST paths:
-217 rows / 16 tagged accounts / 95 taggers, all with platform_post_id,
-0 duplicate triples. Fixes: self-pairs (tagger == tagged) now skipped in
-extension addTaggedIn and save_ig_tagged_in (6 existing self-loop rows
-deleted); rows missing tagger_user_id now dropped at ingest (NULL would
-defeat the unique key). Backfill: new bounded PASS 3 sweep in the IG
-cycle — 3 not-yet-deep-scanned tracked profiles/cycle, tagged-only (no
-media re-download), resumable via chrome.storage.local cursor
-(uc_ig_tagged_backfill_done, also marked by PASS 2 deep visits), same
-15s pacing + WallError throttle as PASS 2. Backfill universe: 762
-profiles have tagged media but only 16 accounts had pairs pre-sweep.
-
-ROUND 9 (2026-12-12, committed + deployed): Extension CORS + tab
-proliferation. Bridge sent no ACAO (allowlist unset) and TikTok/Meta CSP
-+ Chrome LNA refuse page-context fetches to 127.0.0.1 before CORS;
-isolated-world probes (CDP + scripting.executeScript) prove every
-platform direct fetch fails (LocalNetworkAccessPermissionDenied / CSP).
-Fix: bridge reflects https:// + chrome-extension:// origins and always
-sends Allow-Private-Network (secret still gates all non-health routes,
-live-verified 401); content fallback is SW-proxy-first everywhere (direct
-= last resort only), removing console CORS/CSP errors. Dashboard :8700
-CORS allows chrome-extension://[a-p]+ (preflight was 400; now 200+ACAO,
-evil origins still rejected). Tabs: ungrouped tabs made the group hint
-null and tabs.create spawn stray windows; canonicalScraperWindowId()
-pins creation (incl. popup control tab) to the main CDP window. Live:
-1 window, tabBudget ok:true violations:[], extension reloaded + tabs
-hard-refreshed 6/6, control tab reopened after reload (Chrome closes
-extension pages on reload). Agent rule: never create CDP pages/tabs
-when testing (no /json/new, no MCP new_page on :9223) — attach to
-existing targets/SW only; earlier accumulation was agent CDP/MCP pages
-plus windowless tabs.create. chrome-daily-recycle.timer = backstop.
-Tests: dashboard + bridge + extension pass (pytest exit 0).
-Hook: scripts/hooks/pre-commit installed via core.hooksPath (executable
-bit fixed in 6fc4b971) and extended to sync ALL version spots on bump
-(manifest, inject.ts, package.json/lock, compose expected-version,
-frozen compose hash, dist build); live bump to 1.23.130 done through it.
+ROUND 7-9 detail archived to .agents/handoffs/2026-12-14-state-archive.md.
 
 Older 2026-12-03 state (platform restoration, extension hazards, vault-path
 flag, operator pause/resume, login verification method) moved to

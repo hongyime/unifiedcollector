@@ -7,6 +7,7 @@ import sys
 import pytest
 
 
+@pytest.mark.timeout(180)  # shells out to a disposable docker rotation; ~30s wall
 def test_disposable_rotation_contract() -> None:
     if shutil.which("docker") is None:
         pytest.skip("docker CLI unavailable")

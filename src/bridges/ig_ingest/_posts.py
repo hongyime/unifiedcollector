@@ -162,6 +162,11 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
     posts = list(posts)
     async with pool.acquire() as conn:
         _tt_bulk, _ig_bulk, _ig_uname = await _batch_resolve_authors(conn, platform, posts)
+        _pending: list[tuple[str, tuple]] = []
+
+        async def _exec(sql, *args):
+            _pending.append((sql, args))
+
         for p in posts:
             if platform in _VERIFIED_FILTER_PLATFORMS and _explicitly_verified_capture(p):
                 continue
@@ -188,7 +193,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     if not author:
                         continue
                     profile_id = await _resolve_profile_id(conn, platform, p, ppid, author, _tt_bulk, _ig_bulk, _ig_uname)
-                    await conn.execute(
+                    await _exec(
                         """
                         INSERT INTO tiktok_posts
                           (platform_post_id, profile_id, video_url, cover_image_url, title, description,
@@ -229,7 +234,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                     # never orphaned. COALESCE on UPDATE so a later collection that
                     # already set profile_id is never clobbered back to NULL.
                     profile_id = await _resolve_profile_id(conn, platform, p, ppid, None, _tt_bulk, _ig_bulk, _ig_uname)
-                    await conn.execute(
+                    await _exec(
                         """
                         INSERT INTO instagram_posts
                           (id, platform_post_id, profile_id, media_type, caption, hashtags, mentions,
@@ -261,7 +266,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                         json.dumps(p.get("metadata") or {}), post_surface,
                     )
                 elif platform == "x":
-                    await conn.execute(
+                    await _exec(
                         """
                         INSERT INTO x_posts
                           (platform_post_id, author_username, caption, hashtags, mentions,
@@ -298,7 +303,7 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                         _h = _derive_handle_from_caption(p.get("caption"))
                         if _h:
                             p["author_username"] = _h
-                    await conn.execute(
+                    await _exec(
                         f"""
                         INSERT INTO {table}
                           (platform_post_id, author_username, caption, hashtags, mentions,
@@ -328,9 +333,23 @@ async def _save_posts(pool, platform, posts, collection_surface: str = "unknown"
                         p.get("media_type"), _num(p.get("taken_at")),
                         json.dumps(p.get("metadata") or {}), post_surface,
                     )
-                n += 1
             except Exception:
                 logger.debug("save post failed %s/%s", platform, ppid, exc_info=True)
+        # Batched flush grouped by SQL; per-item fallback preserves isolation.
+        _groups: dict[str, list[tuple]] = {}
+        for _sql, _args in _pending:
+            _groups.setdefault(_sql, []).append(_args)
+        for _sql, _arglist in _groups.items():
+            try:
+                await conn.executemany(_sql, _arglist)
+                n += len(_arglist)
+            except Exception:
+                for _args in _arglist:
+                    try:
+                        await conn.execute(_sql, *_args)
+                        n += 1
+                    except Exception:
+                        logger.debug("save post failed %s (batched fallback)", platform, exc_info=True)
     return n
 
 

@@ -39,15 +39,19 @@ GOOD_METRICS = {
 }
 
 
-def test_domain_username_policy_preserves_r1_limits_and_exact_sources():
+def test_armed_r4_policy_preserves_sources_and_gates():
+    # r4 (2026-12-14): operator authorized all domains/emails/usernames;
+    # email+ip types and maigret sibling enabled, sources/gates unchanged.
     legacy = load_policy(ROOT / "config" / "task-37-admission-policy-r1.json")
     remediation = load_policy(ROOT / "config" / "task-37-admission-policy.json")
 
     assert legacy["policy_id"] == "collector-production-recovery-2026-10-23"
-    assert remediation["policy_id"].endswith("-domain-username-r3")
-    assert remediation["approved_target_types"] == ["domain", "username"]
+    assert remediation["policy_id"].endswith("-domain-username-email-r4")
+    assert remediation["approved_target_types"] == ["domain", "username", "email", "ip"]
     assert remediation["approved_source_identities"] == legacy["approved_source_identities"]
-    assert remediation["limits"] == legacy["limits"]
+    assert remediation["limits"]["max_claims"] == legacy["limits"]["max_claims"]
+    assert remediation["limits"]["max_egress_bytes"] == legacy["limits"]["max_egress_bytes"]
+    assert remediation["limits"]["deadline_seconds"] == 3600
     assert remediation["stage_gates"] == legacy["stage_gates"]
     assert remediation["paid_or_uncertain_modules_excluded"] == legacy["paid_or_uncertain_modules_excluded"]
 
