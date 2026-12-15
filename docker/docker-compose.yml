@@ -1195,6 +1195,7 @@ services:
       RECON_USERNAME_MODULES: "${RECON_USERNAME_MODULES:-maigret}"
       RECON_USERNAME_ENGINE: "${RECON_USERNAME_ENGINE:-maigret}"
       RECON_ADMISSION_POLICY_PATH: "/app/config/task-37-admission-policy.json"
+      UC_CHROME_CDP_URL: "http://172.20.0.1:9223"
       RECON_ADMISSION_SHARED_GID: "1000"
       RECON_ADMISSION_STATE_PATH: "/var/lib/unifiedcollector/recon-admission/task-37-admission-state.json"
       # Reduced-spam defaults (was 6h digest + 15min delta). See scheduler/__init__.py.
@@ -1615,7 +1616,7 @@ services:
     environment:
       # Chrome's DNS-rebinding guard is worked around inside the daemon by
       # forcing the Host header to "localhost:<port>" on the HTTP call.
-      CHROME_CDP_URL: ${CHROME_CDP_URL:-http://host.docker.internal:9223}
+      CHROME_CDP_URL: http://172.20.0.1:9223
       BROWSER_COOKIE_VAULT_DIR: "/app/credentials/browser_cookies"
       BROWSER_COOKIE_VAULT_INTERVAL_SECONDS: "300"
       BROWSER_COOKIE_VAULT_KEEP_SNAPSHOTS: "10"

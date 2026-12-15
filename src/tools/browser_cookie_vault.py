@@ -659,7 +659,10 @@ async def _serve_health(vault: CookieVault, port: int, stop_event: asyncio.Event
     app = _build_health_app(vault)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", port)
+    # Bind all interfaces: on the bridge network (vault no longer uses
+    # host networking) loopback-only would hide /health from the
+    # dashboard/analyzer containers on the same network.
+    site = web.TCPSite(runner, "0.0.0.0", port)  # noqa: S104 - docker-network-only service
     await site.start()
     logger.info("health endpoint listening on :%d", port)
     try:
