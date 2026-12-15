@@ -108,7 +108,7 @@ def _browser_content_timeout_hint(platform: str, reason: str) -> dict:
 
 # Mutable module state — must remain in __init__.py so that ``global``
 # reassignments in helpers still find these names. Tests reach for these
-# via ``ig_ingest._BROWSER_CONTENT_HINT_CACHE``, etc.
+# via ``browser_ingest._BROWSER_CONTENT_HINT_CACHE``, etc.
 _BROWSER_CONTENT_HINT_CACHE: dict[str, tuple[float, dict]] = {}
 
 

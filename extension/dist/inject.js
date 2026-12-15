@@ -2,7 +2,7 @@
 (() => {
   // src/inject.ts
   (function() {
-    const UC_INJECT_VERSION = "1.23.130";
+    const UC_INJECT_VERSION = "1.23.131";
     const existingHook = window.__UC_HOOKED__;
     if (existingHook && existingHook.version === UC_INJECT_VERSION) return;
     const HOST = location.hostname;

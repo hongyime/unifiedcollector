@@ -140,8 +140,8 @@ class _FakeRequest:
 
 
 async def _post_ingest(pool, body, monkeypatch):
-    import src.bridges.ig_ingest as bridge
-    from src.bridges.ig_ingest.native_scrape import native_scrape_ingest
+    import src.bridges.browser_ingest as bridge
+    from src.bridges.browser_ingest.native_scrape import native_scrape_ingest
 
     async def _fake_get_pool():
         return pool

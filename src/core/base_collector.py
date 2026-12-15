@@ -112,7 +112,7 @@ class BaseCollector(ABC):
     USE_ACCOUNT_POOL: bool = False
     # Provenance tag written to media_items.ingest_path (P2 review §3). Default is
     # the server-side cookie path; realtime messaging collectors override this to
-    # 'messaging'. The browser-extension bridge (ig_ingest) sets 'extension' in its
+    # 'messaging'. The browser-extension bridge (browser_ingest) sets 'extension' in its
     # own INSERT. See migration add_media_items_ingest_path.sql.
     INGEST_PATH: str = "headless"
 

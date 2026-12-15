@@ -904,7 +904,7 @@ services:
       - sessions_data:/app/sessions
       - ../config/sources:/app/config/sources:ro
       # live src mount: lets collector code fixes apply on a plain recreate (no
-      # image rebuild -> vhdx doesn't grow). Same pattern as ig_ingest.
+      # image rebuild -> vhdx doesn't grow). Same pattern as browser_ingest.
       - ../src:/app/src
     depends_on:
       postgres:
@@ -1119,7 +1119,7 @@ services:
   browser_ingest:
     image: unifiedcollector-collector:latest
     container_name: unifiedcollector_browser_ingest
-    command: python -m src.bridges.ig_ingest
+    command: python -m src.bridges.browser_ingest
     mem_limit: 2g
     ports:
       - "127.0.0.1:8765:8765"
@@ -1141,7 +1141,7 @@ services:
       SOCIAL_INGEST_UPLOAD_CONCURRENCY: "4"
       SOCIAL_INGEST_LANE_WAIT_SECONDS: "0.25"
       BROWSER_CONTENT_HINT_RESPONSE_TIMEOUT_SECONDS: "2.0"
-      UC_EXTENSION_EXPECTED_VERSION: "1.23.130"
+      UC_EXTENSION_EXPECTED_VERSION: "1.23.131"
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
@@ -1187,7 +1187,7 @@ services:
       DB_POOL_MAX_SIZE: "4"
       # Operator status compares live Chrome hook heartbeats against this repo
       # extension build. Update with extension/manifest.json version bumps.
-      UC_EXTENSION_EXPECTED_VERSION: "1.23.130"
+      UC_EXTENSION_EXPECTED_VERSION: "1.23.131"
       # OSS-enrichment automation defaults: the scheduler seeds recon_targets
       # from social_users and tags scope.modules from RECON_USERNAME_MODULES.
       # Default "maigret" so newly-seeded username targets are routed through
@@ -1410,7 +1410,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
-      UC_EXTENSION_EXPECTED_VERSION: "1.23.130"
+      UC_EXTENSION_EXPECTED_VERSION: "1.23.131"
       YOUTUBE_MAX_VIDEO_DURATION_MINUTES: "0"
       STRAVA_ROUTE_STREAM_SHARED_COOLDOWN: "true"
       STRAVA_BROWSER_ROUTE_QUEUE_CANDIDATE_LIMIT: "50"

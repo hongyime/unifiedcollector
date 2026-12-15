@@ -41,7 +41,7 @@ feeds the collector over a local HTTP endpoint.
    ```
    docker compose -f docker/docker-compose.yml up -d browser_ingest
    ```
-   The service uses the bind-mounted `src/bridges/ig_ingest/` package.
+   The service uses the bind-mounted `src/bridges/browser_ingest/` package.
 
 2. **Load the extension** (once): `chrome://extensions` → **Developer mode** →
    **Load unpacked** → select this `extension/` folder.
@@ -117,7 +117,7 @@ by `manifest.json` under `dist/`.
 - `src/background.ts` — service worker and local bridge delivery
 - `src/shared/` — platform metadata, cooldowns, logging and ingest client
 - `src/popup.ts`, `src/tabs.ts` — popup and platform-tab management
-- `../src/bridges/ig_ingest/` — collector-side aiohttp ingest package
+- `../src/bridges/browser_ingest/` — collector-side aiohttp ingest package
 
 <!-- extension version is auto-bumped by scripts/hooks/pre-commit on any extension change;
 the hook syncs manifest.json, src/inject.ts, package.json/lock, compose

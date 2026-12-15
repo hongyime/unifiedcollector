@@ -5,7 +5,7 @@ paths under /social/*; this test fails if build_app() drops or renames
 any of them. No server/startup hooks run: build_app() only wires the
 router, so no database is touched.
 """
-from src.bridges.ig_ingest.app import build_app
+from src.bridges.browser_ingest.app import build_app
 
 EXPECTED_PATHS = {
     "/health",

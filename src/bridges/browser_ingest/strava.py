@@ -1,4 +1,4 @@
-"""Strava route-capture endpoints for the ig_ingest bridge.
+"""Strava route-capture endpoints for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 8
 (``docs/plans/perf-file-splits.md`` §4B).

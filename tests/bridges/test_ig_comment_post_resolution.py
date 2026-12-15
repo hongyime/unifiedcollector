@@ -12,7 +12,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
-from src.bridges.ig_ingest import _posts
+from src.bridges.browser_ingest import _posts
 
 
 class _Pool:

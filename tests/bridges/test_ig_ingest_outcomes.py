@@ -1,4 +1,4 @@
-"""Outcome-state tests for the ig_ingest bridge (task 27, GAP-4).
+"""Outcome-state tests for the browser_ingest bridge (task 27, GAP-4).
 
 The four ingestion states must stay mutually exclusive in every payload:
 
@@ -16,11 +16,11 @@ import json
 
 import pytest
 
-from src.bridges import ig_ingest
+from src.bridges import browser_ingest
 
 # The package re-exports the `ingest` handler, shadowing the submodule
 # attribute; import the route module explicitly.
-ingest_routes = importlib.import_module("src.bridges.ig_ingest.ingest")
+ingest_routes = importlib.import_module("src.bridges.browser_ingest.ingest")
 
 
 class _FakeConn:
@@ -73,7 +73,7 @@ def test_snapchat_profile_canary_requires_page_and_image_provenance(monkeypatch)
     async def record_receipts(_pool, platform):
         receipts.append(platform)
 
-    monkeypatch.setattr(ig_ingest, "_record_profile_capability_receipts", record_receipts)
+    monkeypatch.setattr(browser_ingest, "_record_profile_capability_receipts", record_receipts)
     valid = {
         "username": "alice",
         "bitmoji_url": "https://cf-st.sc-cdn.net/avatar.png",
@@ -83,12 +83,12 @@ def test_snapchat_profile_canary_requires_page_and_image_provenance(monkeypatch)
         },
     }
 
-    assert asyncio.run(ig_ingest._save_profile(pool, "snapchat", valid)) is True
+    assert asyncio.run(browser_ingest._save_profile(pool, "snapchat", valid)) is True
     assert receipts == ["snapchat"]
     assert "INSERT INTO snapchat_profiles" in pool.conn.executes[0][0]
 
     invalid = dict(valid, metadata={"source": "snapchat_public_profile_dom_canary", "page_url": "https://www.snapchat.com/add/bob"})
-    assert asyncio.run(ig_ingest._save_profile(pool, "snapchat", invalid)) is False
+    assert asyncio.run(browser_ingest._save_profile(pool, "snapchat", invalid)) is False
     assert len(pool.conn.executes) == 1
 
 
@@ -114,7 +114,7 @@ def test_social_ingest_response_is_queued_not_stored(monkeypatch):
     async def fake_drain(_app, platform, username, items, _extension_version, _surface):
         drained.append((platform, username, [item["content_id"] for item in items]))
 
-    monkeypatch.setattr(ig_ingest, "_drain", fake_drain)
+    monkeypatch.setattr(browser_ingest, "_drain", fake_drain)
     app = {"pool": _FakePool(), "tasks": set()}
 
     async def run():
@@ -170,7 +170,7 @@ def test_upload_route_response_is_queued_with_stored_zero(monkeypatch):
         scheduled.append((label, coro))
         coro.close()
 
-    monkeypatch.setattr(ig_ingest, "_schedule_app_task", fake_schedule)
+    monkeypatch.setattr(browser_ingest, "_schedule_app_task", fake_schedule)
     app = {"pool": _FakePool()}
 
     resp = asyncio.run(ingest_routes.ingest_upload(
@@ -201,16 +201,16 @@ def _run_upload(monkeypatch, download_impl):
     async def fake_event(_pool, platform, endpoint, subject, **kwargs):
         events.append((platform, endpoint, subject, kwargs))
 
-    monkeypatch.setattr(ig_ingest, "_download_and_save", download_impl)
-    monkeypatch.setattr(ig_ingest, "_record_browser_media_candidate", fake_candidate)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_download_and_save", download_impl)
+    monkeypatch.setattr(browser_ingest, "_record_browser_media_candidate", fake_candidate)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
 
     app = {
         "pool": pool,
         "session": object(),
         "sem": asyncio.Semaphore(1),
     }
-    result = asyncio.run(ig_ingest._ingest_uploaded_media(app, "instagram", _upload_body()))
+    result = asyncio.run(browser_ingest._ingest_uploaded_media(app, "instagram", _upload_body()))
     return result, events, candidates
 
 
@@ -327,7 +327,7 @@ def test_upload_route_queued_response_covers_plain_and_direct_url_bodies(monkeyp
         scheduled.append((label, coro))
         coro.close()
 
-    monkeypatch.setattr(ig_ingest, "_schedule_app_task", fake_schedule)
+    monkeypatch.setattr(browser_ingest, "_schedule_app_task", fake_schedule)
 
     resp = asyncio.run(ingest_routes.ingest_upload(_FakeRequest({"pool": _FakePool()}, body)))
 

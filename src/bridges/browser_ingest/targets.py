@@ -1,4 +1,4 @@
-"""Target-selection endpoints for the ig_ingest bridge.
+"""Target-selection endpoints for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 4
 (``docs/plans/perf-file-splits.md`` §4B).
@@ -15,7 +15,7 @@ Owns:
   proximity + priority side caches.
 
 Mutable module state travels with these helpers (dicts and locks). Tests
-reach for them via ``ig_ingest._SOCIAL_TARGET_RESPONSE_CACHE`` etc.; the
+reach for them via ``browser_ingest._SOCIAL_TARGET_RESPONSE_CACHE`` etc.; the
 ``__init__.py`` re-exports keep those paths working.
 """
 import asyncio
@@ -55,9 +55,9 @@ async def _refresh_target_side_caches(pool) -> None:
     browser /social/targets poll made target selection miss its response budget
     during active extension bursts.
     """
-    # Read config and side-cache builders dynamically from the ``ig_ingest``
+    # Read config and side-cache builders dynamically from the ``browser_ingest``
     # package namespace so tests can monkey-patch them via
-    # ``ig_ingest.SOCIAL_TARGET_CACHE_REFRESH_SECONDS``, etc.
+    # ``browser_ingest.SOCIAL_TARGET_CACHE_REFRESH_SECONDS``, etc.
     from . import (  # noqa
         SOCIAL_TARGET_CACHE_REFRESH_SECONDS as _refresh_ttl,
         SOCIAL_TARGET_CACHE_REFRESH_INLINE_BUDGET_SECONDS as _budget,
@@ -316,8 +316,8 @@ async def _targets_for(pool, platform):
 
 async def _cached_targets_for(pool, platform):
     # Read TTL / query-timeout / stale-window and the ``_targets_for`` symbol
-    # dynamically from the ig_ingest package namespace so tests can
-    # monkey-patch them via ``ig_ingest.<name>``.
+    # dynamically from the browser_ingest package namespace so tests can
+    # monkey-patch them via ``browser_ingest.<name>``.
     from . import (  # noqa
         SOCIAL_TARGET_RESPONSE_CACHE_SECONDS as _ttl_cfg,
         SOCIAL_TARGET_STALE_RESPONSE_SECONDS as _stale_cfg,

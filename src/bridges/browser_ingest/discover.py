@@ -1,4 +1,4 @@
-"""Follower/following discovery endpoints for the ig_ingest bridge.
+"""Follower/following discovery endpoints for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 4
 (``docs/plans/perf-file-splits.md`` §4B).

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.bridges import ig_ingest
+from src.bridges import browser_ingest
 
 
 class _FakeConn:
@@ -130,22 +130,22 @@ class _DownloadSession:
 
 
 def test_download_headers_include_platform_referers():
-    assert ig_ingest._download_headers("tiktok", "https://cdn.example.test/v.jpg", {})["Referer"] == "https://www.tiktok.com/"
-    assert ig_ingest._download_headers("facebook", "https://scontent.example.test/i.jpg", {})["Referer"] == "https://www.facebook.com/"
-    assert ig_ingest._download_headers("x", "https://pbs.twimg.com/media/x.jpg", {})["Referer"] == "https://x.com/"
+    assert browser_ingest._download_headers("tiktok", "https://cdn.example.test/v.jpg", {})["Referer"] == "https://www.tiktok.com/"
+    assert browser_ingest._download_headers("facebook", "https://scontent.example.test/i.jpg", {})["Referer"] == "https://www.facebook.com/"
+    assert browser_ingest._download_headers("x", "https://pbs.twimg.com/media/x.jpg", {})["Referer"] == "https://x.com/"
 
 
 def test_social_ingest_lanes_classify_fast_and_write_paths():
-    assert ig_ingest._social_ingest_lane_for_path("/health") is None
-    assert ig_ingest._social_ingest_lane_for_path("/social/browser-heartbeat") == "heartbeat"
-    assert ig_ingest._social_ingest_lane_for_path("/social/ingest") == "write"
-    assert ig_ingest._social_ingest_lane_for_path("/social/browser-revisit-target") == "revisit"
-    assert ig_ingest._social_ingest_lane_for_path("/social/retired-endpoint") is None
+    assert browser_ingest._social_ingest_lane_for_path("/health") is None
+    assert browser_ingest._social_ingest_lane_for_path("/social/browser-heartbeat") == "heartbeat"
+    assert browser_ingest._social_ingest_lane_for_path("/social/ingest") == "write"
+    assert browser_ingest._social_ingest_lane_for_path("/social/browser-revisit-target") == "revisit"
+    assert browser_ingest._social_ingest_lane_for_path("/social/retired-endpoint") is None
 
 
 @pytest.mark.asyncio
 async def test_social_ingest_lane_middleware_returns_busy_retry(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_LANE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_LANE_WAIT_SECONDS", 0.01)
     sem = asyncio.Semaphore(1)
     await sem.acquire()
     request = SimpleNamespace(
@@ -157,7 +157,7 @@ async def test_social_ingest_lane_middleware_returns_busy_retry(monkeypatch):
     async def handler(_request):
         raise AssertionError("handler should not run when lane is full")
 
-    response = await ig_ingest.lane_isolation_middleware(request, handler)
+    response = await browser_ingest.lane_isolation_middleware(request, handler)
     sem.release()
     body = json.loads(response.text)
 
@@ -172,13 +172,13 @@ def test_startup_db_prep_mutates_holder_not_frozen_app_keys(monkeypatch):
     async def fake_get_pool():
         return pool
 
-    monkeypatch.setattr(ig_ingest, "get_pool", fake_get_pool)
+    monkeypatch.setattr(browser_ingest, "get_pool", fake_get_pool)
     app = {
-        "pool": ig_ingest._PoolRef(),
+        "pool": browser_ingest._PoolRef(),
         "startup_state": {"error": "pending", "pending": True},
     }
 
-    asyncio.run(ig_ingest._prepare_db_pool_and_schema(app))
+    asyncio.run(browser_ingest._prepare_db_pool_and_schema(app))
 
     assert app["pool"].pool is pool
     assert app["startup_state"] == {"error": None, "pending": False}
@@ -194,7 +194,7 @@ def test_tiktok_browser_classifier_queues_short_lived_video_revisit():
         "meta": {"tiktok_asset_role": "dom_video"},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_tiktok_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_tiktok_candidate_result(
         item,
         saved=False,
         browser_result={"reason": "http_403"},
@@ -213,7 +213,7 @@ def test_tiktok_browser_classifier_suppresses_tiny_thumbnails():
         "meta": {"tiktok_asset_role": "dom_image", "width": 80, "height": 80},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_tiktok_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_tiktok_candidate_result(
         item,
         saved=False,
         reject_stats={"invalid_media": 1, "examples": {"invalid_media": "too small image"}},
@@ -226,7 +226,7 @@ def test_tiktok_browser_classifier_suppresses_tiny_thumbnails():
 
 
 def test_tiktok_browser_classifier_marks_duplicates_terminal():
-    outcome, reason, needs_revisit = ig_ingest._classify_tiktok_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_tiktok_candidate_result(
         {"content_type": "photo", "url": "https://p16-sign.tiktokcdn.com/p.jpg"},
         saved=False,
         reject_stats={"duplicate_sha256": 1},
@@ -239,7 +239,7 @@ def test_tiktok_browser_classifier_marks_duplicates_terminal():
 
 
 def test_tiktok_browser_classifier_marks_saved_terminal():
-    outcome, reason, needs_revisit = ig_ingest._classify_tiktok_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_tiktok_candidate_result(
         {"content_type": "video", "url": "https://v16m.tiktokcdn.com/video.mp4"},
         saved=True,
         reject_stats={},
@@ -258,7 +258,7 @@ def test_browser_classifier_suppresses_facebook_tiny_thumbnails():
         "meta": {"facebook_asset_role": "icon", "width": 64, "height": 64},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_browser_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_browser_candidate_result(
         "facebook",
         item,
         saved=False,
@@ -278,7 +278,7 @@ def test_browser_classifier_marks_x_video_fetch_failure_revisitable():
         "meta": {"x_asset_role": "video"},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_browser_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_browser_candidate_result(
         "x",
         item,
         saved=False,
@@ -299,7 +299,7 @@ def test_browser_classifier_queues_deferred_browser_only_media():
         "meta": {"x_asset_role": "image"},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_browser_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_browser_candidate_result(
         "x",
         item,
         saved=False,
@@ -320,7 +320,7 @@ def test_tiktok_classifier_queues_deferred_video_revisit():
         "meta": {"tiktok_asset_role": "video_playaddr"},
     }
 
-    outcome, reason, needs_revisit = ig_ingest._classify_tiktok_candidate_result(
+    outcome, reason, needs_revisit = browser_ingest._classify_tiktok_candidate_result(
         item,
         saved=False,
         browser_result={"reason": "deferred_upload_budget"},
@@ -335,7 +335,7 @@ def test_tiktok_classifier_queues_deferred_video_revisit():
 def test_browser_media_candidates_records_non_tiktok_platform():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -369,7 +369,7 @@ def test_browser_media_candidates_records_non_tiktok_platform():
 def test_browser_media_candidate_duplicate_refreshes_non_stored_attempts():
     pool = _FakePool()
     asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -400,7 +400,7 @@ def test_browser_media_candidate_duplicate_refreshes_non_stored_attempts():
 def test_tiktok_browser_media_candidate_duplicate_refreshes_non_stored_attempts():
     pool = _FakePool()
     asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -432,7 +432,7 @@ def test_tiktok_browser_media_candidate_duplicate_refreshes_non_stored_attempts(
 def test_browser_media_candidates_queues_x_video_revisit():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -481,7 +481,7 @@ def test_browser_media_candidates_queues_x_video_revisit():
 def test_browser_media_candidates_queues_instagram_video_revisit():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -528,7 +528,7 @@ def test_browser_media_candidates_queues_instagram_video_revisit():
 def test_browser_media_candidates_synthesizes_instagram_revisit_url_from_media_id():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -563,7 +563,7 @@ def test_browser_media_candidates_synthesizes_instagram_revisit_url_from_media_i
 def test_browser_media_candidates_skips_unopenable_instagram_revisit():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_media_candidates(
+        browser_ingest.browser_media_candidates(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -595,12 +595,12 @@ def test_browser_media_candidates_skips_unopenable_instagram_revisit():
 
 
 def test_threads_revisit_requires_canonical_page_url():
-    assert ig_ingest._browser_candidate_post_url(
+    assert browser_ingest._browser_candidate_post_url(
         "threads",
         {"content_id": "img_hash", "url": "https://scontent.cdninstagram.com/video.mp4"},
         "alice",
     ) is None
-    assert ig_ingest._browser_candidate_post_url(
+    assert browser_ingest._browser_candidate_post_url(
         "threads",
         {
             "content_id": "img_hash",
@@ -609,24 +609,24 @@ def test_threads_revisit_requires_canonical_page_url():
         },
         "alice",
     ) == "https://www.threads.com/@alice/post/ABC123"
-    assert ig_ingest._browser_candidate_post_url(
+    assert browser_ingest._browser_candidate_post_url(
         "instagram",
         {"content_id": "abc", "meta": {"page_url": "https://fakeinstagram.com/p/ABC123/"}},
         "alice",
     ) is None
-    assert ig_ingest._browser_candidate_post_url(
+    assert browser_ingest._browser_candidate_post_url(
         "instagram",
         {"content_id": "abc", "meta": {"page_url": "https://scontent.cdninstagram.com/p/ABC123/"}},
         "alice",
     ) is None
-    assert ig_ingest._tiktok_candidate_post_url(
+    assert browser_ingest._tiktok_candidate_post_url(
         {"content_id": "123456789", "meta": {"page_url": "https://www.tiktok.com/@alice"}},
         "alice",
     ) == "https://www.tiktok.com/@alice/video/123456789"
 
 
 def test_tiktok_revisit_queue_requires_canonical_page_url():
-    _, no_permalink = ig_ingest._prepare_tiktok_browser_candidate(
+    _, no_permalink = browser_ingest._prepare_tiktok_browser_candidate(
         "alice",
         {
             "content_id": "opaque_video_hash",
@@ -638,7 +638,7 @@ def test_tiktok_revisit_queue_requires_canonical_page_url():
     )
     assert no_permalink is None
 
-    _, with_permalink = ig_ingest._prepare_tiktok_browser_candidate(
+    _, with_permalink = browser_ingest._prepare_tiktok_browser_candidate(
         "alice",
         {
             "content_id": "opaque_video_hash",
@@ -658,7 +658,7 @@ def test_browser_revisit_target_serializes_per_platform_lease(monkeypatch):
     pool.conn.fetchrow_result = None
     monkeypatch.setenv("BROWSER_MEDIA_REVISIT_MAX_ATTEMPTS", "5")
     response = asyncio.run(
-        ig_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "threads"}))
+        browser_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "threads"}))
     )
     assert json.loads(response.text)["target"] is None
     claim_query = pool.conn.fetchrows[0][0]
@@ -669,7 +669,7 @@ def test_browser_revisit_target_serializes_per_platform_lease(monkeypatch):
 def test_browser_revisit_result_is_fenced_by_claim_attempt():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_revisit_result(
+        browser_ingest.browser_revisit_result(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -688,11 +688,11 @@ def test_browser_revisit_result_is_fenced_by_claim_attempt():
 
 
 def test_browser_revisit_upsert_preserves_terminal_states_and_schedule():
-    sql = ig_ingest._BROWSER_MEDIA_REVISIT_UPSERT_SQL
+    sql = browser_ingest._BROWSER_MEDIA_REVISIT_UPSERT_SQL
     assert "status =" not in sql.split("ON CONFLICT", 1)[1]
     assert "attempts =" not in sql.split("ON CONFLICT", 1)[1]
     assert "next_visit_at =" not in sql.split("ON CONFLICT", 1)[1]
-    tiktok_sql = ig_ingest._TIKTOK_BROWSER_REVISIT_UPSERT_SQL
+    tiktok_sql = browser_ingest._TIKTOK_BROWSER_REVISIT_UPSERT_SQL
     conflict_update = tiktok_sql.split("ON CONFLICT", 1)[1]
     assert "status =" not in conflict_update
     assert "attempts =" not in conflict_update
@@ -714,11 +714,11 @@ def test_browser_revisit_target_reclaims_stale_claimed(monkeypatch):
         "metadata": '{"last_claim_previous_status":"claimed"}',
     }
     monkeypatch.setenv("BROWSER_MEDIA_REVISIT_MAX_ATTEMPTS", "7")
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
 
     response = asyncio.run(
-        ig_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "x"}))
+        browser_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "x"}))
     )
     payload = json.loads(response.text)
 
@@ -751,11 +751,11 @@ def test_browser_revisit_target_synthesizes_instagram_post_url(monkeypatch):
         "metadata": "{}",
     }
     monkeypatch.setenv("BROWSER_MEDIA_REVISIT_MAX_ATTEMPTS", "7")
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
 
     response = asyncio.run(
-        ig_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "instagram"}))
+        browser_ingest.browser_revisit_target(_FakeRequest({"pool": pool}, {}, query={"platform": "instagram"}))
     )
     payload = json.loads(response.text)
 
@@ -770,7 +770,7 @@ def test_browser_revisit_target_synthesizes_instagram_post_url(monkeypatch):
 def test_browser_revisit_result_scopes_update_by_platform():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.browser_revisit_result(
+        browser_ingest.browser_revisit_result(
             _FakeRequest(
                 {"pool": pool},
                 {
@@ -808,10 +808,10 @@ def test_tiktok_revisit_target_reclaims_stale_claimed(monkeypatch):
         "metadata": '{"last_claim_previous_status":"claimed"}',
     }
     monkeypatch.setenv("TIKTOK_BROWSER_REVISIT_MAX_ATTEMPTS", "7")
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
-    monkeypatch.setattr(ig_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_TIMEOUT_SECONDS", 120)
+    monkeypatch.setattr(browser_ingest, "TIKTOK_BROWSER_REVISIT_CLAIM_HOLD_SECONDS", 60)
 
-    response = asyncio.run(ig_ingest.tiktok_revisit_target(_FakeRequest({"pool": pool}, {})))
+    response = asyncio.run(browser_ingest.tiktok_revisit_target(_FakeRequest({"pool": pool}, {})))
     payload = json.loads(response.text)
 
     assert payload["ok"] is True
@@ -835,13 +835,13 @@ def test_extension_ingest_pauses_media_download_when_vault_unavailable(monkeypat
     enqueued = []
     monkeypatch.setattr(realtime_feed, "enqueue_from_insert", lambda **kwargs: enqueued.append(kwargs))
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "assert_media_write_allowed",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("vault root missing")),
     )
 
     saved = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _NoDownloadSession(),
             "instagram",
@@ -868,11 +868,11 @@ def test_extension_ingest_writes_media_to_vault_blob(monkeypatch, tmp_path, plat
     vault_root = tmp_path / "vault"
     media_root = tmp_path / "media"
     vault_root.mkdir()
-    monkeypatch.setattr(ig_ingest, "VAULT_ROOT", vault_root)
-    monkeypatch.setattr(ig_ingest, "MEDIA_ROOT", str(media_root))
-    monkeypatch.setattr(ig_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
+    monkeypatch.setattr(browser_ingest, "VAULT_ROOT", vault_root)
+    monkeypatch.setattr(browser_ingest, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(browser_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "write_media_sidecar",
         lambda **kwargs: SimpleNamespace(enabled=True, ok=True, relative_path="sidecars/media.json", error=None),
     )
@@ -897,7 +897,7 @@ def test_extension_ingest_writes_media_to_vault_blob(monkeypatch, tmp_path, plat
     }
 
     saved = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _DownloadSession(data),
             platform,
@@ -950,7 +950,7 @@ def test_extension_ingest_duplicate_content_id_does_not_enqueue(monkeypatch):
     monkeypatch.setattr(realtime_feed, "enqueue_from_insert", lambda **kwargs: enqueued.append(kwargs))
 
     saved = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _NoDownloadSession(),
             "instagram",
@@ -968,11 +968,11 @@ def test_extension_ingest_accepts_browser_uploaded_media(monkeypatch, tmp_path):
     vault_root = tmp_path / "vault"
     media_root = tmp_path / "media"
     vault_root.mkdir()
-    monkeypatch.setattr(ig_ingest, "VAULT_ROOT", vault_root)
-    monkeypatch.setattr(ig_ingest, "MEDIA_ROOT", str(media_root))
-    monkeypatch.setattr(ig_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
+    monkeypatch.setattr(browser_ingest, "VAULT_ROOT", vault_root)
+    monkeypatch.setattr(browser_ingest, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(browser_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "write_media_sidecar",
         lambda **kwargs: SimpleNamespace(enabled=True, ok=True, relative_path="sidecars/media.json", error=None),
     )
@@ -987,7 +987,7 @@ def test_extension_ingest_accepts_browser_uploaded_media(monkeypatch, tmp_path):
     }
 
     saved = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _NoDownloadSession(),
             "tiktok",
@@ -1015,11 +1015,11 @@ def test_threads_synthetic_media_ids_include_sha_suffix(monkeypatch, tmp_path):
     vault_root = tmp_path / "vault"
     media_root = tmp_path / "media"
     vault_root.mkdir()
-    monkeypatch.setattr(ig_ingest, "VAULT_ROOT", vault_root)
-    monkeypatch.setattr(ig_ingest, "MEDIA_ROOT", str(media_root))
-    monkeypatch.setattr(ig_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
+    monkeypatch.setattr(browser_ingest, "VAULT_ROOT", vault_root)
+    monkeypatch.setattr(browser_ingest, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(browser_ingest, "assert_media_write_allowed", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "write_media_sidecar",
         lambda **kwargs: SimpleNamespace(enabled=True, ok=True, relative_path="sidecars/media.json", error=None),
     )
@@ -1028,7 +1028,7 @@ def test_threads_synthetic_media_ids_include_sha_suffix(monkeypatch, tmp_path):
         return SimpleNamespace(ok=True, errors=())
 
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "verify_media_item_db_consistency",
         fake_verify_media_item_db_consistency,
     )
@@ -1038,7 +1038,7 @@ def test_threads_synthetic_media_ids_include_sha_suffix(monkeypatch, tmp_path):
     second_sha = hashlib.sha256(second).hexdigest()
 
     saved_first = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _DownloadSession(first),
             "threads",
@@ -1047,7 +1047,7 @@ def test_threads_synthetic_media_ids_include_sha_suffix(monkeypatch, tmp_path):
         )
     )
     saved_second = asyncio.run(
-        ig_ingest._download_and_save(
+        browser_ingest._download_and_save(
             pool,
             _DownloadSession(second),
             "threads",
@@ -1077,10 +1077,10 @@ def test_archive_browser_capture_writes_profile_raw_payload(monkeypatch):
         calls.append(kwargs)
         return SimpleNamespace(ok=True, error=None)
 
-    monkeypatch.setattr(ig_ingest, "write_raw_payload", fake_write_raw_payload)
+    monkeypatch.setattr(browser_ingest, "write_raw_payload", fake_write_raw_payload)
 
     asyncio.run(
-        ig_ingest._archive_browser_capture(
+        browser_ingest._archive_browser_capture(
             pool,
             "instagram",
             "profile",
@@ -1114,7 +1114,7 @@ def test_record_browser_ingest_event_writes_observed_and_stored_counts():
     pool = _FakePool()
 
     asyncio.run(
-        ig_ingest._record_browser_ingest_event(
+        browser_ingest._record_browser_ingest_event(
             pool,
             "threads",
             "media",
@@ -1140,7 +1140,7 @@ def test_record_browser_ingest_event_does_not_mark_heartbeat_success():
     pool = _FakePool()
 
     asyncio.run(
-        ig_ingest._record_browser_ingest_event(
+        browser_ingest._record_browser_ingest_event(
             pool,
             "threads",
             "browser_heartbeat",
@@ -1162,7 +1162,7 @@ def test_record_browser_ingest_event_does_not_mark_empty_x_probe_success():
     pool = _FakePool()
 
     asyncio.run(
-        ig_ingest._record_browser_ingest_event(
+        browser_ingest._record_browser_ingest_event(
             pool,
             "x",
             "media",
@@ -1193,8 +1193,8 @@ def test_browser_upload_duplicate_counts_as_accepted(monkeypatch):
     async def fake_event(_pool, platform, endpoint, subject, **kwargs):
         events.append((platform, endpoint, subject, kwargs))
 
-    monkeypatch.setattr(ig_ingest, "_download_and_save", fake_download)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_download_and_save", fake_download)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
 
     app = {
         "pool": pool,
@@ -1202,7 +1202,7 @@ def test_browser_upload_duplicate_counts_as_accepted(monkeypatch):
         "sem": asyncio.Semaphore(1),
     }
     resp = asyncio.run(
-        ig_ingest._ingest_uploaded_media(
+        browser_ingest._ingest_uploaded_media(
             app,
             "instagram",
             {
@@ -1267,8 +1267,8 @@ def test_drain_propagates_extension_version_to_media_and_telemetry(monkeypatch):
     async def fake_event(_pool, platform, endpoint, subject, **kwargs):
         events.append((platform, endpoint, subject, kwargs))
 
-    monkeypatch.setattr(ig_ingest, "_download_and_save", fake_download)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_download_and_save", fake_download)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
 
     app = {
         "pool": pool,
@@ -1277,7 +1277,7 @@ def test_drain_propagates_extension_version_to_media_and_telemetry(monkeypatch):
     }
 
     asyncio.run(
-        ig_ingest._drain(
+        browser_ingest._drain(
             app,
             "instagram",
             "alice",
@@ -1313,10 +1313,10 @@ def test_ingest_records_explicit_empty_media_probe(monkeypatch):
     async def fake_event(_pool, platform, endpoint, subject, **kwargs):
         events.append((platform, endpoint, subject, kwargs))
 
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
 
     resp = asyncio.run(
-        ig_ingest._ingest(
+        browser_ingest._ingest(
             {"pool": pool},
             "x",
             {
@@ -1361,11 +1361,11 @@ def test_restricted_instagram_empty_probe_persists_recovery_observation(monkeypa
     async def fake_observation(_pool, source, *, account):
         observations.append((source, account))
 
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
-    monkeypatch.setattr(ig_ingest, "mark_recovery_observation", fake_observation)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "mark_recovery_observation", fake_observation)
 
     asyncio.run(
-        ig_ingest._ingest(
+        browser_ingest._ingest(
             {"pool": pool},
             "instagram",
             {
@@ -1381,77 +1381,77 @@ def test_restricted_instagram_empty_probe_persists_recovery_observation(monkeypa
 
 
 def test_empty_media_probe_marks_browser_content_progress():
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         10,
         2,
         {},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         10,
         0,
         {},
     )
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "instagram",
         "browser_heartbeat",
         1,
         0,
         {"running": True},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "instagram",
         "browser_heartbeat",
         1,
         0,
         {"running": True, "health_status": "recoverable_error_shell"},
     )
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "lemon8",
         "media",
         29,
         0,
         {"reject_stats": {"duplicate_content_id": 25, "duplicate_sha256": 3, "http_status": 1}},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "lemon8",
         "media",
         29,
         0,
         {"reject_stats": {"duplicate_content_id": 2, "http_status": 27}},
     )
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         0,
         0,
         {"probe_reason": "no_dom_media_candidates"},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "x",
         "media",
         0,
         0,
         {"probe_reason": "no_dom_media_candidates"},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         0,
         0,
         {"probe_reason": "manual_backend_probe"},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         0,
         0,
         {"probe_reason": "forced_recovery_started"},
     )
-    assert not ig_ingest._browser_event_marks_source_success(
+    assert not browser_ingest._browser_event_marks_source_success(
         "facebook",
         "media",
         0,
@@ -1474,7 +1474,7 @@ def test_browser_heartbeat_handler_records_platform_loop():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     query, args = pool.conn.executes[0]
@@ -1504,7 +1504,7 @@ def test_browser_heartbeat_handler_records_scraper_tab_summary_metadata():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     query, args = pool.conn.executes[0]
@@ -1540,7 +1540,7 @@ def test_browser_heartbeat_handler_records_page_recovery_metadata():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     query, args = pool.conn.executes[0]
@@ -1580,7 +1580,7 @@ def test_browser_heartbeat_handler_records_forced_cycle_metadata():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     query, args = pool.conn.executes[0]
@@ -1616,7 +1616,7 @@ def test_browser_heartbeat_handler_records_bridge_diagnostic_platform():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     query, args = pool.conn.executes[0]
@@ -1629,7 +1629,7 @@ def test_browser_heartbeat_handler_records_bridge_diagnostic_platform():
 
 
 def test_browser_heartbeat_handler_returns_when_telemetry_db_is_stuck(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "BROWSER_TELEMETRY_WRITE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "BROWSER_TELEMETRY_WRITE_TIMEOUT_SECONDS", 0.01)
     req = _FakeRequest(
         {"pool": _StuckPool()},
         {
@@ -1643,13 +1643,13 @@ def test_browser_heartbeat_handler_returns_when_telemetry_db_is_stuck(monkeypatc
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
 
 
 def test_direct_message_collection_routes_are_gone():
-    from src.bridges.ig_ingest.app import build_app
+    from src.bridges.browser_ingest.app import build_app
 
     app = build_app()
     paths = {route.resource.canonical for route in app.router.routes()}
@@ -1665,7 +1665,7 @@ def test_direct_message_collection_routes_are_gone():
 
 
 def test_recovery_clean_pass_uses_bridge_auth_path_and_source_wide_profile(monkeypatch):
-    from src.bridges.ig_ingest.recovery import recovery_clean_pass_handler
+    from src.bridges.browser_ingest.recovery import recovery_clean_pass_handler
     from src.core import recovery_profiles
 
     calls = []
@@ -1685,14 +1685,14 @@ def test_recovery_clean_pass_uses_bridge_auth_path_and_source_wide_profile(monke
 
 
 def test_ig_cooldown_fails_open_when_db_is_stuck(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "IG_COOLDOWN_READ_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "IG_COOLDOWN_READ_TIMEOUT_SECONDS", 0.01)
     req = _FakeRequest(
         {"pool": _StuckPool()},
         {},
         query={"account": "4495993191"},
     )
 
-    resp = asyncio.run(ig_ingest.ig_cooldown(req))
+    resp = asyncio.run(browser_ingest.ig_cooldown(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -1703,10 +1703,10 @@ def test_ig_cooldown_fails_open_when_db_is_stuck(monkeypatch):
 
 
 def test_structured_browser_capture_paths_use_structured_timeout(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_REQUEST_TIMEOUT_SECONDS", 8.0)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_STRUCTURED_REQUEST_TIMEOUT_SECONDS", 30.0)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_HEARTBEAT_REQUEST_TIMEOUT_SECONDS", 31.0)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_UPLOAD_REQUEST_TIMEOUT_SECONDS", 60.0)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_REQUEST_TIMEOUT_SECONDS", 8.0)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_STRUCTURED_REQUEST_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_HEARTBEAT_REQUEST_TIMEOUT_SECONDS", 31.0)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_UPLOAD_REQUEST_TIMEOUT_SECONDS", 60.0)
 
     for path in (
         "/social/posts",
@@ -1716,11 +1716,11 @@ def test_structured_browser_capture_paths_use_structured_timeout(monkeypatch):
         "/social/strava-streams",
         "/social/browser-media-candidates",
     ):
-        assert ig_ingest._request_timeout_seconds(path) == 30.0
+        assert browser_ingest._request_timeout_seconds(path) == 30.0
 
-    assert ig_ingest._request_timeout_seconds("/social/browser-heartbeat") == 31.0
-    assert ig_ingest._request_timeout_seconds("/social/ingest-upload") == 60.0
-    assert ig_ingest._request_timeout_seconds("/social/targets") == 8.0
+    assert browser_ingest._request_timeout_seconds("/social/browser-heartbeat") == 31.0
+    assert browser_ingest._request_timeout_seconds("/social/ingest-upload") == 60.0
+    assert browser_ingest._request_timeout_seconds("/social/targets") == 8.0
 
 
 def test_upload_admission_rejects_before_reading_a_saturated_body(monkeypatch):
@@ -1733,8 +1733,8 @@ def test_upload_admission_rejects_before_reading_a_saturated_body(monkeypatch):
             raise AssertionError("saturated uploads must not read the body")
 
         request.json = unreadable_json
-        monkeypatch.setattr(ig_ingest, "SOCIAL_INGEST_UPLOAD_ADMISSION_WAIT_SECONDS", 0.001)
-        response = await ig_ingest.ingest_upload(request)
+        monkeypatch.setattr(browser_ingest, "SOCIAL_INGEST_UPLOAD_ADMISSION_WAIT_SECONDS", 0.001)
+        response = await browser_ingest.ingest_upload(request)
         assert response.status == 503
         assert response.headers["Retry-After"] == "5"
 
@@ -1750,7 +1750,7 @@ def test_upload_admission_releases_slot_for_malformed_json():
             raise ValueError("bad json")
 
         request.json = malformed_json
-        response = await ig_ingest.ingest_upload(request)
+        response = await browser_ingest.ingest_upload(request)
         assert response.status == 400
         assert not sem.locked()
 
@@ -1769,9 +1769,9 @@ def test_upload_admission_releases_slot_after_background_work(monkeypatch):
         def schedule(_app, coro, _label):
             scheduled.append(coro)
 
-        monkeypatch.setattr(ig_ingest, "_schedule_app_task", schedule)
-        monkeypatch.setattr(ig_ingest, "_ingest_uploaded_media", AsyncMock())
-        response = await ig_ingest.ingest_upload(request)
+        monkeypatch.setattr(browser_ingest, "_schedule_app_task", schedule)
+        monkeypatch.setattr(browser_ingest, "_ingest_uploaded_media", AsyncMock())
+        response = await browser_ingest.ingest_upload(request)
         assert response.status == 200
         assert sem.locked()
         await scheduled.pop()
@@ -1787,7 +1787,7 @@ def test_posts_handler_queues_structured_ingest_without_waiting(monkeypatch):
         scheduled.append((label, coro))
         coro.close()
 
-    monkeypatch.setattr(ig_ingest, "_schedule_app_task", fake_schedule)
+    monkeypatch.setattr(browser_ingest, "_schedule_app_task", fake_schedule)
     req = _FakeRequest(
         {"pool": _FakePool(), "tasks": set()},
         {
@@ -1797,7 +1797,7 @@ def test_posts_handler_queues_structured_ingest_without_waiting(monkeypatch):
         },
     )
 
-    resp = asyncio.run(ig_ingest.posts_handler(req))
+    resp = asyncio.run(browser_ingest.posts_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -1815,7 +1815,7 @@ def test_profile_handler_skips_only_explicitly_verified_targets(platform):
         {"platform": platform, "profile": {"username": "badge_target", "is_blue_verified": True}},
     )
 
-    resp = asyncio.run(ig_ingest.profile_handler(req))
+    resp = asyncio.run(browser_ingest.profile_handler(req))
 
     assert json.loads(resp.text) == {"ok": True, "excluded_verified": True}
     assert req.app["pool"].conn.executes == []
@@ -1836,16 +1836,16 @@ def test_browser_profile_canary_never_queues_an_unqualified_image_download(monke
     async def ingest(*_args):
         raise AssertionError("browser profile canaries must not use generic media ingestion")
 
-    monkeypatch.setattr(ig_ingest, "_archive_browser_capture", archive)
-    monkeypatch.setattr(ig_ingest, "_save_profile", save)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", record_event)
-    monkeypatch.setattr(ig_ingest, "_ingest", ingest)
+    monkeypatch.setattr(browser_ingest, "_archive_browser_capture", archive)
+    monkeypatch.setattr(browser_ingest, "_save_profile", save)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", record_event)
+    monkeypatch.setattr(browser_ingest, "_ingest", ingest)
     req = _FakeRequest(
         {"pool": _FakePool(), "tasks": set()},
         {"platform": "tiktok", "profile": {"username": "alice", "profile_pic_url": "https://evil.example/a.jpg"}},
     )
 
-    response = asyncio.run(ig_ingest.profile_handler(req))
+    response = asyncio.run(browser_ingest.profile_handler(req))
 
     assert json.loads(response.text) == {"ok": True}
     assert events == [{"observed_count": 1, "stored_count": 1}]
@@ -1875,11 +1875,11 @@ def test_posts_handler_drops_verified_authors_and_keeps_unknown_authors(platform
     async def fake_users(*_args, **_kwargs):
         return 0
 
-    monkeypatch.setattr(ig_ingest, "_schedule_app_task", fake_schedule)
-    monkeypatch.setattr(ig_ingest, "_archive_browser_capture", fake_archive)
-    monkeypatch.setattr(ig_ingest, "_save_posts", fake_save)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
-    monkeypatch.setattr(ig_ingest, "_record_users", fake_users)
+    monkeypatch.setattr(browser_ingest, "_schedule_app_task", fake_schedule)
+    monkeypatch.setattr(browser_ingest, "_archive_browser_capture", fake_archive)
+    monkeypatch.setattr(browser_ingest, "_save_posts", fake_save)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_record_users", fake_users)
     req = _FakeRequest(
         {"pool": _FakePool(), "tasks": set()},
         {
@@ -1895,7 +1895,7 @@ def test_posts_handler_drops_verified_authors_and_keeps_unknown_authors(platform
         },
     )
 
-    resp = asyncio.run(ig_ingest.posts_handler(req))
+    resp = asyncio.run(browser_ingest.posts_handler(req))
     asyncio.run(scheduled.pop())
 
     assert json.loads(resp.text) == {
@@ -1925,10 +1925,10 @@ def test_posts_background_ingest_keeps_archive_save_event_and_author_writes(monk
         calls.append(("users", platform, users, context, owner))
         return len(users)
 
-    monkeypatch.setattr(ig_ingest, "_archive_browser_capture", fake_archive)
-    monkeypatch.setattr(ig_ingest, "_save_posts", fake_save)
-    monkeypatch.setattr(ig_ingest, "_record_browser_ingest_event", fake_event)
-    monkeypatch.setattr(ig_ingest, "_record_users", fake_users)
+    monkeypatch.setattr(browser_ingest, "_archive_browser_capture", fake_archive)
+    monkeypatch.setattr(browser_ingest, "_save_posts", fake_save)
+    monkeypatch.setattr(browser_ingest, "_record_browser_ingest_event", fake_event)
+    monkeypatch.setattr(browser_ingest, "_record_users", fake_users)
     app = {
         "pool": _FakePool(),
         "structured_sem": asyncio.Semaphore(1),
@@ -1941,7 +1941,7 @@ def test_posts_background_ingest_keeps_archive_save_event_and_author_writes(monk
         ],
     }
 
-    asyncio.run(ig_ingest._posts_ingest_background(app, "x", body))
+    asyncio.run(browser_ingest._posts_ingest_background(app, "x", body))
 
     assert calls == [
         ("archive", "x", "posts", "timeline"),
@@ -1955,7 +1955,7 @@ def test_record_users_batches_user_and_follow_edge_upserts(monkeypatch):
     monkeypatch.setenv("INSTAGRAM_SHARED_SPIDER_ENABLED", "0")
     pool = _FakePool()
 
-    recorded = asyncio.run(ig_ingest._record_users(
+    recorded = asyncio.run(browser_ingest._record_users(
         pool,
         "instagram",
         [
@@ -1984,7 +1984,7 @@ def test_record_users_can_write_typed_browser_graph_edges_when_gated_on(monkeypa
     monkeypatch.setenv("TIKTOK_SHARED_SPIDER_ENABLED", "1")
     pool = _FakePool()
 
-    recorded = asyncio.run(ig_ingest._record_users(
+    recorded = asyncio.run(browser_ingest._record_users(
         pool,
         "tiktok",
         [{"user_id": "200", "username": "visible_user"}],
@@ -2008,7 +2008,7 @@ def test_threads_foryou_authors_enter_only_their_gated_account_queue(monkeypatch
     monkeypatch.setenv("THREADS_SHARED_SPIDER_ENABLED", "1")
     pool = _FakePool()
 
-    recorded = asyncio.run(ig_ingest._record_users(
+    recorded = asyncio.run(browser_ingest._record_users(
         pool,
         "threads",
         [{"user_id": "thread-42", "username": "visible_user", "source_record_id": "post-9"}],
@@ -2043,7 +2043,7 @@ def test_threads_foryou_authors_enter_only_their_gated_account_queue(monkeypatch
 def test_record_users_batches_profile_target_enqueues(platform, table):
     pool = _FakePool()
 
-    recorded = asyncio.run(ig_ingest._record_users(
+    recorded = asyncio.run(browser_ingest._record_users(
         pool,
         platform,
         [{"username": "alpha"}, {"username": "beta"}],
@@ -2075,7 +2075,7 @@ def test_browser_media_candidate_batch_uses_batched_candidate_and_revisit_writes
         for idx in (1, 2)
     ]
 
-    asyncio.run(ig_ingest._record_browser_media_candidate_batch(
+    asyncio.run(browser_ingest._record_browser_media_candidate_batch(
         {"pool": pool}, "instagram", "alice", raw_items, "1.23.72",
     ))
 
@@ -2109,7 +2109,7 @@ def test_tiktok_browser_media_candidate_batch_uses_batched_specialized_writes():
         for idx in (1, 2)
     ]
 
-    asyncio.run(ig_ingest._record_browser_media_candidate_batch(
+    asyncio.run(browser_ingest._record_browser_media_candidate_batch(
         {"pool": pool}, "tiktok", "alice", raw_items, "1.23.72",
     ))
 
@@ -2143,17 +2143,17 @@ def test_targets_refresh_side_caches_once_per_ttl(monkeypatch):
     async def fake_refresh_priority(pool):
         calls.append("priority")
 
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_CACHE_REFRESH_SECONDS", 300)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_CACHE_REFRESH_ON_REQUEST", True)
-    monkeypatch.setattr(ig_ingest, "_SOCIAL_TARGET_CACHE_REFRESH_LAST", 0.0)
-    monkeypatch.setattr(ig_ingest, "_SOCIAL_TARGET_CACHE_REFRESH_LOCK", None)
-    monkeypatch.setattr(ig_ingest, "refresh_account_proximity_cache", fake_refresh_proximity)
-    monkeypatch.setattr(ig_ingest, "refresh_collector_priority_hints", fake_refresh_priority)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_CACHE_REFRESH_SECONDS", 300)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_CACHE_REFRESH_ON_REQUEST", True)
+    monkeypatch.setattr(browser_ingest, "_SOCIAL_TARGET_CACHE_REFRESH_LAST", 0.0)
+    monkeypatch.setattr(browser_ingest, "_SOCIAL_TARGET_CACHE_REFRESH_LOCK", None)
+    monkeypatch.setattr(browser_ingest, "refresh_account_proximity_cache", fake_refresh_proximity)
+    monkeypatch.setattr(browser_ingest, "refresh_collector_priority_hints", fake_refresh_priority)
     pool = _FakePool()
 
     async def run_twice():
-        await ig_ingest._targets_for(pool, "instagram")
-        await ig_ingest._targets_for(pool, "instagram")
+        await browser_ingest._targets_for(pool, "instagram")
+        await browser_ingest._targets_for(pool, "instagram")
 
     asyncio.run(run_twice())
 
@@ -2167,15 +2167,15 @@ def test_cached_targets_for_reuses_response_inside_ttl(monkeypatch):
         calls.append(platform)
         return [{"username": "alpha", "hop": 0}]
 
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_RESPONSE_CACHE_SECONDS", 45.0)
-    monkeypatch.setattr(ig_ingest, "_targets_for", fake_targets)
-    ig_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
-    ig_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_RESPONSE_CACHE_SECONDS", 45.0)
+    monkeypatch.setattr(browser_ingest, "_targets_for", fake_targets)
+    browser_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
+    browser_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
     pool = _FakePool()
 
     async def run_twice():
-        first = await ig_ingest._cached_targets_for(pool, "instagram")
-        second = await ig_ingest._cached_targets_for(pool, "instagram")
+        first = await browser_ingest._cached_targets_for(pool, "instagram")
+        second = await browser_ingest._cached_targets_for(pool, "instagram")
         return first, second
 
     first, second = asyncio.run(run_twice())
@@ -2190,18 +2190,18 @@ def test_cached_targets_for_serves_stale_cache_on_timeout(monkeypatch):
         await asyncio.sleep(10)
         return [{"username": "late", "hop": 0}]
 
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_RESPONSE_CACHE_SECONDS", 0.01)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_STALE_RESPONSE_SECONDS", 60.0)
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_QUERY_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(ig_ingest, "_targets_for", slow_targets)
-    ig_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
-    ig_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
-    ig_ingest._SOCIAL_TARGET_RESPONSE_CACHE["instagram"] = (
-        ig_ingest.time.time() - 1.0,
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_RESPONSE_CACHE_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_STALE_RESPONSE_SECONDS", 60.0)
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_QUERY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "_targets_for", slow_targets)
+    browser_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
+    browser_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
+    browser_ingest._SOCIAL_TARGET_RESPONSE_CACHE["instagram"] = (
+        browser_ingest.time.time() - 1.0,
         [{"username": "cached", "hop": 0}],
     )
 
-    result = asyncio.run(ig_ingest._cached_targets_for(_FakePool(), "instagram"))
+    result = asyncio.run(browser_ingest._cached_targets_for(_FakePool(), "instagram"))
 
     assert result == [{"username": "cached", "hop": 0}]
 
@@ -2211,12 +2211,12 @@ def test_cached_targets_for_returns_empty_on_timeout_without_cache(monkeypatch):
         await asyncio.sleep(10)
         return [{"username": "late", "hop": 0}]
 
-    monkeypatch.setattr(ig_ingest, "SOCIAL_TARGET_QUERY_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(ig_ingest, "_targets_for", slow_targets)
-    ig_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
-    ig_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
+    monkeypatch.setattr(browser_ingest, "SOCIAL_TARGET_QUERY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "_targets_for", slow_targets)
+    browser_ingest._SOCIAL_TARGET_RESPONSE_CACHE.clear()
+    browser_ingest._SOCIAL_TARGET_RESPONSE_LOCKS.clear()
 
-    result = asyncio.run(ig_ingest._cached_targets_for(_FakePool(), "instagram"))
+    result = asyncio.run(browser_ingest._cached_targets_for(_FakePool(), "instagram"))
 
     assert result == []
 
@@ -2235,7 +2235,7 @@ def test_browser_heartbeat_handler_reports_degraded_when_pool_missing():
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -2243,7 +2243,7 @@ def test_browser_heartbeat_handler_reports_degraded_when_pool_missing():
 
 
 def test_browser_heartbeat_handler_requests_extension_reload_for_old_version(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
+    monkeypatch.setattr(browser_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
     req = _FakeRequest(
         {"pool": None},
         {
@@ -2255,7 +2255,7 @@ def test_browser_heartbeat_handler_requests_extension_reload_for_old_version(mon
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -2266,7 +2266,7 @@ def test_browser_heartbeat_handler_requests_extension_reload_for_old_version(mon
 
 
 def test_browser_heartbeat_handler_does_not_reload_current_extension(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
+    monkeypatch.setattr(browser_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
     req = _FakeRequest(
         {"pool": None},
         {
@@ -2278,7 +2278,7 @@ def test_browser_heartbeat_handler_does_not_reload_current_extension(monkeypatch
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -2288,7 +2288,7 @@ def test_browser_heartbeat_handler_does_not_reload_current_extension(monkeypatch
 
 
 def test_browser_heartbeat_handler_does_not_reload_newer_extension(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
+    monkeypatch.setattr(browser_ingest, "UC_EXTENSION_EXPECTED_VERSION", "1.23.10")
     req = _FakeRequest(
         {"pool": None},
         {
@@ -2300,7 +2300,7 @@ def test_browser_heartbeat_handler_does_not_reload_newer_extension(monkeypatch):
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -2310,8 +2310,8 @@ def test_browser_heartbeat_handler_does_not_reload_newer_extension(monkeypatch):
 
 
 def test_browser_heartbeat_handler_requests_forced_cycle_when_content_stale(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "BROWSER_CONTENT_STALE_SECONDS", 3600)
-    ig_ingest._BROWSER_CONTENT_HINT_CACHE.clear()
+    monkeypatch.setattr(browser_ingest, "BROWSER_CONTENT_STALE_SECONDS", 3600)
+    browser_ingest._BROWSER_CONTENT_HINT_CACHE.clear()
     pool = _FakePool()
     pool.conn.fetchrow_result = {"age_seconds": 7200}
     req = _FakeRequest(
@@ -2326,7 +2326,7 @@ def test_browser_heartbeat_handler_requests_forced_cycle_when_content_stale(monk
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
@@ -2339,18 +2339,18 @@ def test_browser_heartbeat_handler_requests_forced_cycle_when_content_stale(monk
     assert "forced_recovery_started" in query
     assert "recoverable_error_shell" in query
     assert "ORDER BY created_at DESC" in query
-    assert args == ("x", sorted(ig_ingest.X_ZERO_PROGRESS_PROBES))
+    assert args == ("x", sorted(browser_ingest.X_ZERO_PROGRESS_PROBES))
 
 
 def test_recoverable_error_shell_probe_does_not_mark_source_success():
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "x",
         "media",
         0,
         0,
         {"probe_reason": "recoverable_error_shell"},
     ) is False
-    assert ig_ingest._browser_event_marks_source_success(
+    assert browser_ingest._browser_event_marks_source_success(
         "x",
         "media",
         0,
@@ -2364,8 +2364,8 @@ def test_browser_heartbeat_handler_fails_active_when_content_hint_is_slow(monkey
         await asyncio.sleep(10)
         return {"force_cycle": True}
 
-    monkeypatch.setattr(ig_ingest, "BROWSER_CONTENT_HINT_RESPONSE_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(ig_ingest, "_browser_content_recovery_hint", slow_hint)
+    monkeypatch.setattr(browser_ingest, "BROWSER_CONTENT_HINT_RESPONSE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "_browser_content_recovery_hint", slow_hint)
     req = _FakeRequest(
         {"pool": _FakePool()},
         {
@@ -2378,23 +2378,23 @@ def test_browser_heartbeat_handler_fails_active_when_content_hint_is_slow(monkey
         },
     )
 
-    resp = asyncio.run(ig_ingest.browser_heartbeat_handler(req))
+    resp = asyncio.run(browser_ingest.browser_heartbeat_handler(req))
 
     assert resp.status == 200
     payload = json.loads(resp.text)
     assert payload["force_cycle"] is True
     assert payload["force_reason"] == "content_age_response_budget_exceeded"
-    assert payload["stale_after_seconds"] == ig_ingest.BROWSER_CONTENT_STALE_SECONDS
+    assert payload["stale_after_seconds"] == browser_ingest.BROWSER_CONTENT_STALE_SECONDS
 
 
 def test_browser_content_hint_returns_pending_during_inflight_check():
-    ig_ingest._BROWSER_CONTENT_HINT_CACHE.clear()
-    ig_ingest._BROWSER_CONTENT_HINT_INFLIGHT.add("x")
+    browser_ingest._BROWSER_CONTENT_HINT_CACHE.clear()
+    browser_ingest._BROWSER_CONTENT_HINT_INFLIGHT.add("x")
     pool = _FakePool()
     try:
-        hint = asyncio.run(ig_ingest._browser_content_recovery_hint(pool, "x"))
+        hint = asyncio.run(browser_ingest._browser_content_recovery_hint(pool, "x"))
     finally:
-        ig_ingest._BROWSER_CONTENT_HINT_INFLIGHT.discard("x")
+        browser_ingest._BROWSER_CONTENT_HINT_INFLIGHT.discard("x")
 
     assert hint == {"force_cycle": False, "force_reason": "content_age_check_pending"}
     assert pool.conn.fetchrows == []
@@ -2402,7 +2402,7 @@ def test_browser_content_hint_returns_pending_during_inflight_check():
 
 def test_record_strava_stream_http_429_writes_rate_limit_event(monkeypatch):
     pool = _FakePool()
-    monkeypatch.setattr(ig_ingest, "STRAVA_BROWSER_429_COOLDOWN_SECONDS", 1234)
+    monkeypatch.setattr(browser_ingest, "STRAVA_BROWSER_429_COOLDOWN_SECONDS", 1234)
 
     async def fake_record_dynamic_cooldown(*args, **kwargs):
         return SimpleNamespace(
@@ -2412,13 +2412,13 @@ def test_record_strava_stream_http_429_writes_rate_limit_event(monkeypatch):
         )
 
     monkeypatch.setattr(
-        ig_ingest,
+        browser_ingest,
         "record_dynamic_cooldown",
         fake_record_dynamic_cooldown,
     )
 
     recorded = asyncio.run(
-        ig_ingest._record_strava_stream_http_event(
+        browser_ingest._record_strava_stream_http_event(
             pool,
             {
                 "activity_id": "19283135496",
@@ -2451,10 +2451,10 @@ def test_record_strava_stream_http_429_writes_rate_limit_event(monkeypatch):
 def test_record_strava_stream_http_429_does_not_extend_active_duplicate_cooldown(monkeypatch):
     pool = _FakePool()
     pool.conn.fetchval_result = True
-    monkeypatch.setattr(ig_ingest, "STRAVA_BROWSER_429_COOLDOWN_SECONDS", 1234)
+    monkeypatch.setattr(browser_ingest, "STRAVA_BROWSER_429_COOLDOWN_SECONDS", 1234)
 
     recorded = asyncio.run(
-        ig_ingest._record_strava_stream_http_event(
+        browser_ingest._record_strava_stream_http_event(
             pool,
             {
                 "activity_id": "19283135496",
@@ -2480,12 +2480,12 @@ def test_strava_route_queue_handler_returns_timeout_payload(monkeypatch):
         await asyncio.sleep(10)
         return {"items": [{"platform_activity_id": 1}]}
 
-    monkeypatch.setattr(ig_ingest, "STRAVA_ROUTE_QUEUE_RESPONSE_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(ig_ingest, "fetch_strava_route_capture_queue", slow_queue)
-    ig_ingest._STRAVA_ROUTE_QUEUE_RESPONSE_CACHE.clear()
+    monkeypatch.setattr(browser_ingest, "STRAVA_ROUTE_QUEUE_RESPONSE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(browser_ingest, "fetch_strava_route_capture_queue", slow_queue)
+    browser_ingest._STRAVA_ROUTE_QUEUE_RESPONSE_CACHE.clear()
 
     resp = asyncio.run(
-        ig_ingest.strava_route_queue_handler(
+        browser_ingest.strava_route_queue_handler(
             _FakeRequest({"pool": _FakePool()}, {}, query={"limit": "2", "account": "72101656"})
         )
     )
@@ -2505,10 +2505,10 @@ def test_archive_browser_capture_keeps_unknown_endpoint_subject_generic(monkeypa
         calls.append(kwargs)
         return SimpleNamespace(ok=True, error=None)
 
-    monkeypatch.setattr(ig_ingest, "write_raw_payload", fake_write_raw_payload)
+    monkeypatch.setattr(browser_ingest, "write_raw_payload", fake_write_raw_payload)
 
     asyncio.run(
-        ig_ingest._archive_browser_capture(
+        browser_ingest._archive_browser_capture(
             pool,
             "tiktok",
             "custom_sample",
@@ -2555,10 +2555,10 @@ def test_archive_browser_capture_keeps_unknown_decoded_payload_generic(monkeypat
         calls.append(kwargs)
         return SimpleNamespace(ok=True, error=None)
 
-    monkeypatch.setattr(ig_ingest, "write_raw_payload", fake_write_raw_payload)
+    monkeypatch.setattr(browser_ingest, "write_raw_payload", fake_write_raw_payload)
 
     asyncio.run(
-        ig_ingest._archive_browser_capture(
+        browser_ingest._archive_browser_capture(
             pool,
             "tiktok",
             "custom_decoded",
@@ -2587,10 +2587,10 @@ def test_archive_browser_capture_writes_strava_stream_raw_payload(monkeypatch):
         calls.append(kwargs)
         return SimpleNamespace(ok=True, error=None)
 
-    monkeypatch.setattr(ig_ingest, "write_raw_payload", fake_write_raw_payload)
+    monkeypatch.setattr(browser_ingest, "write_raw_payload", fake_write_raw_payload)
 
     asyncio.run(
-        ig_ingest._archive_browser_capture(
+        browser_ingest._archive_browser_capture(
             pool,
             "strava",
             "strava_streams",
@@ -2621,7 +2621,7 @@ def test_upsert_strava_browser_stream_writes_route_tables():
     }
 
     result = asyncio.run(
-        ig_ingest._upsert_strava_browser_stream(
+        browser_ingest._upsert_strava_browser_stream(
             pool,
             {
                 "activity_id": "19283135496",
@@ -2652,13 +2652,13 @@ def test_upsert_strava_browser_stream_writes_route_tables():
 
 
 def test_strava_stream_response_status_treats_empty_stream_as_processed():
-    assert ig_ingest._strava_stream_response_status(
+    assert browser_ingest._strava_stream_response_status(
         {"stored": 0, "point_count": 0, "reason": "no_route_points"}
     ) == 200
-    assert ig_ingest._strava_stream_response_status(
+    assert browser_ingest._strava_stream_response_status(
         {"stored": 0, "reason": "bad_activity_id"}
     ) == 400
-    assert ig_ingest._strava_stream_response_status(
+    assert browser_ingest._strava_stream_response_status(
         {"stored": 0, "reason": "other"}
     ) == 422
 
@@ -2667,7 +2667,7 @@ def test_strava_empty_200_defers_then_becomes_terminal():
     pool = _FakePool()
     pool.conn.fetchrow_result = {"empty_count": 1, "stream_status": None}
     first = asyncio.run(
-        ig_ingest._upsert_strava_browser_stream(
+        browser_ingest._upsert_strava_browser_stream(
             pool,
             {"activity_id": "42", "http_status": 200, "streams": {"latlng": []}},
         )
@@ -2677,7 +2677,7 @@ def test_strava_empty_200_defers_then_becomes_terminal():
 
     pool.conn.fetchrow_result = {"empty_count": 2, "stream_status": "truncated_empty"}
     second = asyncio.run(
-        ig_ingest._upsert_strava_browser_stream(
+        browser_ingest._upsert_strava_browser_stream(
             pool,
             {"activity_id": "42", "http_status": 200, "streams": {"latlng": []}},
         )
@@ -2688,7 +2688,7 @@ def test_strava_empty_200_defers_then_becomes_terminal():
 def test_tiktok_zero_store_revisit_is_never_completed():
     pool = _FakePool()
     response = asyncio.run(
-        ig_ingest.tiktok_revisit_result(
+        browser_ingest.tiktok_revisit_result(
             _FakeRequest(
                 {"pool": pool},
                 {"content_id": "video_1", "claim_attempt": 1, "status": "success", "stored": 0},
@@ -2701,30 +2701,30 @@ def test_tiktok_zero_store_revisit_is_never_completed():
 
 
 def test_owner_account_for_follow_accepts_dict_and_string_owner():
-    assert ig_ingest._owner_account_for_follow(
+    assert browser_ingest._owner_account_for_follow(
         "tiktok", "follow", {"username": "@hongyime"}
     ) == ("hongyime", "following")
-    assert ig_ingest._owner_account_for_follow(
+    assert browser_ingest._owner_account_for_follow(
         "x", "follower", "oopspwned"
     ) == ("oopspwned", "follower")
 
 
 def test_owner_account_for_follow_uses_tiktok_fallback(monkeypatch):
-    monkeypatch.setattr(ig_ingest, "TIKTOK_FOLLOW_OWNER_FALLBACK", "hongyime")
+    monkeypatch.setattr(browser_ingest, "TIKTOK_FOLLOW_OWNER_FALLBACK", "hongyime")
 
-    assert ig_ingest._owner_account_for_follow(
+    assert browser_ingest._owner_account_for_follow(
         "tiktok", "follow", None
     ) == ("hongyime", "following")
-    assert ig_ingest._owner_account_for_follow(
+    assert browser_ingest._owner_account_for_follow(
         "instagram", "follow", None
     ) == (None, "following")
-    assert ig_ingest._owner_account_for_follow(
+    assert browser_ingest._owner_account_for_follow(
         "tiktok", "seen", None
     ) == (None, None)
 
 
 def test_threads_facebook_post_upsert_backfills_blank_author():
-    source = inspect.getsource(ig_ingest._save_posts)
+    source = inspect.getsource(browser_ingest._save_posts)
 
     assert (
         "author_username=COALESCE(NULLIF(EXCLUDED.author_username, ''), "
@@ -2737,14 +2737,14 @@ def test_threads_facebook_post_upsert_backfills_blank_author():
 
 
 def test_tiktok_browser_structured_rows_have_profile_and_comment_upserts():
-    from src.bridges.ig_ingest._posts import _batch_resolve_authors, _resolve_profile_id
+    from src.bridges.browser_ingest._posts import _batch_resolve_authors, _resolve_profile_id
 
     posts = (
-        inspect.getsource(ig_ingest._save_posts)
+        inspect.getsource(browser_ingest._save_posts)
         + inspect.getsource(_batch_resolve_authors)
         + inspect.getsource(_resolve_profile_id)
     )
-    comments = inspect.getsource(ig_ingest._save_comments)
+    comments = inspect.getsource(browser_ingest._save_comments)
 
     assert '"tiktok"' in posts
     assert "INSERT INTO tiktok_profiles" in posts
@@ -2758,10 +2758,10 @@ def test_archive_browser_capture_failure_records_dlq(monkeypatch):
     def fake_write_raw_payload(**kwargs):
         return SimpleNamespace(ok=False, error="vault root missing")
 
-    monkeypatch.setattr(ig_ingest, "write_raw_payload", fake_write_raw_payload)
+    monkeypatch.setattr(browser_ingest, "write_raw_payload", fake_write_raw_payload)
 
     asyncio.run(
-        ig_ingest._archive_browser_capture(
+        browser_ingest._archive_browser_capture(
             pool,
             "instagram",
             "comments",

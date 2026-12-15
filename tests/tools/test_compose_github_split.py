@@ -52,7 +52,7 @@ def test_exposure_and_lemon8_have_independent_workers_and_env_files() -> None:
 def test_browser_bridge_has_its_new_service_and_container_name() -> None:
     block = _service_block("browser_ingest")
     assert "unifiedcollector_browser_ingest" in block
-    assert "python -m src.bridges.ig_ingest" in block
+    assert "python -m src.bridges.browser_ingest" in block
 
 
 def test_development_compose_uses_the_split_worker_names() -> None:

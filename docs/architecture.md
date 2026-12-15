@@ -20,7 +20,7 @@ flowchart LR
     Profiles[One consolidated profile-probe service<br/>Snapchat · Airbnb · Bluesky · Pinterest]
     Spiderfoot[collector_spiderfoot<br/>SpiderFoot · Maigret · GHunt]
     Ext[Extension content/page hooks<br/>background service worker]
-    Bridge[Multi-platform HTTP ingest bridge<br/>src.bridges.ig_ingest :8765]
+    Bridge[Multi-platform HTTP ingest bridge<br/>src.bridges.browser_ingest :8765]
     WABridge[WhatsApp Baileys bridge services]
     Rabbit[(RabbitMQ<br/>WhatsApp events)]
     Msg[Message collectors<br/>Telegram · WhatsApp · Beeper]
@@ -259,7 +259,7 @@ The efficiency audit also identified remaining pressure points. These are risks 
 - `src/scheduler/` and `src/watchdog/freshness.py` — due-target scheduling, periodic work, freshness/liveness recovery.
 - `src/tools/browser_cookie_vault.py` and `src/recon_spiderfoot_service.py` — managed Chrome cookie snapshots and the SpiderFoot/Maigret/GHunt recon service.
 - `extension/src/content.ts`, `extension/src/inject.ts`, `extension/src/background.ts` — browser capture and delivery.
-- `src/bridges/ig_ingest/` — multi-platform browser ingest API, profile/post/edge upserts, target queues.
+- `src/bridges/browser_ingest/` — multi-platform browser ingest API, profile/post/edge upserts, target queues.
 - `src/bridges/whatsapp/`, `src/collectors/whatsapp/` — Baileys event producer and RabbitMQ consumer.
 - `src/db/schemas/`, `src/db/migrations/` — Collector data and operational tables.
 - `src/dashboard/` — Collector operations API and SPA.

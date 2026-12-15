@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.bridges.ig_ingest import targets as targets_mod
+from src.bridges.browser_ingest import targets as targets_mod
 
 
 class _Conn:

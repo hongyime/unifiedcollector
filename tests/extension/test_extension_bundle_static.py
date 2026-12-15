@@ -677,7 +677,7 @@ def test_x_threads_following_feed_is_default_and_for_you_is_opt_in():
 
 def test_x_threads_hard_recovery_returns_to_home_feed():
     background = _read("extension/background.js")
-    ingest = _read("src/bridges/ig_ingest")
+    ingest = _read("src/bridges/browser_ingest")
     hard_refresh_block = background.split("async function hardRefreshForcedCycleTab", 1)[1].split(
         "async function refreshTabForMissingContentScript",
         1,

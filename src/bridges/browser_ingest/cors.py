@@ -1,4 +1,4 @@
-"""CORS helpers for the ig_ingest bridge.
+"""CORS helpers for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` as part of the PERF-003 package split
 (see ``docs/plans/perf-file-splits.md`` §4B). The public shape is preserved:

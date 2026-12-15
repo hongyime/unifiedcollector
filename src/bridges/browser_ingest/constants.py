@@ -1,4 +1,4 @@
-"""Module-level configuration constants for the ig_ingest bridge.
+"""Module-level configuration constants for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 (see
 ``docs/plans/perf-file-splits.md`` §4B). Every value here is *immutable* —
@@ -8,7 +8,7 @@ are shared across handlers and must be a single object identity.
 
 Consumers should import specific names (`from .constants import PORT`) or
 use the star re-export from ``__init__.py`` for backward compatibility with
-tests that reach for `src.bridges.ig_ingest.<CONSTANT>`.
+tests that reach for `src.bridges.browser_ingest.<CONSTANT>`.
 """
 import os
 import re

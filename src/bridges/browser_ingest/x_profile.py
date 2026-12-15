@@ -1,4 +1,4 @@
-"""X profile target claim/result endpoints for the ig_ingest bridge.
+"""X profile target claim/result endpoints for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 6
 (``docs/plans/perf-file-splits.md`` §4B).

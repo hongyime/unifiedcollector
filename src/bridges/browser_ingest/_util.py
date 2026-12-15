@@ -1,4 +1,4 @@
-"""Small pure helpers shared by the ig_ingest split modules.
+"""Small pure helpers shared by the browser_ingest split modules.
 
 Split out of ``__init__.py`` (split step 11); re-exported there.
 """

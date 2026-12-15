@@ -2,7 +2,7 @@
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from src.bridges.ig_ingest.middleware import (
+from src.bridges.browser_ingest.middleware import (
     bridge_auth_middleware,
     bridge_cors_middleware,
 )

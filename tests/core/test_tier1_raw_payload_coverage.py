@@ -64,7 +64,7 @@ def test_native_tier1_raw_payload_surfaces_have_rebuild_targets():
 
 
 def test_browser_tier1_raw_capture_surfaces_have_rebuild_targets():
-    text = _read("src/bridges/ig_ingest")
+    text = _read("src/bridges/browser_ingest")
     for endpoint in (
         '"profile"',
         '"posts"',

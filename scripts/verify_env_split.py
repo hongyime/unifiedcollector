@@ -123,7 +123,7 @@ SERVICE_SOURCES: dict[str, list[str]] = {
 
     # Bridges / bots
     "ig_ingest": [
-        "src/bridges/ig_ingest",
+        "src/bridges/browser_ingest",
         "src/core",
         "src/db",
         "src/notifications",

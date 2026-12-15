@@ -1,9 +1,9 @@
-"""App factory for the ig_ingest bridge.
+"""App factory for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 11
 (``docs/plans/perf-file-splits.md`` §4B). ``__init__.py`` re-exports
-``app`` so external imports (`from src.bridges.ig_ingest import app`) and
-``python -m src.bridges.ig_ingest`` (via ``__main__.py``) both continue
+``app`` so external imports (`from src.bridges.browser_ingest import app`) and
+``python -m src.bridges.browser_ingest`` (via ``__main__.py``) both continue
 to work.
 
 ``build_app()`` (also aliased as ``make_app()`` for back-compat) wires:

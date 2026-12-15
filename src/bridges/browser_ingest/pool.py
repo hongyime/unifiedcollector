@@ -1,4 +1,4 @@
-"""DB-pool bootstrap and lifecycle helpers for the ig_ingest bridge.
+"""DB-pool bootstrap and lifecycle helpers for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 3
 (``docs/plans/perf-file-splits.md`` §4B). The pool bootstraps lazily on the

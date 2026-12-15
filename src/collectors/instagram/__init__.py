@@ -4393,7 +4393,7 @@ class InstagramCollector(BaseCollector):
 
     async def _upsert_social_user(self, uid, username, display_name, photo, context):
         """Record one user in social_users with a relationship context. Matches the
-        extension/ig_ingest convention (uid = numeric id when known) so headless and
+        extension/browser_ingest convention (uid = numeric id when known) so headless and
         extension writes converge on the same row instead of duplicating."""
         if not uid:
             return

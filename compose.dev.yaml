@@ -545,7 +545,7 @@ services:
     - watchfiles
     - --target-type
     - command
-    - python -m src.bridges.ig_ingest
+    - python -m src.bridges.browser_ingest
     - /app/src
     - /app/config
     profiles:

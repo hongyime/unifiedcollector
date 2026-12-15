@@ -5,10 +5,10 @@ media_items row. This sidesteps the GraphQL-400 / login-wall / signing problems
 the headless collectors hit, because the extension scrapes as the real logged-in
 user (same-origin fetches / reading the page's own embedded state).
 
-Module is still named ig_ingest for compose compatibility
-(`python -m src.bridges.ig_ingest`) but it is now MULTI-PLATFORM.
+Module is still named browser_ingest for compose compatibility
+(`python -m src.bridges.browser_ingest`) but it is now MULTI-PLATFORM.
 
-Run:  python -m src.bridges.ig_ingest   (listens on 0.0.0.0:8765)
+Run:  python -m src.bridges.browser_ingest   (listens on 0.0.0.0:8765)
 
 Generic endpoints (CORS-open so the extension service worker can call them):
   GET  /social/targets?platform=<p>  -> {"targets":[{username,hop}], "usernames":[...], "max_hop"}
@@ -74,7 +74,7 @@ logger = logging.getLogger("social_ingest")
 # Config constants + CORS helper + middlewares live in dedicated modules
 # (PERF-003 split, docs/plans/perf-file-splits.md §4B). Re-export the full
 # constant surface here so tests and downstream imports that still reach for
-# ``src.bridges.ig_ingest.<CONSTANT>`` keep working.
+# ``src.bridges.browser_ingest.<CONSTANT>`` keep working.
 from .constants import *  # noqa: E402,F401,F403 -- re-export
 from .constants import (
     BRIDGE_MEDIA_ALLOWED_HOSTS as BRIDGE_MEDIA_ALLOWED_HOSTS,
@@ -942,7 +942,7 @@ from .routes.generic import (  # noqa: E402,F401
 
 
 # Module-level app instance so downstream code and tests can do
-# `from src.bridges.ig_ingest import app`. Route registration happens
+# `from src.bridges.browser_ingest import app`. Route registration happens
 # eagerly at import time; startup hooks (DB pool bootstrap) only fire
 # when `web.run_app(app)` is actually called (see __main__.py).
 app = make_app()

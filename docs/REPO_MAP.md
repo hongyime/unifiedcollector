@@ -39,7 +39,7 @@ Entry points table:
 | `python -m src.main worker --source X` / `--all` | `src/main.py:44` | Container `command:` in most compose collector services | Boot DB pool + migrations then run `WorkerService` (`src/worker/__init__.py:228`) for the named source(s) |
 | `python -m src.main scheduler` | `src/main.py:56` | `docker/docker-compose.yml:948` (service `scheduler`) | `Scheduler` (`src/scheduler/__init__.py:182`) periodic reconciliation, recon auto-seed, phone-OSINT sweep |
 | `python -m src.main run` | `src/main.py:59` | `_cmd_run` combines worker + scheduler for ad-hoc runs | Both `WorkerService` and `Scheduler` inside the same process |
-| `python -m src.bridges.ig_ingest` | `src/bridges/ig_ingest.py:5921` | `docker/docker-compose.yml` service `browser_ingest`, port `8765` (`src/bridges/ig_ingest.py:83`) | `aiohttp` HTTP server with 35 route registrations (see Section 9) |
+| `python -m src.bridges.browser_ingest` | `src/bridges/browser_ingest.py:5921` | `docker/docker-compose.yml` service `browser_ingest`, port `8765` (`src/bridges/browser_ingest.py:83`) | `aiohttp` HTTP server with 35 route registrations (see Section 9) |
 | `uvicorn src.dashboard.api:app --host 0.0.0.0 --port 8700` | `docker/Dockerfile.dashboard:8` | `docker/docker-compose.yml:1087` service `dashboard`, port 8700 (also mapped :8001) | FastAPI app with 103 HTTP route decorators + 1 websocket route (`src/dashboard/api.py`) |
 | `python -m src.watchdog.freshness` | `src/watchdog/freshness.py:1` | `docker/docker-compose.yml:407` service `watchdog` | Freshness loop restarts stale realtime-source containers via Docker socket (`src/watchdog/freshness.py:348`) |
 | `python -m src.notifications.realtime_feed` | `src/notifications/realtime_feed.py:1` | `docker/docker-compose.yml:1040` service `realtime_feed` | Drains Redis list `uc:realtime_post_feed` (`src/notifications/realtime_feed.py:57`) and posts to Telegram |
@@ -78,11 +78,11 @@ Required environment: `POSTGRES_USER`, `POSTGRES_PASSWORD`, and platform credent
 
 ### Flow C — Browser extension → `browser_ingest` bridge
 1. `extension/content.js` (4,062 lines) and `extension/background.js` (2,978 lines) — Chrome MV3 content-script/service-worker pair; installed manually per `extension/README.md`.
-2. Extension POSTs batches to `http://<host>:8765/social/ingest` and related routes registered in `src/bridges/ig_ingest.py:5880-5915`.
-3. `src/bridges/ig_ingest.py:5921` `if __name__ == "__main__"` block calls `aiohttp.web.run_app(app, host="0.0.0.0", port=PORT)` where `PORT = int(os.getenv("IG_INGEST_PORT", "8765"))` (`src/bridges/ig_ingest.py:83`).
+2. Extension POSTs batches to `http://<host>:8765/social/ingest` and related routes registered in `src/bridges/browser_ingest.py:5880-5915`.
+3. `src/bridges/browser_ingest.py:5921` `if __name__ == "__main__"` block calls `aiohttp.web.run_app(app, host="0.0.0.0", port=PORT)` where `PORT = int(os.getenv("IG_INGEST_PORT", "8765"))` (`src/bridges/browser_ingest.py:83`).
 4. Handlers write into `media_items`, `social_users`, `browser_ingest_events`, and other browser tables (migrations `src/db/migrations/add_browser_ingest_events.sql`, `add_browser_media_candidates.sql`, `add_social_users.sql`, etc.).
-5. Successful writes call `src/bridges/ig_ingest.py:2362` `realtime_feed.enqueue_from_insert` reusing Flow B.
-6. Anti-ban cooldown state served on `GET /social/ig_cooldown` (`src/bridges/ig_ingest.py:5881`) coordinates the headless Instagram collector with the extension.
+5. Successful writes call `src/bridges/browser_ingest.py:2362` `realtime_feed.enqueue_from_insert` reusing Flow B.
+6. Anti-ban cooldown state served on `GET /social/ig_cooldown` (`src/bridges/browser_ingest.py:5881`) coordinates the headless Instagram collector with the extension.
 
 ## 6. Architecture
 Directional dependencies read from `src/` imports:
@@ -117,7 +117,7 @@ src/collectors/*/__init__.py   (12 sources incl. exposure)
   └── src.notifications.realtime_feed  (enqueue best-effort)
 
 src/dashboard/api.py           ── FastAPI, imports src/db/connection and src/core/*
-src/bridges/ig_ingest.py       ── aiohttp, imports src/db/connection, src/core/vault, src/notifications/realtime_feed
+src/bridges/browser_ingest.py       ── aiohttp, imports src/db/connection, src/core/vault, src/notifications/realtime_feed
 src/bridges/whatsapp/          ── standalone Node/TypeScript service; RabbitMQ producer
 src/notifications/{realtime_feed,alerts,status,telegram}.py
 src/watchdog/freshness.py      ── DB-only reader; posts to Docker socket
@@ -127,7 +127,7 @@ src/backup/db_backup.py        ── pg_dump wrapper
 
 Observable pattern: dockerised **plugin-style** collectors (`src/collectors/*/__init__.py`) all sharing a template base (`src/core/base_collector.py`) and a common vault/persistence layer (`src/core/vault.py`, `src/db/`). Cross-cutting concerns (rate-limiting, session repair, deduplication) live under `src/core/`. Message passing is out-of-band via Postgres tables (`recon_targets`, `dead_letter_queue`, `collection_action_queue`), Redis lists (`uc:realtime_post_feed`), and RabbitMQ exchange `whatsapp.events` (`src/bridges/whatsapp/package.json:3` description). The dashboard, `browser_ingest` bridge, and realtime feed are peers reading and writing the same Postgres.
 
-Boundary: transport (`src/bridges/ig_ingest.py`, `src/dashboard/api.py`), business logic (`src/collectors/`, `src/core/`), persistence (`src/db/`, `src/core/vault.py`).
+Boundary: transport (`src/bridges/browser_ingest.py`, `src/dashboard/api.py`), business logic (`src/collectors/`, `src/core/`), persistence (`src/db/`, `src/core/vault.py`).
 
 ## 7. File inventory
 Depth-capped directory summary (Python-first, then bridges, dashboard, config, tests):
@@ -149,7 +149,7 @@ Depth-capped directory summary (Python-first, then bridges, dashboard, config, t
 | `src/` | 5 top-level Python entrypoints incl. `main.py`, `recon_seed_service.py`, `recon_spiderfoot_service.py`, `recon_maigret_fp_refresh.py` | Core Python package |
 | `src/backup/` | 3 | `db_backup.py`, `restore_drill.py`, `__init__.py` |
 | `src/bots/` | 2 | `onboard_bot.py`, `__init__.py` |
-| `src/bridges/` | 2 (Python) + WhatsApp bridge subtree | `ig_ingest.py` (5,921 LOC aiohttp), plus `whatsapp/` Node bridge (7 TS files under `src/`, `package.json`, `Dockerfile`) |
+| `src/bridges/` | 2 (Python) + WhatsApp bridge subtree | `browser_ingest.py` (5,921 LOC aiohttp), plus `whatsapp/` Node bridge (7 TS files under `src/`, `package.json`, `Dockerfile`) |
 | `src/bridges/whatsapp/src/` | 5 top + 4 under `event_handlers/` | `index.ts`, `auth_manager.ts`, `device_intel.ts`, `producer.ts`, `store.ts`, `utils/normalize.ts`, `event_handlers/{contacts,groups,history,messages}.ts` |
 | `src/collectors/` | 3 top + 12 per-source subdirs | `__init__.py` (COLLECTORS registry, 12 entries), `base.py` (81-byte stub), `MATRIX_README.md`, subdirs: `beeper`, `exposure`, `github`, `instagram`, `lemon8`, `search`, `strava`, `telegram`, `tiktok`, `website`, `whatsapp`, `youtube` (each `__init__.py` implements the source, some also carry a `parse.py`) |
 | `src/core/` | 84 modules | Cross-cutting: base collector, vault, rate limiters, account pools, dedup, recon, phone-OSINT, watchdog helpers — see Section 8 |
@@ -191,7 +191,7 @@ Total tracked files: 644. Full sorted inventory retrieved via `git ls-files | so
 - Responsibility: file writes to the shared vault, per-artifact sidecars, atomic write, canonical blob path checks, media DB consistency verification.
 - Key symbols: `VAULT_ROOT`, `assert_media_write_allowed`, `verify_media_item_db_consistency`, `write_media_sidecar`, `write_artifact_sidecar`, `write_atomic_artifact` (48,732 bytes at `src/core/vault.py`).
 - Depends on: stdlib, `src/core/env.py`, `src/core/file_naming.py`.
-- Depended on by: `src/core/base_collector.py`, `src/core/media_sidecar_repair.py`, `src/bridges/ig_ingest.py`, `src/dashboard/api.py`.
+- Depended on by: `src/core/base_collector.py`, `src/core/media_sidecar_repair.py`, `src/bridges/browser_ingest.py`, `src/dashboard/api.py`.
 - Tests: `tests/core/test_vault.py`, `tests/core/test_vault_inspect.py`, `tests/core/test_media_sidecar_repair.py`.
 
 ### `src/worker/__init__.py`
@@ -210,7 +210,7 @@ Total tracked files: 644. Full sorted inventory retrieved via `git ls-files | so
 - Notable behavior: internal ticks documented in `README.md` include recon auto-seed (~6h) and phone-OSINT sweep (~12h); browser maintenance status at `_browser_maintenance_status` (`:32`).
 - Tests: `tests/test_scheduler_graph_edges.py`.
 
-### `src/bridges/ig_ingest.py`
+### `src/bridges/browser_ingest.py`
 - Responsibility: aiohttp bridge receiving browser-extension batches; 35 route registrations at `:5880-5915`.
 - Key routes: `/social/ingest`, `/social/ingest-upload`, `/social/ingest-upload-binary`, `/social/discover`, `/social/target-status`, `/social/posts`, `/social/comments`, `/social/users`, `/social/profile`, `/social/seed`, `/social/cookies`, `/social/browser-media-candidates`, `/social/ig_cooldown` (GET), `/social/browser-heartbeat`, `/social/tiktok-revisit-target`, `/social/tiktok-revisit-result`, `/social/browser-revisit-target`, `/social/browser-revisit-result`, `/social/strava-route-queue`, `/social/strava-route-visit`, `/social/strava-streams`, `/social/x-profile-target`, `/social/sw-crash`, `/ig/targets`, `/ig/ingest`, `/ig/discover`, `/health`.
 - Depends on: aiohttp, `src.db.connection`, `src.core.vault`, `src.notifications.realtime_feed`.
@@ -245,7 +245,7 @@ Total tracked files: 644. Full sorted inventory retrieved via `git ls-files | so
 - Responsibility: Redis-backed Telegram post feed.
 - Key symbols: constants `QUEUE_KEY_DEFAULT="uc:realtime_post_feed"`, `SEEN_SHA_KEY_DEFAULT`, `DEFERRED_KEY_DEFAULT`, `FAILED_KEY_DEFAULT` (`:57-63`); `ALLOWED_KINDS = {"image","video","post","photo"}` (`:73`); `GLOBAL_MEDIA_DEDUPE_SOURCES_DEFAULT` covering instagram/threads/tiktok/lemon8/facebook/x/twitter (`:74`).
 - Depends on: `redis`, `httpx`/`aiohttp`, `src.db.connection`.
-- Depended on by: `src/core/base_collector.py`, `src/bridges/ig_ingest.py`, both call `enqueue_from_insert` best-effort.
+- Depended on by: `src/core/base_collector.py`, `src/bridges/browser_ingest.py`, both call `enqueue_from_insert` best-effort.
 - Notable behavior: token-bucket via `REALTIME_POST_FEED_MAX_PER_MINUTE`, sha256/URL dedupe TTL `REALTIME_POST_FEED_DEDUPE_TTL_DAYS`, 15-min burst summary.
 - Tests: `tests/notifications/test_realtime_feed.py` (56,703 bytes).
 
@@ -297,7 +297,7 @@ Total tracked files: 644. Full sorted inventory retrieved via `git ls-files | so
 
 Websocket: 1 route in `src/dashboard/api.py` (`@app.websocket`), plus supporting module `src/dashboard/websocket.py:5153 bytes`.
 
-### HTTP endpoints — browser_ingest (`src/bridges/ig_ingest.py`, aiohttp, port 8765)
+### HTTP endpoints — browser_ingest (`src/bridges/browser_ingest.py`, aiohttp, port 8765)
 35 routes registered at `:5880-5915`. All under `/social/*` or `/ig/*`, plus `/health`.
 
 | Method | Path | Handler | Line |
@@ -389,7 +389,7 @@ Non-exhaustive (749 total occurrences across 62 Python files under `src/`, top c
 | `COLLECTOR_DRIVE_PATH`, `COLLECTOR_VAULT_ROOT` | `src/core/drive_check.py`, `src/core/vault.py` | required per compose env |
 | `COLLECTOR_HANG_TIMEOUT_SECONDS` | various collectors | `7200` (compose) |
 | `WATCHDOG_INTERVAL`, `WATCHDOG_RESTART_COOLDOWN`, `WATCHDOG_HEARTBEAT_FILE`, `DOCKER_SOCK` | `src/watchdog/freshness.py:22-30` | `300`, `1800`, `/tmp/watchdog_heartbeat`, `/var/run/docker.sock` |
-| `IG_INGEST_PORT` | `src/bridges/ig_ingest.py:83` | `8765` |
+| `IG_INGEST_PORT` | `src/bridges/browser_ingest.py:83` | `8765` |
 | `REDIS_URL` / `REDIS_HOST` / `REDIS_PASSWORD` | `src/notifications/realtime_feed.py`, `src/core/io_pacer.py` | none |
 | `REALTIME_POST_FEED_ENABLED` and 8 companion vars | `src/notifications/realtime_feed.py` (module docstring lists all) | `1`, various |
 | `RECON_ALLOWLIST`, `RECON_ALLOW_UNSCOPED`, `RECON_USERNAME_ENGINE`, `SPIDERFOOT_*`, `MAIGRET_*`, `GHUNT_*` | `docker/docker-compose.yml:96-135`, `src/core/recon_spiderfoot.py`, `src/core/ghunt_enrich.py` | see compose |
@@ -439,7 +439,7 @@ Grouped by observed use (imports checked in `src/`):
 | `playwright>=1.62.0` | `1.60.0` | Instagram/TikTok headless fallback (drift) |
 | `aio-pika>=10.0.1` | `9.6.2` | RabbitMQ consumer (drift) |
 | `redis>=8.1.0` | `8.0.0` | realtime feed queue, io_pacer (drift) |
-| `aiohttp>=3.14.3` | `3.13.5` | `src/bridges/ig_ingest.py`, watchdog Docker calls (drift) |
+| `aiohttp>=3.14.3` | `3.13.5` | `src/bridges/browser_ingest.py`, watchdog Docker calls (drift) |
 | `pyjwt>=2.13.0` / `PyJWT>=2.8.0` | `2.13.0` | dashboard auth (`src/dashboard/api.py`) |
 | `bcrypt>=5.0.0` | `5.0.0` | dashboard auth |
 | `qrcode[pil]>=8.2` | `8.2` | `src/dashboard/api.py` WhatsApp QR endpoint |
@@ -583,7 +583,7 @@ Most-modified files across the last 200 commits (`git log -n 200 --name-only`):
 | 12 | `src/core/source_freshness.py` |
 | 11 | `tests/bridges/test_ig_ingest_vault.py` |
 | 11 | `extension/background.js` |
-| 11 | `src/bridges/ig_ingest.py` |
+| 11 | `src/bridges/browser_ingest.py` |
 | 10 | `tests/test_recon.py` |
 
 Top contributors by commit count on all refs (`git shortlog -sn --all`):
@@ -600,7 +600,7 @@ Tags/releases present: none.
 |---|---|---|---|
 | "30 Docker Compose services" | `README.md` overview | `docker/docker-compose.yml` declares 30 services: `postgres, collector_spiderfoot, collector_youtube, collector_tiktok, collector_github, collector_strava, collector_search, watchdog, collector_website, collector_exposure, collector_lemon8, collector_snapchat, collector_paypal, collector_airbnb, collector_bluesky, collector_pinterest, collector_telegram, collector_beeper, collector_whatsapp, collector_instagram, browser_ingest, scheduler, onboard_bot, realtime_feed, dashboard, rabbitmq, redis, wa-bridge-1, wa-bridge-2, browser_cookie_vault`. | confirmed 2026-10-14 |
 | "11 source platforms" | `README.md` line 3 | `src/collectors/__init__.py:1-13` registers 12 collector classes: `github, website, instagram, telegram, tiktok, youtube, lemon8, strava, whatsapp, search, exposure, beeper`. `README.md` names 11 (excludes `exposure`). | contradicted — code has 12 collectors; README names 11 |
-| "browser_ingest :8765 (aiohttp)" | `README.md` architecture diagram | `src/bridges/ig_ingest.py:83` `PORT = int(os.getenv("IG_INGEST_PORT", "8765"))`; `src/bridges/ig_ingest.py:5921` `if __name__ == "__main__"` | confirmed |
+| "browser_ingest :8765 (aiohttp)" | `README.md` architecture diagram | `src/bridges/browser_ingest.py:83` `PORT = int(os.getenv("IG_INGEST_PORT", "8765"))`; `src/bridges/browser_ingest.py:5921` `if __name__ == "__main__"` | confirmed |
 | "dashboard :8700 (React + FastAPI ops)" | `README.md` | `docker/Dockerfile.dashboard:8` `uvicorn ... --port 8700`; `docker/docker-compose.yml:1092` ports | confirmed |
 | "Watchdog restarts stale containers via Docker socket" | `README.md` Support services | `src/watchdog/freshness.py:348` `http://docker/containers/{container}/restart` | confirmed |
 | "Two Baileys TS bridges push raw messages over AMQP into RabbitMQ" | `README.md` Path 3 | `docker/docker-compose.yml:1254` `wa-bridge-1`, `:1293` `wa-bridge-2`; `src/bridges/whatsapp/package.json:3` mentions AMQP topic exchange | confirmed |

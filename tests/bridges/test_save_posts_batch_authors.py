@@ -6,7 +6,7 @@ conn that has no fetch().
 """
 import asyncio
 
-from src.bridges import ig_ingest
+from src.bridges import browser_ingest
 
 
 class _BaseConn:
@@ -122,7 +122,7 @@ def test_tiktok_authors_resolved_in_one_bulk_pass():
         _tt_post("v2", "bob", "200"),
         _tt_post("v3", "alice2", "100"),  # repeat author, renamed
     ]
-    n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "tiktok", posts))
+    n = asyncio.run(browser_ingest._save_posts(_Pool(conn), "tiktok", posts))
     assert n == 3
     assert conn.fetchval_calls == 0
     bulk = [c for c in conn.fetch_calls if "tiktok_profiles" in c[0]]
@@ -136,7 +136,7 @@ def test_tiktok_falls_back_sequential_without_fetch():
     conn = _SeqConn()
     assert not hasattr(conn, "fetch")
     posts = [_tt_post("v1", "alice", "100"), _tt_post("v2", "alice", "100")]
-    n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "tiktok", posts))
+    n = asyncio.run(browser_ingest._save_posts(_Pool(conn), "tiktok", posts))
     assert n == 2
     assert conn.fetchval_calls == 2
 
@@ -149,7 +149,7 @@ def test_instagram_stub_created_once_per_uid():
         {"platform_post_id": "baremedia", "author_username": "dave", "caption": "c"},
     ]
     conn.ig["555"] = ["existing-id", "Dave"]  # no-uid post resolves by username
-    n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "instagram", posts))
+    n = asyncio.run(browser_ingest._save_posts(_Pool(conn), "instagram", posts))
     assert n == 3
     assert conn.fetchrow_calls == 0 and conn.fetchval_calls == 0
     assert list(conn.ig) == ["555", "999"]
@@ -168,7 +168,7 @@ def test_instagram_bare_post_before_stub_post_attaches_to_same_batch_stub():
         {"platform_post_id": "baremedia", "author_username": "carol", "caption": "first"},
         {"platform_post_id": "111_999", "author_username": "carol", "caption": "second"},
     ]
-    n = asyncio.run(ig_ingest._save_posts(_Pool(conn), "instagram", posts))
+    n = asyncio.run(browser_ingest._save_posts(_Pool(conn), "instagram", posts))
     assert n == 2
     assert conn.fetchrow_calls == 0 and conn.fetchval_calls == 0
     post_args = [a for _, a in conn.executes]

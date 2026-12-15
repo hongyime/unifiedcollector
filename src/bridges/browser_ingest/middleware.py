@@ -1,4 +1,4 @@
-"""aiohttp middlewares for the ig_ingest bridge.
+"""aiohttp middlewares for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 (see
 ``docs/plans/perf-file-splits.md`` §4B). Three middlewares run in order
@@ -16,7 +16,7 @@ The path-classifier helpers (``_social_ingest_lane_for_path``,
 middlewares — they're only meaningful together.
 
 ``__init__.py`` re-exports all these names for test back-compat
-(``ig_ingest.lane_isolation_middleware``, ``ig_ingest._social_ingest_lane_for_path``,
+(``browser_ingest.lane_isolation_middleware``, ``browser_ingest._social_ingest_lane_for_path``,
 etc.).
 """
 import asyncio
@@ -106,8 +106,8 @@ def _social_ingest_lane_for_path(path: str) -> str | None:
 
 
 def _request_timeout_seconds(path: str) -> float:
-    # Read timeouts dynamically from the ig_ingest package namespace so tests
-    # that monkey-patch ``ig_ingest.SOCIAL_INGEST_REQUEST_TIMEOUT_SECONDS`` still
+    # Read timeouts dynamically from the browser_ingest package namespace so tests
+    # that monkey-patch ``browser_ingest.SOCIAL_INGEST_REQUEST_TIMEOUT_SECONDS`` still
     # take effect after this move. The values are also re-exported from
     # ``__init__.py`` via ``from .constants import *``.
     from . import (

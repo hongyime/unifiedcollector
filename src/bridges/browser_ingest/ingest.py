@@ -1,4 +1,4 @@
-"""Ingest + upload route handlers for the ig_ingest bridge.
+"""Ingest + upload route handlers for the browser_ingest bridge.
 
 Extracted from ``__init__.py`` per PERF-003 step 5
 (``docs/plans/perf-file-splits.md`` §4B).
