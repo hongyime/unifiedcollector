@@ -142,12 +142,9 @@ def test_browser_pacing_uses_control_plane_source_rest_windows():
 
 
 def test_follow_sweep_state_does_not_abort_on_origin_storage_quota():
-    content = (ROOT / "extension/src/content.ts").read_text(encoding="utf-8")
+    content = (ROOT / "extension/src/content/shared.ts").read_text(encoding="utf-8")
     storage = (ROOT / "extension/src/shared/storage_helpers.ts").read_text(encoding="utf-8")
-    follow_sweep = content.split("async function maybeSweepFollowGraph", 1)[1].split(
-        "// ===========================================================================\n// Instagram",
-        1,
-    )[0]
+    follow_sweep = content.split("async function maybeSweepFollowGraph", 1)[1]
 
     assert "export const lsSet = (k: string, v: string): boolean" in storage
     assert "export const lsRemove = (k: string): boolean" in storage
@@ -1371,7 +1368,10 @@ def test_instagram_tagged_posts_use_graphql_first():
 def test_x_profile_header_saved_before_try_again_recovery():
     content = _read("extension/content.js")
     branch = content.split('shell.reason === "try_again_empty_state"', 1)[1][:400]
-    assert "xCaptureProfileHeaderBeforeRecovery()" in branch
+    # Shared infra calls the registered hook; content.ts wires it to the
+    # X-section capture function at boot (no shared->platform cycle).
+    assert "_xProfileHeaderCaptureHook?.()" in branch
+    assert "setXProfileHeaderCaptureHook(() => xCaptureProfileHeaderBeforeRecovery())" in content
     helper = content.split("function xCaptureProfileHeaderBeforeRecovery()", 1)[1].split("function xIsStatusPage", 1)[0]
     assert 'type: "profile", platform: "x"' in helper and "xReportProfileTarget(" in helper
 

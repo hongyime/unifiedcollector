@@ -596,51 +596,6 @@
     return null;
   }
 
-  // src/shared/ingest_client.ts
-  var DEFAULT_INGEST = "http://127.0.0.1:8765";
-  var DEFAULT_CONTROL = "http://127.0.0.1:8700";
-  var _cachedIngestBase = null;
-  var _cachedControlBase = null;
-  var _cacheListenerAttached = false;
-  function safeEndpointBase(value, fallback) {
-    if (typeof value !== "string" || !value.trim()) return fallback;
-    try {
-      const url = new URL(value.trim());
-      const host = url.hostname.toLowerCase();
-      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
-      if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback) || url.username || url.password || url.search || url.hash) return fallback;
-      return url.toString().replace(/\/$/, "");
-    } catch (_) {
-      return fallback;
-    }
-  }
-  function _attachCacheListener() {
-    if (_cacheListenerAttached) return;
-    try {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== "local") return;
-        if (changes.ingestBase) _cachedIngestBase = safeEndpointBase(changes.ingestBase.newValue, DEFAULT_INGEST);
-        if (changes.controlBase) _cachedControlBase = safeEndpointBase(changes.controlBase.newValue, DEFAULT_CONTROL);
-      });
-      _cacheListenerAttached = true;
-    } catch (e) {
-    }
-  }
-  _attachCacheListener();
-  async function getBridgeSecret() {
-    try {
-      const stored = await chrome.storage.local.get("uc_bridge_secret");
-      const secret = stored && stored.uc_bridge_secret;
-      return typeof secret === "string" ? secret.trim() : "";
-    } catch (e) {
-      return "";
-    }
-  }
-  async function bridgeHeaders() {
-    const secret = await getBridgeSecret();
-    return secret ? { "X-UC-Bridge-Secret": secret } : {};
-  }
-
   // src/shared/social_comments.ts
   var MAX_WALK_DEPTH = 64;
   function numOrNull(value) {
@@ -752,16 +707,1037 @@
     return out;
   }
 
+  // src/shared/ingest_client.ts
+  var DEFAULT_INGEST = "http://127.0.0.1:8765";
+  var DEFAULT_CONTROL = "http://127.0.0.1:8700";
+  var _cachedIngestBase = null;
+  var _cachedControlBase = null;
+  var _cacheListenerAttached = false;
+  function safeEndpointBase(value, fallback) {
+    if (typeof value !== "string" || !value.trim()) return fallback;
+    try {
+      const url = new URL(value.trim());
+      const host = url.hostname.toLowerCase();
+      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+      if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback) || url.username || url.password || url.search || url.hash) return fallback;
+      return url.toString().replace(/\/$/, "");
+    } catch (_) {
+      return fallback;
+    }
+  }
+  function _attachCacheListener() {
+    if (_cacheListenerAttached) return;
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local") return;
+        if (changes.ingestBase) _cachedIngestBase = safeEndpointBase(changes.ingestBase.newValue, DEFAULT_INGEST);
+        if (changes.controlBase) _cachedControlBase = safeEndpointBase(changes.controlBase.newValue, DEFAULT_CONTROL);
+      });
+      _cacheListenerAttached = true;
+    } catch (e) {
+    }
+  }
+  _attachCacheListener();
+  async function getBridgeSecret() {
+    try {
+      const stored = await chrome.storage.local.get("uc_bridge_secret");
+      const secret = stored && stored.uc_bridge_secret;
+      return typeof secret === "string" ? secret.trim() : "";
+    } catch (e) {
+      return "";
+    }
+  }
+  async function bridgeHeaders() {
+    const secret = await getBridgeSecret();
+    return secret ? { "X-UC-Bridge-Secret": secret } : {};
+  }
+
+  // src/content/shared.ts
+  var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  var jitter = (base) => base + Math.random() * base;
+  function human(base) {
+    let ms = base * (0.8 + Math.random() * 1.4);
+    if (Math.random() < 0.18) ms += 5e3 + Math.random() * 15e3;
+    if (Math.random() < 0.05) ms += 45e3 + Math.random() * 105e3;
+    return Math.round(ms);
+  }
+  var hsleep = (base) => sleep(human(base));
+  function shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.random() * (i + 1) | 0;
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  var DEFAULT_SEND_TIMEOUT_MS = 45e3;
+  var SEND_TIMEOUT_MS_BY_TYPE = {
+    ingest: 12e4,
+    posts: 6e4,
+    comments: 6e4,
+    profile: 6e4,
+    users: 6e4,
+    seed: 6e4,
+    strava_streams: 6e4,
+    stravaRouteVisit: 6e4,
+    pageHealth: 2e4,
+    loopStatus: 15e3,
+    cycleReport: 2e4,
+    log: 1e4,
+    wall: 15e3,
+    tabReady: 15e3
+  };
+  var RETRYABLE_SEND_TIMEOUT_TYPES = /* @__PURE__ */ new Set([
+    "getTargets",
+    "getXProfileTarget",
+    "getTikTokRevisitTarget",
+    "getBrowserMediaRevisitTarget",
+    "getStravaRouteQueue",
+    "getNativeScrapeTarget",
+    "getNativeScrapeState",
+    "igCooldown"
+  ]);
+  function deadlineError(name, message) {
+    const err = new Error(message);
+    err.name = name;
+    return err;
+  }
+  async function withDeadline(promise, timeoutMs, message, name = "UCDeadlineTimeout") {
+    let timer = null;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(deadlineError(name, message)), timeoutMs);
+      });
+      return await Promise.race([promise, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  function sendTimeoutMs(msg, explicitTimeoutMs) {
+    if (Number.isFinite(Number(explicitTimeoutMs)) && Number(explicitTimeoutMs) > 0) {
+      return Number(explicitTimeoutMs);
+    }
+    const type = String(msg && msg.type || "");
+    return SEND_TIMEOUT_MS_BY_TYPE[type] || DEFAULT_SEND_TIMEOUT_MS;
+  }
+  var DIRECT_INGEST_BASE = "http://127.0.0.1:8765";
+  var DIRECT_FETCH_CSP_BLOCKED = /* @__PURE__ */ new Set(["instagram", "threads", "facebook"]);
+  function directFetchAllowed() {
+    const p = currentPlatform();
+    return !(p && p.id && DIRECT_FETCH_CSP_BLOCKED.has(p.id));
+  }
+  var DEFAULT_DIRECT_SEND_TIMEOUT_MS = 2e4;
+  var DIRECT_SEND_TIMEOUT_MS_BY_TYPE = {
+    ingest: 45e3,
+    posts: 2e4,
+    comments: 2e4,
+    profile: 2e4,
+    users: 2e4,
+    strava_streams: 3e4,
+    nativeScrape: 3e4,
+    getNativeScrapeTarget: 1e4,
+    pageHealth: 15e3,
+    loopStatus: 1e4,
+    cycleReport: 1e4,
+    log: 7e3
+  };
+  function directPlatform(msg) {
+    const current = currentPlatform();
+    const raw = String(msg && msg.platform || "").trim().toLowerCase();
+    if (current && current.id) {
+      if (!raw || raw === String(current.label || "").toLowerCase()) return current.id;
+      if (raw === current.id) return current.id;
+    }
+    return raw || current && current.id || "unknown";
+  }
+  function withDirectVersion2(payload) {
+    return { ...payload, extension_version: UC_CONTENT_VERSION };
+  }
+  function directSendTimeoutMs(msg) {
+    const type = String(msg && msg.type || "");
+    return DIRECT_SEND_TIMEOUT_MS_BY_TYPE[type] || DEFAULT_DIRECT_SEND_TIMEOUT_MS;
+  }
+  function directHeartbeatPayload(msg, error, status) {
+    const p = currentPlatform() || {};
+    return withDirectVersion2({
+      platform: directPlatform(msg),
+      label: msg.label || p.label || msg.platform || null,
+      running: msg.running !== false,
+      url: msg.url || location.href,
+      tab_id: "content_direct",
+      health_status: status,
+      health_reason: String(error && error.message ? error.message : error || "service_worker_unavailable").slice(0, 240),
+      message_type: msg.type || null,
+      cycle_targets: msg.targets ?? null,
+      cycle_saved: msg.saved ?? null,
+      cycle_discovered: msg.discovered ?? null,
+      loop_running: msg.type === "loopStatus" ? !!msg.running : null,
+      content_age_seconds: msg.content_age_seconds ?? null,
+      stale_after_ms: msg.stale_after_ms ?? null,
+      text_sample: msg.msg ? String(msg.msg).slice(0, 260) : null
+    });
+  }
+  function directFallbackRequest(msg, error) {
+    const type = String(msg && msg.type || "");
+    const platform = directPlatform(msg);
+    if (type === "loopStatus") {
+      return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_loop") };
+    }
+    if (type === "tabReady") {
+      return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_tab_ready") };
+    }
+    if (type === "cycleReport") {
+      return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_cycle_report") };
+    }
+    if (type === "pageHealth") {
+      return {
+        path: "/social/browser-heartbeat",
+        payload: withDirectVersion2({
+          platform,
+          label: msg.label || platform,
+          running: true,
+          url: msg.url || location.href,
+          tab_id: "content_direct",
+          health_status: msg.status || "content_direct_page_health",
+          health_reason: msg.reason || String(error && error.message ? error.message : error || "service_worker_unavailable").slice(0, 240),
+          text_sample: msg.sample || null,
+          content_counts: msg.content_counts || null
+        })
+      };
+    }
+    if (type === "log") {
+      return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_log") };
+    }
+    if (type === "ingest") {
+      const allItems = Array.isArray(msg.items) ? msg.items : [];
+      const urlItems = allItems.filter((it) => !(it && it.browser_upload_only === true));
+      if (!urlItems.length && !msg.record_empty) return null;
+      return {
+        path: "/social/ingest",
+        payload: withDirectVersion2({
+          platform,
+          username: msg.username,
+          collection_surface: msg.collection_surface || inferCollectionSurface(msg),
+          items: urlItems,
+          record_empty: !!msg.record_empty,
+          probe_reason: msg.probe_reason || "content_direct_fallback",
+          probe_meta: { ...msg.probe_meta || {}, direct_fallback: true }
+        })
+      };
+    }
+    const jsonRoutes = {
+      discover: ["/social/discover", { platform, source: msg.source, hop: msg.hop, discovered: msg.discovered }],
+      targetStatus: ["/social/target-status", { platform, username: msg.username, status: msg.status, reason: msg.reason || null }],
+      posts: ["/social/posts", {
+        platform,
+        username: msg.username,
+        collection_surface: msg.collection_surface || inferCollectionSurface(msg),
+        posts: msg.posts
+      }],
+      comments: ["/social/comments", { platform, post_id: msg.post_id, comments: msg.comments }],
+      users: ["/social/users", { platform, context: msg.context || "seen", owner: msg.owner || null, users: msg.users }],
+      tagged_in: ["/social/ig-tagged-in", { platform, username: msg.username || null, tagged_in: msg.tagged_in || [] }],
+      profile: ["/social/profile", { platform, profile: msg.profile, owner: msg.owner || null }],
+      seed: ["/social/seed", { platform, users: msg.users }],
+      strava_streams: ["/social/strava-streams", {
+        platform: "strava",
+        activity_id: msg.activity_id,
+        request_url: msg.request_url || msg.url || null,
+        http_status: msg.http_status || null,
+        owner: msg.owner || msg.account || null,
+        streams: msg.streams || {},
+        point_count: msg.point_count || null
+      }],
+      nativeScrape: ["/social/native-scrape", {
+        platform,
+        target_id: msg.target_id ?? null,
+        page_url: msg.page_url || location.href,
+        username: msg.username || null,
+        status: msg.status || "success",
+        items: Array.isArray(msg.items) ? msg.items : []
+      }]
+    };
+    if (!jsonRoutes[type]) return null;
+    return { path: jsonRoutes[type][0], payload: withDirectVersion2(jsonRoutes[type][1]) };
+  }
+  async function trySwFetchProxy(request) {
+    try {
+      const proxy = await withDeadline(
+        chrome.runtime.sendMessage({
+          type: "swFetchProxy",
+          path: request.path,
+          payload: request.payload
+        }),
+        DIRECT_SEND_TIMEOUT_MS_BY_TYPE.swFetchProxy || 15e3,
+        "swFetchProxy message timed out after 15s",
+        "UCSwFetchProxyTimeout"
+      );
+      if (proxy && proxy.ok !== void 0) {
+        return {
+          ok: !!proxy.ok,
+          direct_fallback: true,
+          proxied: true,
+          status: proxy.status,
+          ...proxy.body || {}
+        };
+      }
+    } catch (_) {
+    }
+    return null;
+  }
+  async function directSendFallback(msg, error) {
+    const request = directFallbackRequest(msg, error);
+    if (!request) return null;
+    const type = String(msg && msg.type || "message");
+    const timeoutMs = directSendTimeoutMs(msg);
+    const proxied = await trySwFetchProxy(request);
+    if (proxied) return proxied;
+    if (!directFetchAllowed()) return null;
+    try {
+      const response = await withDeadline(
+        fetch(DIRECT_INGEST_BASE + request.path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...await bridgeHeaders() },
+          body: JSON.stringify(request.payload)
+        }),
+        timeoutMs,
+        `${type} direct fallback timed out after ${Math.ceil(timeoutMs / 1e3)}s`,
+        "UCDirectSendTimeout"
+      );
+      const body = await response.json().catch(() => ({}));
+      return { ok: response.ok, direct_fallback: true, status: response.status, ...body };
+    } catch (directError) {
+      throw directError;
+    }
+  }
+  async function send(msg, { retries = 1, timeoutMs = null } = {}) {
+    if (msg && (msg.type === "posts" || msg.type === "ingest")) {
+      msg = { ...msg, collection_surface: msg.collection_surface || inferCollectionSurface(msg) };
+    }
+    for (let i = 0; ; i++) {
+      try {
+        const ms = sendTimeoutMs(msg, timeoutMs);
+        const type = msg && msg.type || "message";
+        return await withDeadline(
+          chrome.runtime.sendMessage(msg),
+          ms,
+          `${type} message timed out after ${Math.ceil(ms / 1e3)}s`,
+          "UCSendTimeout"
+        );
+      } catch (e) {
+        const channelTransient = /message channel closed|Could not establish|Receiving end does not exist|Extension context invalidated/i.test(
+          e.message || ""
+        );
+        const retryableTimeout = e.name === "UCSendTimeout" && RETRYABLE_SEND_TIMEOUT_TYPES.has(String(msg && msg.type || ""));
+        const transient = channelTransient || retryableTimeout;
+        if (!transient || i >= retries) {
+          const fallback = await directSendFallback(msg, e).catch(() => null);
+          if (fallback) return fallback;
+          if (/Extension context invalidated/i.test(e.message || "")) return null;
+          throw e;
+        }
+        await sleep(400);
+      }
+    }
+  }
+  function inferCollectionSurface(msg) {
+    const aliases = /* @__PURE__ */ new Map([
+      ["for you", "for_you"],
+      ["foryou", "for_you"],
+      ["fyp", "for_you"],
+      ["home/foryou", "for_you"],
+      ["home/for-you", "for_you"],
+      ["following", "following"],
+      ["home/following", "following"],
+      ["explore", "explore"],
+      ["topic", "topic"],
+      ["search", "search"],
+      ["home", "home"],
+      ["profile", "profile"],
+      ["message", "message_stream"],
+      ["messages", "message_stream"],
+      ["dm", "message_stream"]
+    ]);
+    const explicit = String(msg && (msg.collection_surface || msg.surface) || "").trim().toLowerCase();
+    if (aliases.has(explicit)) return aliases.get(explicit);
+    const hint = String(msg && msg.username || "").trim().toLowerCase().replace(/[_-]+/g, "/");
+    if (aliases.has(hint)) return aliases.get(hint);
+    const path = String(location.pathname || "").toLowerCase();
+    if (/\/(explore|discover)(\/|$)/.test(path)) return "explore";
+    if (/\/(search|hashtag)(\/|$)/.test(path)) return path.includes("hashtag") ? "topic" : "search";
+    if (/\/(messages|direct)(\/|$)/.test(path)) return "message_stream";
+    if (/\/community(\/|$)/.test(path)) return "community";
+    if (/\/reels?(\/|$)/.test(path)) return "reels";
+    if (/\/stories?(\/|$)/.test(path)) return "stories";
+    if (/\/tagged(\/|$)/.test(path)) return "tagged";
+    if (/\/(following)(\/|$)/.test(path)) return "following";
+    if (/\/(foryou|fyp)(\/|$)/.test(path)) return "for_you";
+    if (/\/(topic|tag)\//.test(path)) return "topic";
+    const platform = String(msg && msg.platform || "").toLowerCase();
+    if (platform === "facebook" && (/^\/(feed|home)(\/|$)/.test(path) || path === "/")) return "home";
+    if (/^\/@[^/]+\/?$/.test(path) || /^\/[a-z0-9_.-]+\/?$/i.test(path)) return "profile";
+    return "unknown";
+  }
+  function clog(level, msg, platform) {
+    send({ type: "log", level, msg, platform }).catch(() => {
+    });
+  }
+  function sendSideEffect(msg, platform, label, options = {}) {
+    send(msg, options).catch((e) => {
+      const detail = e && e.message ? e.message : String(e || "unknown error");
+      if (label) clog("warn", `${label} skipped: ${detail}`, platform);
+    });
+  }
+  var PAGE_HEALTH_REPORT_GAP_MS = 6e4;
+  var WALL_LOG_GAP_MS = 10 * 6e4;
+  var LAST_PAGE_HEALTH_REPORT = {};
+  var LAST_WALL_LOG_AT = {};
+  var PAGE_RECOVERY_ENABLED = /* @__PURE__ */ new Set(["facebook", "instagram", "lemon8", "tiktok", "threads", "x"]);
+  var RECOVERABLE_PAGE_SHELL_PATTERNS = {
+    facebook: [
+      { reason: "login_shell", re: /\b(log\s*in\s+to\s+facebook|email\s+address\s+or\s+mobile\s+number|forgotten\s+password|create\s+new\s+account)\b/i, lowContent: true }
+    ],
+    instagram: [
+      { reason: "login_shell", re: /\b(log\s*in\s+to\s+instagram|mobile\s+number,\s*username\s+or\s+email|log\s*in\s+with\s+facebook|create\s+new\s+account)\b/i, lowContent: true }
+    ],
+    tiktok: [
+      { reason: "sorry_could_not_show_page", re: /sorry,?\s*we\s+couldn(?:'|\u2019)?t\s+show\s+that\s+page/i },
+      { reason: "could_not_show_page", re: /couldn(?:'|\u2019)?t\s+show\s+(?:this|that)\s+page/i },
+      { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i },
+      { reason: "page_not_found", re: /page\s+not\s+found/i },
+      { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
+      { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
+      { reason: "no_internet_connection", re: /no\s+internet\s+connection/i, lowContent: true },
+      { reason: "video_unavailable", re: /video\s+currently\s+unavailable/i, lowContent: true }
+    ],
+    lemon8: [
+      { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
+      { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
+      { reason: "feed_empty_state", re: /\b(no\s+more|no\s+content|refresh)\b/i, lowContent: true },
+      // Lemon8's SPA renders "Not found" when a /feed/<category> path is stale
+      // (route removed by the app). The page is HTTP 200 so a plain reload keeps
+      // the same broken URL — background.js runPageRecovery navigates the tab to
+      // platform.url instead of reloading when the reason is "not_found".
+      { reason: "not_found", re: /\bnot\s+found\b/i, lowContent: true }
+    ],
+    threads: [
+      { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
+      { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
+      { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i, lowContent: true },
+      { reason: "login_shell", re: /\b(log\s*in|continue\s+with\s+instagram)\b/i, lowContent: true }
+    ],
+    default: [
+      { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i },
+      { reason: "page_not_found", re: /page\s+not\s+found/i },
+      { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
+      { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
+      { reason: "no_internet_connection", re: /no\s+internet\s+connection/i, lowContent: true }
+    ]
+  };
+  function pageContentCounts() {
+    try {
+      return {
+        articles: document.querySelectorAll("article").length,
+        videos: document.querySelectorAll("video").length,
+        images: document.querySelectorAll("img[src], img[srcset]").length,
+        links: document.querySelectorAll("a[href]").length
+      };
+    } catch (e) {
+      return { articles: 0, videos: 0, images: 0, links: 0 };
+    }
+  }
+  function visiblePageText() {
+    try {
+      const focused = [...document.querySelectorAll('[role="alert"], [data-e2e*="error" i], [data-e2e*="empty" i], h1, h2, button')].map((el) => (el.innerText || el.textContent || "").trim()).filter(Boolean).slice(0, 80).join("\n");
+      const body = document.body && document.body.innerText ? document.body.innerText.slice(0, 9e3) : "";
+      return [document.title || "", focused, body].filter(Boolean).join("\n");
+    } catch (e) {
+      return document.title || "";
+    }
+  }
+  function compactSample(text) {
+    return String(text || "").replace(/\s+/g, " ").trim().slice(0, 260);
+  }
+  function detectRecoverableUrlShell(platformId) {
+    if (platformId === "x" && /[?&]failedScript(?:=|&|$)/i.test(location.search || "")) {
+      return {
+        reason: "failed_script_url",
+        sample: compactSample(location.href),
+        content_counts: pageContentCounts()
+      };
+    }
+    return null;
+  }
+  function detectRecoverablePageShell(platformId) {
+    if (!PAGE_RECOVERY_ENABLED.has(platformId)) return null;
+    const urlShell = detectRecoverableUrlShell(platformId);
+    if (urlShell) return urlShell;
+    const counts = pageContentCounts();
+    const text = visiblePageText();
+    if (platformId === "x") {
+      const pageAgeMs = (() => {
+        try {
+          return Number(performance.now && performance.now()) || 0;
+        } catch (e) {
+          return 0;
+        }
+      })();
+      const blankSpaShell = pageAgeMs > 2e4 && counts.articles === 0 && counts.videos === 0 && counts.links < 3 && String(text || "").trim().length < 20;
+      if (blankSpaShell) {
+        return {
+          reason: "x_blank_spa_shell",
+          sample: compactSample(document.title || location.href),
+          content_counts: counts
+        };
+      }
+    }
+    if (!text) return null;
+    const usefulNodes = counts.articles + counts.videos + counts.images;
+    const lowContent = usefulNodes < 4 && counts.links < 40;
+    const patterns = [...RECOVERABLE_PAGE_SHELL_PATTERNS[platformId] || [], ...RECOVERABLE_PAGE_SHELL_PATTERNS.default];
+    for (const pat of patterns) {
+      if (pat.re.test(text) && (!pat.lowContent || lowContent)) {
+        return { reason: pat.reason, sample: compactSample(text), content_counts: counts };
+      }
+    }
+    return null;
+  }
+  async function reportRecoverablePageShell(p, shell) {
+    const key = `${p.id}:${shell.reason}:${location.href}`;
+    const now = Date.now();
+    if (LAST_PAGE_HEALTH_REPORT[key] && now - LAST_PAGE_HEALTH_REPORT[key] < PAGE_HEALTH_REPORT_GAP_MS) return null;
+    LAST_PAGE_HEALTH_REPORT[key] = now;
+    clog("warn", `${p.label} page looks stuck (${shell.reason}); asking extension to reload with backoff`, p.label);
+    return send({
+      type: "pageHealth",
+      platform: p.id,
+      label: p.label,
+      status: "recoverable_error_shell",
+      reason: shell.reason,
+      url: location.href,
+      title: document.title || "",
+      sample: shell.sample,
+      content_counts: shell.content_counts
+    }).catch(() => null);
+  }
+  function recoverablePageActionIsSafe(platformId, el) {
+    if (platformId !== "x") return true;
+    if (!el || !el.matches) return false;
+    if (el.matches("a[href]")) return false;
+    if (el.closest && el.closest("form") || el.form) return false;
+    return true;
+  }
+  function findRecoverablePageActionButton(platformId) {
+    const candidates = [
+      ...document.querySelectorAll('button, [role="button"], a[href]')
+    ];
+    return candidates.find((el) => {
+      if (!recoverablePageActionIsSafe(platformId, el)) return false;
+      const text = String(el.innerText || el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 80) return false;
+      return /^(try again|retry|reload|refresh)$/i.test(text) || /\b(try again|retry|reload|refresh)\b/i.test(text);
+    }) || null;
+  }
+  function switchXHostForRecoverableShell(shell) {
+    if (!shell || !/failed_script|blank_spa|try_again|something_went_wrong|no_internet|page_not_available|page_not_found/i.test(shell.reason || "")) {
+      return false;
+    }
+    const navKey = `uc_x_shell_nav_${shell.reason || "shell"}`;
+    const stepKey = "uc_x_shell_global_step";
+    const lastNav = lsNum(navKey);
+    const minNavGapMs = /try_again/i.test(shell.reason || "") ? 5 * 6e4 : 3 * 6e4;
+    if (lastNav && Date.now() - lastNav < minNavGapMs) return false;
+    lsSet(navKey, String(Date.now()));
+    const stamp = Math.floor(Date.now() / 1e3);
+    const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
+    const reason = String(shell.reason || "");
+    const isGenericShell = /try_again|something_went_wrong|no_internet/i.test(reason);
+    const targets = isGenericShell ? [
+      `https://x.com/home?uc_recover=${stamp}`,
+      `https://x.com/explore?uc_recover=${stamp}`,
+      `https://x.com/home?uc_recover=${stamp}`
+    ] : [
+      `https://x.com/explore?uc_recover=${stamp}`,
+      `https://x.com/home?uc_recover=${stamp}`,
+      ...owner ? ["https://x.com/" + encodeURIComponent(owner) + "?uc_recover=" + stamp] : []
+    ];
+    const step = lsNum(stepKey) % targets.length;
+    lsSet(stepKey, String(step + 1));
+    const target = targets[step] || `https://x.com/home?uc_recover=${stamp}`;
+    clog("warn", `x page shell still stuck (${shell.reason}); navigating to ${target}`, "x");
+    location.href = target;
+    return true;
+  }
+  var _xProfileHeaderCaptureHook = null;
+  function setXProfileHeaderCaptureHook(fn) {
+    _xProfileHeaderCaptureHook = fn;
+  }
+  async function attemptRecoverablePageInteraction(platformId, shell) {
+    if (!PAGE_RECOVERY_ENABLED.has(platformId) || !shell) return false;
+    if (platformId === "x" && shell.reason === "failed_script_url") {
+      const key2 = "uc_recover_click_x_failed_script_url";
+      const last2 = lsNum(key2);
+      if (last2 && Date.now() - last2 < 2 * 6e4) {
+        if (switchXHostForRecoverableShell(shell)) return true;
+      }
+      lsSet(key2, String(Date.now()));
+      try {
+        history.replaceState(null, "", "https://x.com/home");
+      } catch (e) {
+      }
+      clog("warn", "x failedScript URL detected; returning to clean home", "x");
+      location.href = "https://x.com/home?uc_recover=" + Math.floor(Date.now() / 1e3);
+      return true;
+    }
+    if (platformId === "x" && shell.reason === "try_again_empty_state") {
+      _xProfileHeaderCaptureHook?.();
+      return switchXHostForRecoverableShell(shell);
+    }
+    const key = `uc_recover_click_${platformId}_${shell.reason || "shell"}`;
+    const last = lsNum(key);
+    if (platformId === "x") {
+      if (last && Date.now() - last < 15e3) return false;
+      lsSet(key, String(Date.now()));
+      if (switchXHostForRecoverableShell(shell)) return true;
+      return false;
+    }
+    if (last && Date.now() - last < 6e4) return false;
+    const button = findRecoverablePageActionButton(platformId);
+    if (!button) {
+      if (platformId === "x" && switchXHostForRecoverableShell(shell)) return true;
+      return false;
+    }
+    lsSet(key, String(Date.now()));
+    try {
+      button.scrollIntoView({ block: "center", inline: "center" });
+    } catch (e) {
+    }
+    await sleep(jitter(700));
+    try {
+      button.click();
+      clog("warn", `${platformId} page shell action clicked (${shell.reason || "recoverable"})`, platformId);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  var WallError2 = class extends Error {
+  };
+  async function fetchJson(url, opts) {
+    const res = await fetch(url, opts);
+    const ctype = res.headers.get("content-type") || "";
+    if (!res.ok) {
+      if (res.status === 429 || res.status === 401 || res.status === 403) throw new WallError2("HTTP " + res.status);
+      const err = new Error("HTTP " + res.status);
+      err.status = res.status;
+      throw err;
+    }
+    if (!/json/i.test(ctype)) {
+      const head = (await res.text()).slice(0, 40).replace(/\s+/g, " ");
+      if (/^<|doctype|<html/i.test(head)) throw new WallError2("login/throttle wall");
+      throw new Error("non-JSON response");
+    }
+    return res.json();
+  }
+  function urlId(u) {
+    let s = u || "";
+    try {
+      const x = new URL(u);
+      s = x.origin + x.pathname;
+    } catch (e) {
+    }
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = (h << 5) + h + s.charCodeAt(i) >>> 0;
+    return h.toString(36);
+  }
+  function makeSink() {
+    const seen = /* @__PURE__ */ new Set();
+    const items = [];
+    return {
+      items,
+      add(it) {
+        if (!it || !it.url || !it.content_id) return;
+        const k = it.content_id + "|" + it.url;
+        if (seen.has(k)) return;
+        seen.add(k);
+        items.push(it);
+      }
+    };
+  }
+  function imageUrlsFromElement(im) {
+    const out = [];
+    const add = (u) => {
+      if (u && /^https?:/i.test(u) && !out.includes(u)) out.push(u);
+    };
+    try {
+      add(im.currentSrc);
+    } catch (e) {
+    }
+    try {
+      add(im.src);
+    } catch (e) {
+    }
+    try {
+      const srcset = im.getAttribute && im.getAttribute("srcset");
+      if (srcset) {
+        srcset.split(",").forEach((part) => {
+          const u = part.trim().split(/\s+/)[0];
+          add(u);
+        });
+      }
+    } catch (e) {
+    }
+    return out;
+  }
+  function urlsFromCssValue(value) {
+    const out = [];
+    const text = String(value || "");
+    const re = /url\(["']?([^"')]+)["']?\)/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1] && /^https?:/i.test(m[1]) && !out.includes(m[1])) out.push(m[1]);
+    }
+    return out;
+  }
+  function videoUrlsFromElement(video) {
+    const out = [];
+    const add = (u) => {
+      if (u && /^https?:/i.test(u) && !out.includes(u)) out.push(u);
+    };
+    try {
+      add(video.currentSrc);
+    } catch (e) {
+    }
+    try {
+      add(video.src);
+    } catch (e) {
+    }
+    try {
+      video.querySelectorAll("source[src]").forEach((source) => add(source.src || source.getAttribute("src")));
+    } catch (e) {
+    }
+    try {
+      video.querySelectorAll("source[srcset]").forEach((source) => {
+        String(source.getAttribute("srcset") || "").split(",").forEach((part) => {
+          add(part.trim().split(/\s+/)[0]);
+        });
+      });
+    } catch (e) {
+    }
+    return out;
+  }
+  function elementLooksTooSmall(el, min = 120) {
+    try {
+      const r = el.getBoundingClientRect && el.getBoundingClientRect();
+      if (r && r.width && r.height && (r.width < min || r.height < min)) return true;
+    } catch (e) {
+    }
+    return false;
+  }
+  function imageLooksTooSmall(im, min = 120) {
+    try {
+      const nw = im.naturalWidth || 0;
+      const nh = im.naturalHeight || 0;
+      if (nw && nh && (nw < min || nh < min)) return true;
+      const r = im.getBoundingClientRect && im.getBoundingClientRect();
+      if (r && r.width && r.height && (r.width < 48 || r.height < 48)) return true;
+    } catch (e) {
+    }
+    return false;
+  }
+  function hasExplicitVerifiedFlag(value) {
+    if (!value || typeof value !== "object") return false;
+    return [
+      "is_verified",
+      "verified",
+      "isVerified",
+      "is_blue_verified",
+      "isBlueVerified",
+      "blue_verified",
+      "blueVerified",
+      "author_is_verified",
+      "channel_is_verified",
+      "is_verified_merchant",
+      "isVerifiedMerchant",
+      "verifiedMerchant",
+      "verified_badge"
+    ].some((key) => value[key] === true || value[key] === 1 || typeof value[key] === "string" && /^(true|1|yes)$/i.test(value[key].trim()));
+  }
+  function hasVisibleVerifiedBadge(root) {
+    if (!root || !root.querySelectorAll) return false;
+    const candidates = [root, ...root.querySelectorAll("[aria-label],[title]")];
+    return candidates.some((element) => [
+      element.getAttribute && element.getAttribute("aria-label"),
+      element.getAttribute && element.getAttribute("title")
+    ].some((label) => {
+      const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
+      if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
+      return /\bverified\b/.test(normalized);
+    }));
+  }
+  var INTIMATE_MAX_POST_LIKES = 500;
+  var INTIMATE_MAX_PROFILE_FOLLOWERS = 2500;
+  function countValue(value) {
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    return compactCount(value);
+  }
+  function objectCount(value, keys) {
+    if (!value || typeof value !== "object") return null;
+    for (const key of keys) {
+      const count = countValue(value[key]);
+      if (count !== null) return count;
+    }
+    return null;
+  }
+  function embeddedPostExceedsEngagementLimit(value) {
+    const stats = value && (value.statistics || value.stats || value.statistic) || {};
+    const likes = objectCount(value, ["likeCount", "like_count", "likes_count", "diggCount", "digg_count", "likes"]) ?? objectCount(stats, ["likeCount", "like_count", "likes_count", "diggCount", "digg_count", "likes"]);
+    return likes !== null && likes > INTIMATE_MAX_POST_LIKES;
+  }
+  function postEngagementExceedsLimit(root) {
+    if (!root) return false;
+    try {
+      const text = (root.innerText || root.textContent || "").replace(/,/g, "");
+      const match = text.match(/([\d.]+\s*[KMB]?)\s+(?:likes?|reactions?)/i) || text.match(/(?:and|liked by [^\n]+ and)\s+([\d.]+\s*[KMB]?)\s+others/i);
+      return !!match && (compactCount(match[1]) || 0) > INTIMATE_MAX_POST_LIKES;
+    } catch (e) {
+      return false;
+    }
+  }
+  function hasTikTokMerchantFlag(value) {
+    if (!value || typeof value !== "object") return false;
+    return ["is_merchant", "isMerchant", "merchant", "merchant_account", "is_business_account", "isBusinessAccount"].some((key) => value[key] === true || value[key] === 1 || typeof value[key] === "string" && /^(true|1|yes)$/i.test(value[key].trim()));
+  }
+  function hasVisibleTikTokMerchantTag(root) {
+    try {
+      return /\b(?:merchant|shop)\b/i.test(root && (root.innerText || root.textContent || ""));
+    } catch (e) {
+      return false;
+    }
+  }
+  function creatorExcludedByIntimateProfile(value, platform) {
+    if (!value || typeof value !== "object") return false;
+    const candidates = [value, value.author, value.user, value.creator, value.profile].filter(Boolean);
+    return candidates.some((creator) => {
+      const followers = objectCount(creator, ["followerCount", "followers_count", "follower_count", "followers"]);
+      if (followers !== null && followers > INTIMATE_MAX_PROFILE_FOLLOWERS) return true;
+      return platform === "tiktok" && (hasExplicitVerifiedFlag(creator) || hasTikTokMerchantFlag(creator));
+    });
+  }
+  function hasVerifiedCreator(value, platform) {
+    if (platform !== "tiktok" && platform !== "lemon8") return false;
+    if (!value || typeof value !== "object") return false;
+    if ((value.uniqueId || value.unique_id || value.username || value.handle) && creatorExcludedByIntimateProfile(value, platform)) return true;
+    return [value.author, value.user, value.creator, value.profile].some((creator) => creatorExcludedByIntimateProfile(creator, platform));
+  }
+  function deepCollectMedia(obj, sink, entity, depth = 0, platform = "") {
+    if (!obj || depth > 8) return;
+    if (Array.isArray(obj)) {
+      for (const v of obj) deepCollectMedia(v, sink, entity, depth + 1, platform);
+      return;
+    }
+    if (typeof obj !== "object") return;
+    if (hasVerifiedCreator(obj, platform)) return;
+    if ((platform === "tiktok" || platform === "lemon8") && embeddedPostExceedsEngagementLimit(obj)) return;
+    const vid = obj.video || obj.Video;
+    if (vid && (vid.playAddr || vid.downloadAddr || vid.PlayAddr)) {
+      const url = vid.downloadAddr || vid.playAddr || vid.PlayAddr;
+      if (typeof url === "string") {
+        sink.add({
+          content_id: String(obj.id || obj.awemeId || url) + "_video",
+          content_type: "video",
+          url,
+          entity_name: entity,
+          kind: "post",
+          browser_upload: true,
+          browser_upload_only: true,
+          meta: { tiktok_asset_role: "video_playaddr" }
+        });
+      }
+    }
+    const coverSources = [
+      obj.cover,
+      obj.originCover,
+      obj.dynamicCover,
+      obj.video && obj.video.cover,
+      obj.video && obj.video.originCover,
+      obj.video && obj.video.dynamicCover,
+      obj.Video && obj.Video.cover,
+      obj.Video && obj.Video.originCover,
+      obj.Video && obj.Video.dynamicCover
+    ];
+    coverSources.forEach((cover, i) => {
+      const u = typeof cover === "string" ? cover : cover && (cover.urlList && cover.urlList[0] || cover.url_list && cover.url_list[0] || cover.url || cover.imageUrl || cover.image_url);
+      if (typeof u === "string" && /^https?:/.test(u)) {
+        sink.add({
+          content_id: String(obj.id || obj.awemeId || obj.postId || u) + "_cover_" + i,
+          content_type: "photo",
+          url: u,
+          entity_name: entity,
+          kind: "post",
+          meta: { tiktok_asset_role: "cover" }
+        });
+      }
+    });
+    const imgs = obj.imagePost && obj.imagePost.images || obj.images || obj.imageList || obj.imageInfo;
+    if (Array.isArray(imgs)) {
+      imgs.forEach((im, i) => {
+        const u = im.imageURL && (im.imageURL.urlList || [])[0] || (im.urlList || [])[0] || im.url || im.imageUrl || im.imageInfos && im.imageInfos[0] && im.imageInfos[0].url;
+        if (typeof u === "string") sink.add({ content_id: String(obj.id || obj.postId || u) + "_" + i, content_type: "photo", url: u, entity_name: entity });
+      });
+    }
+    for (const k in obj) {
+      const v = obj[k];
+      if (v && typeof v === "object") deepCollectMedia(v, sink, entity, depth + 1, platform);
+    }
+  }
+  function deepCollectUsers(obj, users, depth = 0, platform = "") {
+    if (!obj || depth > 8 || users.length > 800) return;
+    if (Array.isArray(obj)) {
+      for (const v of obj) deepCollectUsers(v, users, depth + 1, platform);
+      return;
+    }
+    if (typeof obj !== "object") return;
+    if (hasVerifiedCreator(obj, platform)) return;
+    const uname = obj.uniqueId || obj.unique_id || obj.handle || obj.author && obj.author.uniqueId;
+    if (typeof uname === "string" && uname && uname.length < 40) {
+      users.push({
+        user_id: obj.id || obj.uid || obj.userId || null,
+        username: uname,
+        display_name: obj.nickname || obj.nick_name || obj.name || null,
+        profile_pic_url: obj.avatarThumb || obj.avatar_thumb || obj.avatarMedium || obj.avatar || null
+      });
+    }
+    for (const k in obj) {
+      const v = obj[k];
+      if (v && typeof v === "object") deepCollectUsers(v, users, depth + 1, platform);
+    }
+  }
+  async function autoScroll(times = 8, dist = 1400, pause = 1800, options = {}) {
+    const maxPauseMs = options && options.maxPauseMs;
+    const scrollPasses = Math.max(0, Math.min(18, Math.floor(Number(times) || 0)));
+    for (let i = 0; i < scrollPasses; i++) {
+      window.scrollBy(0, dist * (0.7 + Math.random() * 0.6));
+      await sleep(cappedHuman(pause, maxPauseMs));
+    }
+  }
+  var FOLLOW_SWEEP_TTL_MS = 12 * 60 * 60 * 1e3;
+  function collectFollowHandlesFromDom(platform, owner) {
+    const users = [];
+    const seen = /* @__PURE__ */ new Set();
+    const ownerLc = String(owner || "").toLowerCase();
+    const reserved = /^(home|explore|search|notifications|messages|settings|i|intent|share|privacy|about|tos|login|signup)$/i;
+    const patterns = platform === "threads" ? [/^\/@([A-Za-z0-9._]{1,30})\/?$/] : platform === "tiktok" ? [/^\/@([A-Za-z0-9._]{1,32})\/?$/] : [/^\/([A-Za-z0-9_]{1,20})\/?$/];
+    for (const a of document.querySelectorAll("a[href]")) {
+      const href = (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|threads\.com|tiktok\.com)/i, "");
+      let handle = "";
+      for (const re of patterns) {
+        const m = href.match(re);
+        if (m) {
+          handle = m[1];
+          break;
+        }
+      }
+      if (!handle || reserved.test(handle) || handle.toLowerCase() === ownerLc) continue;
+      const key = handle.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = a.closest('[role="listitem"], [data-e2e], div');
+      const img = row && row.querySelector && row.querySelector("img");
+      users.push({
+        username: handle,
+        display_name: (a.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean)[0] || null,
+        profile_pic_url: img && (img.currentSrc || img.src) || null
+      });
+    }
+    return users.slice(0, 800);
+  }
+  async function maybeSweepFollowGraph({ platform, owner, urls, homeUrl }) {
+    owner = (owner || "").trim().replace(/^@/, "");
+    if (!owner || !urls) return false;
+    if (deferNavigationForForcedRecovery(platform)) return false;
+    const stateKey = "uc_" + platform + "_follow_sweep_state";
+    const lastKey = "uc_" + platform + "_follow_sweep_last_" + owner.toLowerCase();
+    const active = (() => {
+      try {
+        return JSON.parse(localStorage.getItem(stateKey) || "null");
+      } catch (e) {
+        return null;
+      }
+    })();
+    const now = Date.now();
+    const sideFromPath = (() => {
+      const p = location.pathname;
+      if (urls.followingPath && urls.followingPath.test(p)) return "following";
+      if (urls.followersPath && urls.followersPath.test(p)) return "followers";
+      return "";
+    })();
+    if (active && active.owner === owner && active.side && sideFromPath === active.side) {
+      await autoScroll(active.side === "following" ? 10 : 8, 1200, 1800, { maxPauseMs: 3500 });
+      const context = active.side === "followers" ? "follower" : "follow";
+      const users = collectFollowHandlesFromDom(platform, owner);
+      if (users.length) {
+        await send({ type: "users", platform, context, owner: { username: owner }, users }).catch(() => {
+        });
+        clog("info", `${platform} owner graph @${owner}: ${active.side} +${users.length}`, platform);
+      }
+      if (active.side === "following") {
+        if (!lsSet(stateKey, JSON.stringify({ owner, side: "followers" }))) return false;
+        await sleep(jitter(2500));
+        location.href = urls.followers;
+      } else {
+        if (!lsRemove(stateKey) || !lsSet(lastKey, String(now))) return false;
+        await sleep(jitter(2500));
+        location.href = homeUrl;
+      }
+      return true;
+    }
+    const last = parseInt(lsGet(lastKey, "0"), 10) || 0;
+    if (!active && now - last > FOLLOW_SWEEP_TTL_MS) {
+      if (!lsSet(stateKey, JSON.stringify({ owner, side: "following" }))) return false;
+      await sleep(jitter(1500));
+      location.href = urls.following;
+      return true;
+    }
+    return false;
+  }
+  function cappedHuman(base, maxMs) {
+    const ms = human(base);
+    return Number.isFinite(Number(maxMs)) && Number(maxMs) > 0 ? Math.min(ms, Number(maxMs)) : ms;
+  }
+  function compactCount(s) {
+    const m = String(s || "").replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
+    if (!m) return null;
+    const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1;
+    const n = Number(m[1]) * mult;
+    return Number.isFinite(n) ? Math.round(n) : null;
+  }
+  function deferNavigationForForcedRecovery(platform) {
+    if (!ONE_SHOT_RUNNING) return false;
+    return /browser_content_stale|stale/i.test(ONE_SHOT_REASON || "");
+  }
+  function forcedRecoveryMode(platform) {
+    return deferNavigationForForcedRecovery(platform);
+  }
+  var _platforms = [];
+  function setPlatforms(list) {
+    _platforms = list || [];
+  }
+  function currentPlatform() {
+    const host = location.hostname;
+    if (host === "twitter.com" || host.endsWith(".twitter.com")) return _platforms.find((p) => p.id === "x") || null;
+    return _platforms.find((p) => [p.host, ...p.aliasHosts || []].filter(Boolean).some((candidate) => host === candidate || host.endsWith("." + candidate))) || null;
+  }
+
   // src/content.ts
   (() => {
-    const UC_CONTENT_VERSION = (() => {
+    const UC_CONTENT_VERSION2 = (() => {
       try {
         return chrome.runtime.getManifest && chrome.runtime.getManifest().version || "unknown";
       } catch (e) {
         return "unknown";
       }
     })();
-    const UC_CONTENT_INSTALL_ID = `${UC_CONTENT_VERSION}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const UC_CONTENT_INSTALL_ID = `${UC_CONTENT_VERSION2}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
     const UC_CONTENT_STATE = globalThis.__UC_CONTENT_SCRIPT_ACTIVE__;
     if (UC_CONTENT_STATE && typeof UC_CONTENT_STATE === "object") {
       UC_CONTENT_STATE.running = false;
@@ -769,7 +1745,7 @@
       UC_CONTENT_STATE.superseded_by = UC_CONTENT_INSTALL_ID;
     }
     globalThis.__UC_CONTENT_SCRIPT_ACTIVE__ = {
-      version: UC_CONTENT_VERSION,
+      version: UC_CONTENT_VERSION2,
       installed_at: Date.now(),
       token: UC_CONTENT_INSTALL_ID,
       running: true
@@ -782,8 +1758,6 @@
         return false;
       }
     }
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const jitter = (base) => base + Math.random() * base;
     function cooldownIdentity2(platform) {
       return cooldownIdentity(platform, { strava: stravaLoggedInOwner });
     }
@@ -791,860 +1765,7 @@
       cooldownIdentity: cooldownIdentity2,
       send: (msg) => send(msg)
     });
-    function human(base) {
-      let ms = base * (0.8 + Math.random() * 1.4);
-      if (Math.random() < 0.18) ms += 5e3 + Math.random() * 15e3;
-      if (Math.random() < 0.05) ms += 45e3 + Math.random() * 105e3;
-      return Math.round(ms);
-    }
-    const hsleep = (base) => sleep(human(base));
-    function shuffle(a) {
-      for (let i = a.length - 1; i > 0; i--) {
-        const j = Math.random() * (i + 1) | 0;
-        [a[i], a[j]] = [a[j], a[i]];
-      }
-      return a;
-    }
-    const DEFAULT_SEND_TIMEOUT_MS = 45e3;
-    const SEND_TIMEOUT_MS_BY_TYPE = {
-      ingest: 12e4,
-      posts: 6e4,
-      comments: 6e4,
-      profile: 6e4,
-      users: 6e4,
-      seed: 6e4,
-      strava_streams: 6e4,
-      stravaRouteVisit: 6e4,
-      pageHealth: 2e4,
-      loopStatus: 15e3,
-      cycleReport: 2e4,
-      log: 1e4,
-      wall: 15e3,
-      tabReady: 15e3
-    };
-    const RETRYABLE_SEND_TIMEOUT_TYPES = /* @__PURE__ */ new Set([
-      "getTargets",
-      "getXProfileTarget",
-      "getTikTokRevisitTarget",
-      "getBrowserMediaRevisitTarget",
-      "getStravaRouteQueue",
-      "getNativeScrapeTarget",
-      "getNativeScrapeState",
-      "igCooldown"
-    ]);
-    function deadlineError(name, message) {
-      const err = new Error(message);
-      err.name = name;
-      return err;
-    }
-    async function withDeadline(promise, timeoutMs, message, name = "UCDeadlineTimeout") {
-      let timer = null;
-      try {
-        const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(deadlineError(name, message)), timeoutMs);
-        });
-        return await Promise.race([promise, timeout]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-    function sendTimeoutMs(msg, explicitTimeoutMs) {
-      if (Number.isFinite(Number(explicitTimeoutMs)) && Number(explicitTimeoutMs) > 0) {
-        return Number(explicitTimeoutMs);
-      }
-      const type = String(msg && msg.type || "");
-      return SEND_TIMEOUT_MS_BY_TYPE[type] || DEFAULT_SEND_TIMEOUT_MS;
-    }
-    const DIRECT_INGEST_BASE = "http://127.0.0.1:8765";
-    const DIRECT_FETCH_CSP_BLOCKED = /* @__PURE__ */ new Set(["instagram", "threads", "facebook"]);
-    function directFetchAllowed() {
-      const p = currentPlatform();
-      return !(p && p.id && DIRECT_FETCH_CSP_BLOCKED.has(p.id));
-    }
-    const DEFAULT_DIRECT_SEND_TIMEOUT_MS = 2e4;
-    const DIRECT_SEND_TIMEOUT_MS_BY_TYPE = {
-      ingest: 45e3,
-      posts: 2e4,
-      comments: 2e4,
-      profile: 2e4,
-      users: 2e4,
-      strava_streams: 3e4,
-      nativeScrape: 3e4,
-      getNativeScrapeTarget: 1e4,
-      pageHealth: 15e3,
-      loopStatus: 1e4,
-      cycleReport: 1e4,
-      log: 7e3
-    };
-    function directPlatform(msg) {
-      const current = currentPlatform();
-      const raw = String(msg && msg.platform || "").trim().toLowerCase();
-      if (current && current.id) {
-        if (!raw || raw === String(current.label || "").toLowerCase()) return current.id;
-        if (raw === current.id) return current.id;
-      }
-      return raw || current && current.id || "unknown";
-    }
-    function withDirectVersion(payload) {
-      return { ...payload, extension_version: UC_CONTENT_VERSION };
-    }
-    function directSendTimeoutMs(msg) {
-      const type = String(msg && msg.type || "");
-      return DIRECT_SEND_TIMEOUT_MS_BY_TYPE[type] || DEFAULT_DIRECT_SEND_TIMEOUT_MS;
-    }
-    function directHeartbeatPayload(msg, error, status) {
-      const p = currentPlatform() || {};
-      return withDirectVersion({
-        platform: directPlatform(msg),
-        label: msg.label || p.label || msg.platform || null,
-        running: msg.running !== false,
-        url: msg.url || location.href,
-        tab_id: "content_direct",
-        health_status: status,
-        health_reason: String(error && error.message ? error.message : error || "service_worker_unavailable").slice(0, 240),
-        message_type: msg.type || null,
-        cycle_targets: msg.targets ?? null,
-        cycle_saved: msg.saved ?? null,
-        cycle_discovered: msg.discovered ?? null,
-        loop_running: msg.type === "loopStatus" ? !!msg.running : null,
-        content_age_seconds: msg.content_age_seconds ?? null,
-        stale_after_ms: msg.stale_after_ms ?? null,
-        text_sample: msg.msg ? String(msg.msg).slice(0, 260) : null
-      });
-    }
-    function directFallbackRequest(msg, error) {
-      const type = String(msg && msg.type || "");
-      const platform = directPlatform(msg);
-      if (type === "loopStatus") {
-        return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_loop") };
-      }
-      if (type === "tabReady") {
-        return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_tab_ready") };
-      }
-      if (type === "cycleReport") {
-        return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_cycle_report") };
-      }
-      if (type === "pageHealth") {
-        return {
-          path: "/social/browser-heartbeat",
-          payload: withDirectVersion({
-            platform,
-            label: msg.label || platform,
-            running: true,
-            url: msg.url || location.href,
-            tab_id: "content_direct",
-            health_status: msg.status || "content_direct_page_health",
-            health_reason: msg.reason || String(error && error.message ? error.message : error || "service_worker_unavailable").slice(0, 240),
-            text_sample: msg.sample || null,
-            content_counts: msg.content_counts || null
-          })
-        };
-      }
-      if (type === "log") {
-        return { path: "/social/browser-heartbeat", payload: directHeartbeatPayload(msg, error, "content_direct_log") };
-      }
-      if (type === "ingest") {
-        const allItems = Array.isArray(msg.items) ? msg.items : [];
-        const urlItems = allItems.filter((it) => !(it && it.browser_upload_only === true));
-        if (!urlItems.length && !msg.record_empty) return null;
-        return {
-          path: "/social/ingest",
-          payload: withDirectVersion({
-            platform,
-            username: msg.username,
-            collection_surface: msg.collection_surface || inferCollectionSurface(msg),
-            items: urlItems,
-            record_empty: !!msg.record_empty,
-            probe_reason: msg.probe_reason || "content_direct_fallback",
-            probe_meta: { ...msg.probe_meta || {}, direct_fallback: true }
-          })
-        };
-      }
-      const jsonRoutes = {
-        discover: ["/social/discover", { platform, source: msg.source, hop: msg.hop, discovered: msg.discovered }],
-        targetStatus: ["/social/target-status", { platform, username: msg.username, status: msg.status, reason: msg.reason || null }],
-        posts: ["/social/posts", {
-          platform,
-          username: msg.username,
-          collection_surface: msg.collection_surface || inferCollectionSurface(msg),
-          posts: msg.posts
-        }],
-        comments: ["/social/comments", { platform, post_id: msg.post_id, comments: msg.comments }],
-        users: ["/social/users", { platform, context: msg.context || "seen", owner: msg.owner || null, users: msg.users }],
-        tagged_in: ["/social/ig-tagged-in", { platform, username: msg.username || null, tagged_in: msg.tagged_in || [] }],
-        profile: ["/social/profile", { platform, profile: msg.profile, owner: msg.owner || null }],
-        seed: ["/social/seed", { platform, users: msg.users }],
-        strava_streams: ["/social/strava-streams", {
-          platform: "strava",
-          activity_id: msg.activity_id,
-          request_url: msg.request_url || msg.url || null,
-          http_status: msg.http_status || null,
-          owner: msg.owner || msg.account || null,
-          streams: msg.streams || {},
-          point_count: msg.point_count || null
-        }],
-        nativeScrape: ["/social/native-scrape", {
-          platform,
-          target_id: msg.target_id ?? null,
-          page_url: msg.page_url || location.href,
-          username: msg.username || null,
-          status: msg.status || "success",
-          items: Array.isArray(msg.items) ? msg.items : []
-        }]
-      };
-      if (!jsonRoutes[type]) return null;
-      return { path: jsonRoutes[type][0], payload: withDirectVersion(jsonRoutes[type][1]) };
-    }
-    async function trySwFetchProxy(request) {
-      try {
-        const proxy = await withDeadline(
-          chrome.runtime.sendMessage({
-            type: "swFetchProxy",
-            path: request.path,
-            payload: request.payload
-          }),
-          DIRECT_SEND_TIMEOUT_MS_BY_TYPE.swFetchProxy || 15e3,
-          "swFetchProxy message timed out after 15s",
-          "UCSwFetchProxyTimeout"
-        );
-        if (proxy && proxy.ok !== void 0) {
-          return {
-            ok: !!proxy.ok,
-            direct_fallback: true,
-            proxied: true,
-            status: proxy.status,
-            ...proxy.body || {}
-          };
-        }
-      } catch (_) {
-      }
-      return null;
-    }
-    async function directSendFallback(msg, error) {
-      const request = directFallbackRequest(msg, error);
-      if (!request) return null;
-      const type = String(msg && msg.type || "message");
-      const timeoutMs = directSendTimeoutMs(msg);
-      const proxied = await trySwFetchProxy(request);
-      if (proxied) return proxied;
-      if (!directFetchAllowed()) return null;
-      try {
-        const response = await withDeadline(
-          fetch(DIRECT_INGEST_BASE + request.path, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...await bridgeHeaders() },
-            body: JSON.stringify(request.payload)
-          }),
-          timeoutMs,
-          `${type} direct fallback timed out after ${Math.ceil(timeoutMs / 1e3)}s`,
-          "UCDirectSendTimeout"
-        );
-        const body = await response.json().catch(() => ({}));
-        return { ok: response.ok, direct_fallback: true, status: response.status, ...body };
-      } catch (directError) {
-        throw directError;
-      }
-    }
-    async function send(msg, { retries = 1, timeoutMs = null } = {}) {
-      if (msg && (msg.type === "posts" || msg.type === "ingest")) {
-        msg = { ...msg, collection_surface: msg.collection_surface || inferCollectionSurface(msg) };
-      }
-      for (let i = 0; ; i++) {
-        try {
-          const ms = sendTimeoutMs(msg, timeoutMs);
-          const type = msg && msg.type || "message";
-          return await withDeadline(
-            chrome.runtime.sendMessage(msg),
-            ms,
-            `${type} message timed out after ${Math.ceil(ms / 1e3)}s`,
-            "UCSendTimeout"
-          );
-        } catch (e) {
-          const channelTransient = /message channel closed|Could not establish|Receiving end does not exist|Extension context invalidated/i.test(
-            e.message || ""
-          );
-          const retryableTimeout = e.name === "UCSendTimeout" && RETRYABLE_SEND_TIMEOUT_TYPES.has(String(msg && msg.type || ""));
-          const transient = channelTransient || retryableTimeout;
-          if (!transient || i >= retries) {
-            const fallback = await directSendFallback(msg, e).catch(() => null);
-            if (fallback) return fallback;
-            if (/Extension context invalidated/i.test(e.message || "")) return null;
-            throw e;
-          }
-          await sleep(400);
-        }
-      }
-    }
-    function inferCollectionSurface(msg) {
-      const aliases = /* @__PURE__ */ new Map([
-        ["for you", "for_you"],
-        ["foryou", "for_you"],
-        ["fyp", "for_you"],
-        ["home/foryou", "for_you"],
-        ["home/for-you", "for_you"],
-        ["following", "following"],
-        ["home/following", "following"],
-        ["explore", "explore"],
-        ["topic", "topic"],
-        ["search", "search"],
-        ["home", "home"],
-        ["profile", "profile"],
-        ["message", "message_stream"],
-        ["messages", "message_stream"],
-        ["dm", "message_stream"]
-      ]);
-      const explicit = String(msg && (msg.collection_surface || msg.surface) || "").trim().toLowerCase();
-      if (aliases.has(explicit)) return aliases.get(explicit);
-      const hint = String(msg && msg.username || "").trim().toLowerCase().replace(/[_-]+/g, "/");
-      if (aliases.has(hint)) return aliases.get(hint);
-      const path = String(location.pathname || "").toLowerCase();
-      if (/\/(explore|discover)(\/|$)/.test(path)) return "explore";
-      if (/\/(search|hashtag)(\/|$)/.test(path)) return path.includes("hashtag") ? "topic" : "search";
-      if (/\/(messages|direct)(\/|$)/.test(path)) return "message_stream";
-      if (/\/community(\/|$)/.test(path)) return "community";
-      if (/\/reels?(\/|$)/.test(path)) return "reels";
-      if (/\/stories?(\/|$)/.test(path)) return "stories";
-      if (/\/tagged(\/|$)/.test(path)) return "tagged";
-      if (/\/(following)(\/|$)/.test(path)) return "following";
-      if (/\/(foryou|fyp)(\/|$)/.test(path)) return "for_you";
-      if (/\/(topic|tag)\//.test(path)) return "topic";
-      const platform = String(msg && msg.platform || "").toLowerCase();
-      if (platform === "facebook" && (/^\/(feed|home)(\/|$)/.test(path) || path === "/")) return "home";
-      if (/^\/@[^/]+\/?$/.test(path) || /^\/[a-z0-9_.-]+\/?$/i.test(path)) return "profile";
-      return "unknown";
-    }
-    function clog(level, msg, platform) {
-      send({ type: "log", level, msg, platform }).catch(() => {
-      });
-    }
-    function sendSideEffect(msg, platform, label, options = {}) {
-      send(msg, options).catch((e) => {
-        const detail = e && e.message ? e.message : String(e || "unknown error");
-        if (label) clog("warn", `${label} skipped: ${detail}`, platform);
-      });
-    }
-    const PAGE_HEALTH_REPORT_GAP_MS = 6e4;
-    const WALL_LOG_GAP_MS = 10 * 6e4;
-    const LAST_PAGE_HEALTH_REPORT = {};
-    const LAST_WALL_LOG_AT = {};
-    const PAGE_RECOVERY_ENABLED = /* @__PURE__ */ new Set(["facebook", "instagram", "lemon8", "tiktok", "threads", "x"]);
-    const RECOVERABLE_PAGE_SHELL_PATTERNS = {
-      facebook: [
-        { reason: "login_shell", re: /\b(log\s*in\s+to\s+facebook|email\s+address\s+or\s+mobile\s+number|forgotten\s+password|create\s+new\s+account)\b/i, lowContent: true }
-      ],
-      instagram: [
-        { reason: "login_shell", re: /\b(log\s*in\s+to\s+instagram|mobile\s+number,\s*username\s+or\s+email|log\s*in\s+with\s+facebook|create\s+new\s+account)\b/i, lowContent: true }
-      ],
-      tiktok: [
-        { reason: "sorry_could_not_show_page", re: /sorry,?\s*we\s+couldn(?:'|\u2019)?t\s+show\s+that\s+page/i },
-        { reason: "could_not_show_page", re: /couldn(?:'|\u2019)?t\s+show\s+(?:this|that)\s+page/i },
-        { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i },
-        { reason: "page_not_found", re: /page\s+not\s+found/i },
-        { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
-        { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
-        { reason: "no_internet_connection", re: /no\s+internet\s+connection/i, lowContent: true },
-        { reason: "video_unavailable", re: /video\s+currently\s+unavailable/i, lowContent: true }
-      ],
-      lemon8: [
-        { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
-        { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
-        { reason: "feed_empty_state", re: /\b(no\s+more|no\s+content|refresh)\b/i, lowContent: true },
-        // Lemon8's SPA renders "Not found" when a /feed/<category> path is stale
-        // (route removed by the app). The page is HTTP 200 so a plain reload keeps
-        // the same broken URL — background.js runPageRecovery navigates the tab to
-        // platform.url instead of reloading when the reason is "not_found".
-        { reason: "not_found", re: /\bnot\s+found\b/i, lowContent: true }
-      ],
-      threads: [
-        { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
-        { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
-        { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i, lowContent: true },
-        { reason: "login_shell", re: /\b(log\s*in|continue\s+with\s+instagram)\b/i, lowContent: true }
-      ],
-      default: [
-        { reason: "page_not_available", re: /this\s+page\s+isn(?:'|\u2019)?t\s+available/i },
-        { reason: "page_not_found", re: /page\s+not\s+found/i },
-        { reason: "something_went_wrong", re: /something\s+went\s+wrong/i, lowContent: true },
-        { reason: "try_again_empty_state", re: /\btry\s+again\b/i, lowContent: true },
-        { reason: "no_internet_connection", re: /no\s+internet\s+connection/i, lowContent: true }
-      ]
-    };
-    function pageContentCounts() {
-      try {
-        return {
-          articles: document.querySelectorAll("article").length,
-          videos: document.querySelectorAll("video").length,
-          images: document.querySelectorAll("img[src], img[srcset]").length,
-          links: document.querySelectorAll("a[href]").length
-        };
-      } catch (e) {
-        return { articles: 0, videos: 0, images: 0, links: 0 };
-      }
-    }
-    function visiblePageText() {
-      try {
-        const focused = [...document.querySelectorAll('[role="alert"], [data-e2e*="error" i], [data-e2e*="empty" i], h1, h2, button')].map((el) => (el.innerText || el.textContent || "").trim()).filter(Boolean).slice(0, 80).join("\n");
-        const body = document.body && document.body.innerText ? document.body.innerText.slice(0, 9e3) : "";
-        return [document.title || "", focused, body].filter(Boolean).join("\n");
-      } catch (e) {
-        return document.title || "";
-      }
-    }
-    function compactSample(text) {
-      return String(text || "").replace(/\s+/g, " ").trim().slice(0, 260);
-    }
-    function detectRecoverableUrlShell(platformId) {
-      if (platformId === "x" && /[?&]failedScript(?:=|&|$)/i.test(location.search || "")) {
-        return {
-          reason: "failed_script_url",
-          sample: compactSample(location.href),
-          content_counts: pageContentCounts()
-        };
-      }
-      return null;
-    }
-    function detectRecoverablePageShell(platformId) {
-      if (!PAGE_RECOVERY_ENABLED.has(platformId)) return null;
-      const urlShell = detectRecoverableUrlShell(platformId);
-      if (urlShell) return urlShell;
-      const counts = pageContentCounts();
-      const text = visiblePageText();
-      if (platformId === "x") {
-        const pageAgeMs = (() => {
-          try {
-            return Number(performance.now && performance.now()) || 0;
-          } catch (e) {
-            return 0;
-          }
-        })();
-        const blankSpaShell = pageAgeMs > 2e4 && counts.articles === 0 && counts.videos === 0 && counts.links < 3 && String(text || "").trim().length < 20;
-        if (blankSpaShell) {
-          return {
-            reason: "x_blank_spa_shell",
-            sample: compactSample(document.title || location.href),
-            content_counts: counts
-          };
-        }
-      }
-      if (!text) return null;
-      const usefulNodes = counts.articles + counts.videos + counts.images;
-      const lowContent = usefulNodes < 4 && counts.links < 40;
-      const patterns = [...RECOVERABLE_PAGE_SHELL_PATTERNS[platformId] || [], ...RECOVERABLE_PAGE_SHELL_PATTERNS.default];
-      for (const pat of patterns) {
-        if (pat.re.test(text) && (!pat.lowContent || lowContent)) {
-          return { reason: pat.reason, sample: compactSample(text), content_counts: counts };
-        }
-      }
-      return null;
-    }
-    async function reportRecoverablePageShell(p, shell) {
-      const key = `${p.id}:${shell.reason}:${location.href}`;
-      const now = Date.now();
-      if (LAST_PAGE_HEALTH_REPORT[key] && now - LAST_PAGE_HEALTH_REPORT[key] < PAGE_HEALTH_REPORT_GAP_MS) return null;
-      LAST_PAGE_HEALTH_REPORT[key] = now;
-      clog("warn", `${p.label} page looks stuck (${shell.reason}); asking extension to reload with backoff`, p.label);
-      return send({
-        type: "pageHealth",
-        platform: p.id,
-        label: p.label,
-        status: "recoverable_error_shell",
-        reason: shell.reason,
-        url: location.href,
-        title: document.title || "",
-        sample: shell.sample,
-        content_counts: shell.content_counts
-      }).catch(() => null);
-    }
-    function recoverablePageActionIsSafe(platformId, el) {
-      if (platformId !== "x") return true;
-      if (!el || !el.matches) return false;
-      if (el.matches("a[href]")) return false;
-      if (el.closest && el.closest("form") || el.form) return false;
-      return true;
-    }
-    function findRecoverablePageActionButton(platformId) {
-      const candidates = [
-        ...document.querySelectorAll('button, [role="button"], a[href]')
-      ];
-      return candidates.find((el) => {
-        if (!recoverablePageActionIsSafe(platformId, el)) return false;
-        const text = String(el.innerText || el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
-        if (!text || text.length > 80) return false;
-        return /^(try again|retry|reload|refresh)$/i.test(text) || /\b(try again|retry|reload|refresh)\b/i.test(text);
-      }) || null;
-    }
-    function switchXHostForRecoverableShell(shell) {
-      if (!shell || !/failed_script|blank_spa|try_again|something_went_wrong|no_internet|page_not_available|page_not_found/i.test(shell.reason || "")) {
-        return false;
-      }
-      const navKey = `uc_x_shell_nav_${shell.reason || "shell"}`;
-      const stepKey = "uc_x_shell_global_step";
-      const lastNav = lsNum(navKey);
-      const minNavGapMs = /try_again/i.test(shell.reason || "") ? 5 * 6e4 : 3 * 6e4;
-      if (lastNav && Date.now() - lastNav < minNavGapMs) return false;
-      lsSet(navKey, String(Date.now()));
-      const stamp = Math.floor(Date.now() / 1e3);
-      const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
-      const reason = String(shell.reason || "");
-      const isGenericShell = /try_again|something_went_wrong|no_internet/i.test(reason);
-      const targets = isGenericShell ? [
-        `https://x.com/home?uc_recover=${stamp}`,
-        `https://x.com/explore?uc_recover=${stamp}`,
-        `https://x.com/home?uc_recover=${stamp}`
-      ] : [
-        `https://x.com/explore?uc_recover=${stamp}`,
-        `https://x.com/home?uc_recover=${stamp}`,
-        ...owner ? ["https://x.com/" + encodeURIComponent(owner) + "?uc_recover=" + stamp] : []
-      ];
-      const step = lsNum(stepKey) % targets.length;
-      lsSet(stepKey, String(step + 1));
-      const target = targets[step] || `https://x.com/home?uc_recover=${stamp}`;
-      clog("warn", `x page shell still stuck (${shell.reason}); navigating to ${target}`, "x");
-      location.href = target;
-      return true;
-    }
-    async function attemptRecoverablePageInteraction(platformId, shell) {
-      if (!PAGE_RECOVERY_ENABLED.has(platformId) || !shell) return false;
-      if (platformId === "x" && shell.reason === "failed_script_url") {
-        const key2 = "uc_recover_click_x_failed_script_url";
-        const last2 = lsNum(key2);
-        if (last2 && Date.now() - last2 < 2 * 6e4) {
-          if (switchXHostForRecoverableShell(shell)) return true;
-        }
-        lsSet(key2, String(Date.now()));
-        try {
-          history.replaceState(null, "", "https://x.com/home");
-        } catch (e) {
-        }
-        clog("warn", "x failedScript URL detected; returning to clean home", "x");
-        location.href = "https://x.com/home?uc_recover=" + Math.floor(Date.now() / 1e3);
-        return true;
-      }
-      if (platformId === "x" && shell.reason === "try_again_empty_state") {
-        xCaptureProfileHeaderBeforeRecovery();
-        return switchXHostForRecoverableShell(shell);
-      }
-      const key = `uc_recover_click_${platformId}_${shell.reason || "shell"}`;
-      const last = lsNum(key);
-      if (platformId === "x") {
-        if (last && Date.now() - last < 15e3) return false;
-        lsSet(key, String(Date.now()));
-        if (switchXHostForRecoverableShell(shell)) return true;
-        return false;
-      }
-      if (last && Date.now() - last < 6e4) return false;
-      const button = findRecoverablePageActionButton(platformId);
-      if (!button) {
-        if (platformId === "x" && switchXHostForRecoverableShell(shell)) return true;
-        return false;
-      }
-      lsSet(key, String(Date.now()));
-      try {
-        button.scrollIntoView({ block: "center", inline: "center" });
-      } catch (e) {
-      }
-      await sleep(jitter(700));
-      try {
-        button.click();
-        clog("warn", `${platformId} page shell action clicked (${shell.reason || "recoverable"})`, platformId);
-        return true;
-      } catch (e) {
-        return false;
-      }
-    }
-    const CAPTURE = { stories: true, highlights: true, comments: true };
-    class WallError extends Error {
-    }
-    async function fetchJson(url, opts) {
-      const res = await fetch(url, opts);
-      const ctype = res.headers.get("content-type") || "";
-      if (!res.ok) {
-        if (res.status === 429 || res.status === 401 || res.status === 403) throw new WallError("HTTP " + res.status);
-        const err = new Error("HTTP " + res.status);
-        err.status = res.status;
-        throw err;
-      }
-      if (!/json/i.test(ctype)) {
-        const head = (await res.text()).slice(0, 40).replace(/\s+/g, " ");
-        if (/^<|doctype|<html/i.test(head)) throw new WallError("login/throttle wall");
-        throw new Error("non-JSON response");
-      }
-      return res.json();
-    }
-    function urlId(u) {
-      let s = u || "";
-      try {
-        const x2 = new URL(u);
-        s = x2.origin + x2.pathname;
-      } catch (e) {
-      }
-      let h = 5381;
-      for (let i = 0; i < s.length; i++) h = (h << 5) + h + s.charCodeAt(i) >>> 0;
-      return h.toString(36);
-    }
-    function makeSink() {
-      const seen = /* @__PURE__ */ new Set();
-      const items = [];
-      return {
-        items,
-        add(it) {
-          if (!it || !it.url || !it.content_id) return;
-          const k = it.content_id + "|" + it.url;
-          if (seen.has(k)) return;
-          seen.add(k);
-          items.push(it);
-        }
-      };
-    }
-    function imageUrlsFromElement(im) {
-      const out = [];
-      const add = (u) => {
-        if (u && /^https?:/i.test(u) && !out.includes(u)) out.push(u);
-      };
-      try {
-        add(im.currentSrc);
-      } catch (e) {
-      }
-      try {
-        add(im.src);
-      } catch (e) {
-      }
-      try {
-        const srcset = im.getAttribute && im.getAttribute("srcset");
-        if (srcset) {
-          srcset.split(",").forEach((part) => {
-            const u = part.trim().split(/\s+/)[0];
-            add(u);
-          });
-        }
-      } catch (e) {
-      }
-      return out;
-    }
-    function urlsFromCssValue(value) {
-      const out = [];
-      const text = String(value || "");
-      const re = /url\(["']?([^"')]+)["']?\)/gi;
-      let m;
-      while ((m = re.exec(text)) !== null) {
-        if (m[1] && /^https?:/i.test(m[1]) && !out.includes(m[1])) out.push(m[1]);
-      }
-      return out;
-    }
-    function videoUrlsFromElement(video) {
-      const out = [];
-      const add = (u) => {
-        if (u && /^https?:/i.test(u) && !out.includes(u)) out.push(u);
-      };
-      try {
-        add(video.currentSrc);
-      } catch (e) {
-      }
-      try {
-        add(video.src);
-      } catch (e) {
-      }
-      try {
-        video.querySelectorAll("source[src]").forEach((source) => add(source.src || source.getAttribute("src")));
-      } catch (e) {
-      }
-      try {
-        video.querySelectorAll("source[srcset]").forEach((source) => {
-          String(source.getAttribute("srcset") || "").split(",").forEach((part) => {
-            add(part.trim().split(/\s+/)[0]);
-          });
-        });
-      } catch (e) {
-      }
-      return out;
-    }
-    function elementLooksTooSmall(el, min = 120) {
-      try {
-        const r = el.getBoundingClientRect && el.getBoundingClientRect();
-        if (r && r.width && r.height && (r.width < min || r.height < min)) return true;
-      } catch (e) {
-      }
-      return false;
-    }
-    function imageLooksTooSmall(im, min = 120) {
-      try {
-        const nw = im.naturalWidth || 0;
-        const nh = im.naturalHeight || 0;
-        if (nw && nh && (nw < min || nh < min)) return true;
-        const r = im.getBoundingClientRect && im.getBoundingClientRect();
-        if (r && r.width && r.height && (r.width < 48 || r.height < 48)) return true;
-      } catch (e) {
-      }
-      return false;
-    }
-    function hasExplicitVerifiedFlag(value) {
-      if (!value || typeof value !== "object") return false;
-      return [
-        "is_verified",
-        "verified",
-        "isVerified",
-        "is_blue_verified",
-        "isBlueVerified",
-        "blue_verified",
-        "blueVerified",
-        "author_is_verified",
-        "channel_is_verified",
-        "is_verified_merchant",
-        "isVerifiedMerchant",
-        "verifiedMerchant",
-        "verified_badge"
-      ].some((key) => value[key] === true || value[key] === 1 || typeof value[key] === "string" && /^(true|1|yes)$/i.test(value[key].trim()));
-    }
-    function hasVisibleVerifiedBadge(root) {
-      if (!root || !root.querySelectorAll) return false;
-      const candidates = [root, ...root.querySelectorAll("[aria-label],[title]")];
-      return candidates.some((element) => [
-        element.getAttribute && element.getAttribute("aria-label"),
-        element.getAttribute && element.getAttribute("title")
-      ].some((label) => {
-        const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
-        if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
-        return /\bverified\b/.test(normalized);
-      }));
-    }
-    const INTIMATE_MAX_POST_LIKES = 500;
-    const INTIMATE_MAX_PROFILE_FOLLOWERS = 2500;
-    function countValue(value) {
-      if (typeof value === "number") return Number.isFinite(value) ? value : null;
-      return compactCount(value);
-    }
-    function objectCount(value, keys) {
-      if (!value || typeof value !== "object") return null;
-      for (const key of keys) {
-        const count = countValue(value[key]);
-        if (count !== null) return count;
-      }
-      return null;
-    }
-    function embeddedPostExceedsEngagementLimit(value) {
-      const stats = value && (value.statistics || value.stats || value.statistic) || {};
-      const likes = objectCount(value, ["likeCount", "like_count", "likes_count", "diggCount", "digg_count", "likes"]) ?? objectCount(stats, ["likeCount", "like_count", "likes_count", "diggCount", "digg_count", "likes"]);
-      return likes !== null && likes > INTIMATE_MAX_POST_LIKES;
-    }
-    function postEngagementExceedsLimit(root) {
-      if (!root) return false;
-      try {
-        const text = (root.innerText || root.textContent || "").replace(/,/g, "");
-        const match = text.match(/([\d.]+\s*[KMB]?)\s+(?:likes?|reactions?)/i) || text.match(/(?:and|liked by [^\n]+ and)\s+([\d.]+\s*[KMB]?)\s+others/i);
-        return !!match && (compactCount(match[1]) || 0) > INTIMATE_MAX_POST_LIKES;
-      } catch (e) {
-        return false;
-      }
-    }
-    function hasTikTokMerchantFlag(value) {
-      if (!value || typeof value !== "object") return false;
-      return ["is_merchant", "isMerchant", "merchant", "merchant_account", "is_business_account", "isBusinessAccount"].some((key) => value[key] === true || value[key] === 1 || typeof value[key] === "string" && /^(true|1|yes)$/i.test(value[key].trim()));
-    }
-    function hasVisibleTikTokMerchantTag(root) {
-      try {
-        return /\b(?:merchant|shop)\b/i.test(root && (root.innerText || root.textContent || ""));
-      } catch (e) {
-        return false;
-      }
-    }
-    function creatorExcludedByIntimateProfile(value, platform) {
-      if (!value || typeof value !== "object") return false;
-      const candidates = [value, value.author, value.user, value.creator, value.profile].filter(Boolean);
-      return candidates.some((creator) => {
-        const followers = objectCount(creator, ["followerCount", "followers_count", "follower_count", "followers"]);
-        if (followers !== null && followers > INTIMATE_MAX_PROFILE_FOLLOWERS) return true;
-        return platform === "tiktok" && (hasExplicitVerifiedFlag(creator) || hasTikTokMerchantFlag(creator));
-      });
-    }
-    function hasVerifiedCreator(value, platform) {
-      if (platform !== "tiktok" && platform !== "lemon8") return false;
-      if (!value || typeof value !== "object") return false;
-      if ((value.uniqueId || value.unique_id || value.username || value.handle) && creatorExcludedByIntimateProfile(value, platform)) return true;
-      return [value.author, value.user, value.creator, value.profile].some((creator) => creatorExcludedByIntimateProfile(creator, platform));
-    }
-    function deepCollectMedia(obj, sink, entity, depth = 0, platform = "") {
-      if (!obj || depth > 8) return;
-      if (Array.isArray(obj)) {
-        for (const v of obj) deepCollectMedia(v, sink, entity, depth + 1, platform);
-        return;
-      }
-      if (typeof obj !== "object") return;
-      if (hasVerifiedCreator(obj, platform)) return;
-      if ((platform === "tiktok" || platform === "lemon8") && embeddedPostExceedsEngagementLimit(obj)) return;
-      const vid = obj.video || obj.Video;
-      if (vid && (vid.playAddr || vid.downloadAddr || vid.PlayAddr)) {
-        const url = vid.downloadAddr || vid.playAddr || vid.PlayAddr;
-        if (typeof url === "string") {
-          sink.add({
-            content_id: String(obj.id || obj.awemeId || url) + "_video",
-            content_type: "video",
-            url,
-            entity_name: entity,
-            kind: "post",
-            browser_upload: true,
-            browser_upload_only: true,
-            meta: { tiktok_asset_role: "video_playaddr" }
-          });
-        }
-      }
-      const coverSources = [
-        obj.cover,
-        obj.originCover,
-        obj.dynamicCover,
-        obj.video && obj.video.cover,
-        obj.video && obj.video.originCover,
-        obj.video && obj.video.dynamicCover,
-        obj.Video && obj.Video.cover,
-        obj.Video && obj.Video.originCover,
-        obj.Video && obj.Video.dynamicCover
-      ];
-      coverSources.forEach((cover, i) => {
-        const u = typeof cover === "string" ? cover : cover && (cover.urlList && cover.urlList[0] || cover.url_list && cover.url_list[0] || cover.url || cover.imageUrl || cover.image_url);
-        if (typeof u === "string" && /^https?:/.test(u)) {
-          sink.add({
-            content_id: String(obj.id || obj.awemeId || obj.postId || u) + "_cover_" + i,
-            content_type: "photo",
-            url: u,
-            entity_name: entity,
-            kind: "post",
-            meta: { tiktok_asset_role: "cover" }
-          });
-        }
-      });
-      const imgs = obj.imagePost && obj.imagePost.images || obj.images || obj.imageList || obj.imageInfo;
-      if (Array.isArray(imgs)) {
-        imgs.forEach((im, i) => {
-          const u = im.imageURL && (im.imageURL.urlList || [])[0] || (im.urlList || [])[0] || im.url || im.imageUrl || im.imageInfos && im.imageInfos[0] && im.imageInfos[0].url;
-          if (typeof u === "string") sink.add({ content_id: String(obj.id || obj.postId || u) + "_" + i, content_type: "photo", url: u, entity_name: entity });
-        });
-      }
-      for (const k in obj) {
-        const v = obj[k];
-        if (v && typeof v === "object") deepCollectMedia(v, sink, entity, depth + 1, platform);
-      }
-    }
-    function deepCollectUsers(obj, users, depth = 0, platform = "") {
-      if (!obj || depth > 8 || users.length > 800) return;
-      if (Array.isArray(obj)) {
-        for (const v of obj) deepCollectUsers(v, users, depth + 1, platform);
-        return;
-      }
-      if (typeof obj !== "object") return;
-      if (hasVerifiedCreator(obj, platform)) return;
-      const uname = obj.uniqueId || obj.unique_id || obj.handle || obj.author && obj.author.uniqueId;
-      if (typeof uname === "string" && uname && uname.length < 40) {
-        users.push({
-          user_id: obj.id || obj.uid || obj.userId || null,
-          username: uname,
-          display_name: obj.nickname || obj.nick_name || obj.name || null,
-          profile_pic_url: obj.avatarThumb || obj.avatar_thumb || obj.avatarMedium || obj.avatar || null
-        });
-      }
-      for (const k in obj) {
-        const v = obj[k];
-        if (v && typeof v === "object") deepCollectUsers(v, users, depth + 1, platform);
-      }
-    }
+    setXProfileHeaderCaptureHook(() => xCaptureProfileHeaderBeforeRecovery());
     function tiktokQueueDetailVisit(entries) {
       if (!entries || !entries.length) return;
       const key = "uc_tiktok_detail_visit_queue";
@@ -1873,98 +1994,6 @@
         clog("warn", `fetchTikTokFollowingFeed error: ${e.message}`, "tiktok");
         return null;
       }
-    }
-    function cappedHuman(base, maxMs) {
-      const ms = human(base);
-      return Number.isFinite(Number(maxMs)) && Number(maxMs) > 0 ? Math.min(ms, Number(maxMs)) : ms;
-    }
-    async function autoScroll(times = 8, dist = 1400, pause = 1800, options = {}) {
-      const maxPauseMs = options && options.maxPauseMs;
-      const scrollPasses = Math.max(0, Math.min(18, Math.floor(Number(times) || 0)));
-      for (let i = 0; i < scrollPasses; i++) {
-        window.scrollBy(0, dist * (0.7 + Math.random() * 0.6));
-        await sleep(cappedHuman(pause, maxPauseMs));
-      }
-    }
-    const FOLLOW_SWEEP_TTL_MS = 12 * 60 * 60 * 1e3;
-    function collectFollowHandlesFromDom(platform, owner) {
-      const users = [];
-      const seen = /* @__PURE__ */ new Set();
-      const ownerLc = String(owner || "").toLowerCase();
-      const reserved = /^(home|explore|search|notifications|messages|settings|i|intent|share|privacy|about|tos|login|signup)$/i;
-      const patterns = platform === "threads" ? [/^\/@([A-Za-z0-9._]{1,30})\/?$/] : platform === "tiktok" ? [/^\/@([A-Za-z0-9._]{1,32})\/?$/] : [/^\/([A-Za-z0-9_]{1,20})\/?$/];
-      for (const a of document.querySelectorAll("a[href]")) {
-        const href = (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|threads\.com|tiktok\.com)/i, "");
-        let handle = "";
-        for (const re of patterns) {
-          const m = href.match(re);
-          if (m) {
-            handle = m[1];
-            break;
-          }
-        }
-        if (!handle || reserved.test(handle) || handle.toLowerCase() === ownerLc) continue;
-        const key = handle.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const row = a.closest('[role="listitem"], [data-e2e], div');
-        const img = row && row.querySelector && row.querySelector("img");
-        users.push({
-          username: handle,
-          display_name: (a.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean)[0] || null,
-          profile_pic_url: img && (img.currentSrc || img.src) || null
-        });
-      }
-      return users.slice(0, 800);
-    }
-    async function maybeSweepFollowGraph({ platform, owner, urls, homeUrl }) {
-      owner = (owner || "").trim().replace(/^@/, "");
-      if (!owner || !urls) return false;
-      if (deferNavigationForForcedRecovery(platform)) return false;
-      const stateKey = "uc_" + platform + "_follow_sweep_state";
-      const lastKey = "uc_" + platform + "_follow_sweep_last_" + owner.toLowerCase();
-      const active = (() => {
-        try {
-          return JSON.parse(localStorage.getItem(stateKey) || "null");
-        } catch (e) {
-          return null;
-        }
-      })();
-      const now = Date.now();
-      const sideFromPath = (() => {
-        const p = location.pathname;
-        if (urls.followingPath && urls.followingPath.test(p)) return "following";
-        if (urls.followersPath && urls.followersPath.test(p)) return "followers";
-        return "";
-      })();
-      if (active && active.owner === owner && active.side && sideFromPath === active.side) {
-        await autoScroll(active.side === "following" ? 10 : 8, 1200, 1800, { maxPauseMs: 3500 });
-        const context = active.side === "followers" ? "follower" : "follow";
-        const users = collectFollowHandlesFromDom(platform, owner);
-        if (users.length) {
-          await send({ type: "users", platform, context, owner: { username: owner }, users }).catch(() => {
-          });
-          clog("info", `${platform} owner graph @${owner}: ${active.side} +${users.length}`, platform);
-        }
-        if (active.side === "following") {
-          if (!lsSet(stateKey, JSON.stringify({ owner, side: "followers" }))) return false;
-          await sleep(jitter(2500));
-          location.href = urls.followers;
-        } else {
-          if (!lsRemove(stateKey) || !lsSet(lastKey, String(now))) return false;
-          await sleep(jitter(2500));
-          location.href = homeUrl;
-        }
-        return true;
-      }
-      const last = parseInt(lsGet(lastKey, "0"), 10) || 0;
-      if (!active && now - last > FOLLOW_SWEEP_TTL_MS) {
-        if (!lsSet(stateKey, JSON.stringify({ owner, side: "following" }))) return false;
-        await sleep(jitter(1500));
-        location.href = urls.following;
-        return true;
-      }
-      return false;
     }
     const IG_APP_ID = "936619743392459";
     const IG_GQL = {
@@ -3210,13 +3239,6 @@
       }
       lsRemove(key);
     }
-    function deferNavigationForForcedRecovery(platform) {
-      if (!ONE_SHOT_RUNNING) return false;
-      return /browser_content_stale|stale/i.test(ONE_SHOT_REASON || "");
-    }
-    function forcedRecoveryMode(platform) {
-      return deferNavigationForForcedRecovery(platform);
-    }
     async function reportBrowserRecoveryProbe(platform, username, meta = {}) {
       if (!forcedRecoveryMode(platform)) return null;
       send({
@@ -4290,13 +4312,6 @@
       } catch (e) {
       }
       return false;
-    }
-    function compactCount(s) {
-      const m = String(s || "").replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
-      if (!m) return null;
-      const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1;
-      const n = Number(m[1]) * mult;
-      return Number.isFinite(n) ? Math.round(n) : null;
     }
     function textOf(sel, root = document) {
       try {
@@ -5841,17 +5856,13 @@
       }
     };
     const PLATFORMS = [instagram, tiktok, lemon8, x, threads, facebook, strava, pinterest, snapchat, airbnb];
-    function currentPlatform() {
-      const host = location.hostname;
-      if (host === "twitter.com" || host.endsWith(".twitter.com")) return x;
-      return PLATFORMS.find((p) => [p.host, ...p.aliasHosts || []].filter(Boolean).some((candidate) => host === candidate || host.endsWith("." + candidate))) || null;
-    }
+    setPlatforms(PLATFORMS);
     let LOOP_RUNNING = false;
     let LOOP_STARTED_AT = 0;
     let LOOP_LAST_PROGRESS_AT = 0;
-    let ONE_SHOT_RUNNING = false;
+    let ONE_SHOT_RUNNING2 = false;
     let ONE_SHOT_STARTED_AT = 0;
-    let ONE_SHOT_REASON = "";
+    let ONE_SHOT_REASON2 = "";
     let LOOP_TIMEOUT_STREAK = 0;
     let ONE_SHOT_TIMEOUT_STREAK = 0;
     let SCRAPE_PASS_RUNNING = false;
@@ -5957,9 +5968,9 @@
       return promise;
     }
     function deferBrowserMediaRevisitForForcedRecovery(platform) {
-      if (!ONE_SHOT_RUNNING) return false;
+      if (!ONE_SHOT_RUNNING2) return false;
       if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return false;
-      return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON || "");
+      return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON2 || "");
     }
     function scheduleOneShotReload(p, reason) {
       if (!p) return;
@@ -6265,8 +6276,8 @@
         loop_running: LOOP_RUNNING,
         loop_age_ms: LOOP_STARTED_AT ? Date.now() - LOOP_STARTED_AT : 0,
         loop_progress_age_ms: loopProgressAgeMs(),
-        one_shot_running: ONE_SHOT_RUNNING,
-        one_shot_age_ms: ONE_SHOT_RUNNING && ONE_SHOT_STARTED_AT ? Date.now() - ONE_SHOT_STARTED_AT : 0,
+        one_shot_running: ONE_SHOT_RUNNING2,
+        one_shot_age_ms: ONE_SHOT_RUNNING2 && ONE_SHOT_STARTED_AT ? Date.now() - ONE_SHOT_STARTED_AT : 0,
         scrape_pass_running: SCRAPE_PASS_RUNNING,
         scrape_pass_age_ms: scrapePassAgeMs(),
         scrape_pass_reason: SCRAPE_PASS_REASON || null,
@@ -6276,7 +6287,7 @@
     async function runOneShotCycle(reason) {
       const p = currentPlatform();
       if (!p) return;
-      if (ONE_SHOT_RUNNING) {
+      if (ONE_SHOT_RUNNING2) {
         const staleMs = oneShotStaleMs(p.id);
         const ageMs = ONE_SHOT_STARTED_AT ? Date.now() - ONE_SHOT_STARTED_AT : staleMs + 1;
         if (ageMs > staleMs) {
@@ -6285,9 +6296,9 @@
             one_shot_age_ms: ageMs,
             stale_after_ms: staleMs
           });
-          ONE_SHOT_RUNNING = false;
+          ONE_SHOT_RUNNING2 = false;
           ONE_SHOT_STARTED_AT = 0;
-          ONE_SHOT_REASON = "";
+          ONE_SHOT_REASON2 = "";
           scheduleOneShotReload(p, "appears stuck");
           return;
         }
@@ -6318,9 +6329,9 @@
         });
         return;
       }
-      ONE_SHOT_RUNNING = true;
+      ONE_SHOT_RUNNING2 = true;
       ONE_SHOT_STARTED_AT = Date.now();
-      ONE_SHOT_REASON = reason || "manual";
+      ONE_SHOT_REASON2 = reason || "manual";
       clog("warn", `${p.label} forced one scrape pass (${reason || "manual"})`, p.label);
       await reportForcedCycleHealth(p, "forced_cycle_started", reason || "manual");
       await send({ type: "loopStatus", platform: p.id, label: p.label, running: true, url: location.href }).catch(() => {
@@ -6388,9 +6399,9 @@
           scheduleOneShotReload(p, `timed out ${ONE_SHOT_TIMEOUT_STREAK}x`);
         }
       } finally {
-        ONE_SHOT_RUNNING = false;
+        ONE_SHOT_RUNNING2 = false;
         ONE_SHOT_STARTED_AT = 0;
-        ONE_SHOT_REASON = "";
+        ONE_SHOT_REASON2 = "";
         await send({ type: "loopStatus", platform: p.id, label: p.label, running: LOOP_RUNNING, url: location.href }).catch(() => {
         });
       }
