@@ -119,7 +119,3 @@ pipeline.
   section 5 (container repos). Missing required items are compliance gaps to fix
   via a reviewed PR.
 - **Agents:** treat this file as the conformance target for any repository work.
-
-## God-file rule (added 2026-12-14)
-
-Any change touching a file over 2000 LOC splits one cohesive module out in the same PR, tests green before and after. No big-bang rewrites: opportunistic, per-touch only.
