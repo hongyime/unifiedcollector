@@ -843,7 +843,7 @@ def test_browser_revisit_checks_instagram_budget_before_claim_and_uses_page_url_
     revisit_block = content.split("async function maybeStartBrowserMediaRevisit", 1)[1].split(
         "async function finishBrowserMediaRevisit", 1
     )[0]
-    assert revisit_block.index("_igRevisitBudgetHooks?.has()") < revisit_block.index("getBrowserMediaRevisitTarget")
+    assert revisit_block.index("_igRevisitBudgetHooks?.has &&") < revisit_block.index("getBrowserMediaRevisitTarget")
     assert re.search(r"has:\s*hasInstagramRevisitBudget", content)
     assert "const url = target.post_url;" in revisit_block
     assert "target.post_url || target.source_url" not in revisit_block
