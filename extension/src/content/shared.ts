@@ -1109,3 +1109,394 @@ export function currentPlatform() {
     .filter(Boolean)
     .some((candidate) => host === candidate || host.endsWith("." + candidate))) || null;
 }
+
+
+export async function browserRevisitTabId() {
+  const response = await send({ type: "getBrowserTabId" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
+  if (!response || response.tab_id == null) return null;
+  const tabId = response && Number(response.tab_id);
+  return Number.isInteger(tabId) && tabId >= 0 ? tabId : null;
+}
+
+export async function browserRevisitTabState(tabId, platform, url) {
+  const id = Number(tabId);
+  if (!Number.isInteger(id) || id < 0) return null;
+  const response = await send({
+    type: "getBrowserRevisitTabState",
+    tab_id: id,
+    platform,
+    url,
+  }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
+  return response && response.ok ? response : null;
+}
+
+export function browserMediaRevisitPageMatches(platform, actualUrl, targetUrl) {
+  try {
+    const actual = new URL(actualUrl);
+    const target = new URL(targetUrl);
+    if (actual.pathname.replace(/\/$/, "") !== target.pathname.replace(/\/$/, "")) return false;
+    const hosts = {
+      instagram: new Set(["instagram.com", "www.instagram.com"]),
+      threads: new Set(["threads.com", "www.threads.com", "threads.net", "www.threads.net"]),
+      tiktok: new Set(["tiktok.com", "www.tiktok.com"]),
+      x: new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com"]),
+      facebook: new Set(["facebook.com", "www.facebook.com", "m.facebook.com"]),
+      lemon8: new Set(["lemon8-app.com", "www.lemon8-app.com", "lemon8.com", "www.lemon8.com"]),
+    }[platform];
+    const hostOk = (hostname) => {
+      const host = hostname.toLowerCase();
+      if (hosts && hosts.has(host)) return true;
+      if (platform === "instagram") return host === "instagram.com" || host.endsWith(".instagram.com");
+      if (platform === "facebook") return host === "facebook.com" || host.endsWith(".facebook.com");
+      return false;
+    };
+    return hostOk(actual.hostname) && hostOk(target.hostname);
+  } catch (e) {
+    return false;
+  }
+}
+
+export async function armBrowserRevisitWatchdog(queue, platform, active) {
+  if (!active || !active.content_id) return;
+  await send({
+    type: "browserRevisitNavigationStarted",
+    queue,
+    platform,
+    content_id: active.content_id,
+    claim_attempt: active.attempts ?? null,
+    url: active.url || active.post_url || null,
+    navigation_started_at: active.navigation_started_at || active.claimed_at || Date.now(),
+  }, { retries: 1, timeoutMs: 8000 }).catch(() => null);
+}
+
+export function browserMediaRevisitKey(platform) { return "uc_browser_media_revisit_active_" + platform; }
+
+export async function currentBrowserMediaRevisit(platform) {
+  const key = browserMediaRevisitKey(platform);
+  try {
+    const stored = await chrome.storage.local.get([key]);
+    const active = stored && stored[key] ? stored[key] : null;
+    if (active && active.content_id && active.platform === platform) return active;
+    if (active) await chrome.storage.local.remove([key]).catch(() => {});
+  } catch (_) {}
+  try {
+    const legacy = JSON.parse(localStorage.getItem(key) || "null");
+    if (legacy && legacy.content_id && legacy.platform === platform) {
+      await chrome.storage.local.set({ [key]: legacy }).catch(() => {});
+      lsRemove(key);
+      return legacy;
+    }
+    lsRemove(key);
+  } catch (e) {
+    lsRemove(key);
+  }
+  return null;
+}
+
+export async function saveBrowserMediaRevisitState(platform, value) {
+  const key = browserMediaRevisitKey(platform);
+  try {
+    await chrome.storage.local.set({ [key]: value });
+    lsRemove(key);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export async function clearBrowserMediaRevisitState(platform) {
+  const key = browserMediaRevisitKey(platform);
+  try { await chrome.storage.local.remove([key]); } catch (_) {}
+  lsRemove(key);
+}
+
+export async function reportBrowserRecoveryProbe(platform, username, meta = {}) {
+  if (!forcedRecoveryMode(platform)) return null;
+  send({
+    type: "ingest",
+    platform,
+    username: username || "unknown",
+    items: [],
+    record_empty: true,
+    probe_reason: "forced_recovery_started",
+    probe_meta: {
+      url: location.href,
+      content_counts: pageContentCounts(),
+      ...meta,
+    },
+  }, { timeoutMs: 8000 }).catch(() => null);
+  return null;
+}
+
+export function browserMediaRevisitUrlOk(platform, url) {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const u = new URL(url);
+    if (platform === "x") {
+      return /^(x|twitter)\.com$/i.test(u.hostname.replace(/^www\./, "")) &&
+        /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(u.pathname);
+    }
+    if (platform === "threads") {
+      return /^(threads\.com|threads\.net)$/i.test(u.hostname.replace(/^www\./, "")) &&
+        /^\/@[^/]+\/post\//.test(u.pathname);
+    }
+    if (platform === "instagram") {
+      return /(^|\.)instagram\.com$/i.test(u.hostname) &&
+        /^\/(?:p|reel|reels|tv|stories)\//.test(u.pathname);
+    }
+    if (platform === "tiktok") {
+      return /^(?:www\.)?tiktok\.com$/i.test(u.hostname) &&
+        /^\/@[^/]+\/(?:video|photo)\/\d+\/?$/i.test(u.pathname);
+    }
+    if (platform === "facebook") {
+      return /(^|\.)facebook\.com$/i.test(u.hostname) &&
+        (/\/(posts|photos|videos)\//.test(u.pathname) ||
+          /^\/(?:photo|permalink|story)\.php/i.test(u.pathname));
+    }
+    if (platform === "lemon8") {
+      return /lemon8/i.test(u.hostname) &&
+        (/\/@[^/]+/.test(u.pathname) || /\/\d{6,}/.test(u.pathname));
+    }
+  } catch (e) {}
+  return false;
+}
+
+export async function sendBrowserMediaRevisitResult(platform, active, result) {
+  if (!active || !active.content_id) return false;
+  const payload = result || active.result_pending || {
+    type: "browserMediaRevisitResult",
+    platform,
+    content_id: active.content_id,
+    claim_attempt: active.attempts ?? null,
+    status: "failed",
+    reason: "detail_result_missing",
+    username: active.username || null,
+  };
+  const response = await send(payload, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+  if (response && response.ok) {
+    await clearBrowserMediaRevisitState(platform);
+    return true;
+  }
+  await saveBrowserMediaRevisitState(platform, {
+    ...active,
+    platform,
+    result_pending: payload,
+  });
+  return false;
+}
+
+export async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
+  if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
+  if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
+  const active = await currentBrowserMediaRevisit(platform);
+  if (active) {
+    if (active.result_pending) {
+      await sendBrowserMediaRevisitResult(platform, active);
+      return { ...active, navigating: true };
+    }
+    const activeUrl = active.url || active.post_url;
+    if (!browserMediaRevisitUrlOk(platform, activeUrl)) {
+      await sendBrowserMediaRevisitResult(platform, active, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: active.content_id,
+        claim_attempt: active.attempts ?? null,
+        status: "unavailable",
+        reason: "missing_revisit_url",
+        username: active.username || owner || null,
+      });
+      return { ...active, navigating: true };
+    }
+    const tabId = await browserRevisitTabId();
+    if (tabId === null) return { ...active, navigating: true };
+    if (active.tab_id != null && Number(active.tab_id) !== tabId) {
+      const ownerTab = await browserRevisitTabState(active.tab_id, platform, activeUrl);
+      const heartbeat = Number(active.owner_heartbeat_at || active.navigation_started_at || active.claimed_at || 0);
+      const age = Date.now() - heartbeat;
+      const ownerAtTarget = Boolean(ownerTab && ownerTab.exists && ownerTab.at_target);
+      const timeout = ownerTab
+        ? (ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS)
+        : BROWSER_REVISIT_RESULT_TIMEOUT_MS;
+      const reason = ownerTab && ownerTab.exists === false
+        ? "detail_tab_closed"
+        : age > timeout
+          ? (ownerTab ? (ownerAtTarget ? "detail_result_timeout" : "detail_navigation_timeout") : "detail_tab_owner_unresponsive")
+          : null;
+      if (reason) {
+        await sendBrowserMediaRevisitResult(platform, active, {
+          type: "browserMediaRevisitResult",
+          platform,
+          content_id: active.content_id,
+          claim_attempt: active.attempts ?? null,
+          status: "failed",
+          reason,
+          username: active.username || owner || null,
+        });
+      }
+      return { ...active, navigating: true };
+    }
+    if (active.tab_id == null) {
+      if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
+        await sendBrowserMediaRevisitResult(platform, active, {
+          type: "browserMediaRevisitResult",
+          platform,
+          content_id: active.content_id,
+          claim_attempt: active.attempts ?? null,
+          status: "failed",
+          reason: "detail_tab_owner_missing",
+          username: active.username || owner || null,
+        });
+        return { ...active, navigating: true };
+      }
+      active.tab_id = tabId;
+    }
+    active.owner_heartbeat_at = Date.now();
+    if (!(await saveBrowserMediaRevisitState(platform, active))) {
+      await sendBrowserMediaRevisitResult(platform, active, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: active.content_id,
+        claim_attempt: active.attempts ?? null,
+        status: "deferred",
+        reason: "browser_storage_unavailable",
+        username: active.username || owner || null,
+      });
+      return null;
+    }
+    await armBrowserRevisitWatchdog("browser", platform, active);
+    if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl) &&
+        Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS) {
+      await sendBrowserMediaRevisitResult(platform, active, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: active.content_id,
+        claim_attempt: active.attempts ?? null,
+        status: "failed",
+        reason: "detail_navigation_timeout",
+        username: active.username || owner || null,
+      });
+      clog("warn", `${platform.toUpperCase()} detail navigation timed out for ${active.content_id}`, platform);
+      return { ...active, navigating: true };
+    }
+    if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
+      clog("info", `${platform.toUpperCase()} detail revisit resuming for ${active.content_id}`, platform);
+      await sleep(jitter(900));
+      location.href = activeUrl;
+      return { ...active, url: activeUrl, navigating: true };
+    }
+    return active;
+  }
+  if (!allowNew) return null;
+  const tabId = await browserRevisitTabId();
+  if (tabId === null) return null;
+  if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
+  const reply = await send(
+    { type: "getBrowserMediaRevisitTarget", platform, owner: owner || null },
+    { retries: 0, timeoutMs: 8000 }
+  ).catch(() => null);
+  const target = reply && reply.target;
+  if (!target || !target.content_id) return null;
+  const claim = { ...target, platform, tab_id: tabId };
+  if (platform === "instagram" && !consumeInstagramRevisitBudget()) {
+    await sendBrowserMediaRevisitResult(platform, claim, {
+      type: "browserMediaRevisitResult",
+      platform,
+      content_id: target.content_id,
+      claim_attempt: target.attempts ?? null,
+      status: "deferred",
+      reason: "instagram_revisit_budget_race",
+      username: target.username || owner || null,
+    });
+    return { ...target, platform, navigating: true };
+  }
+  const url = target.post_url;
+  if (!browserMediaRevisitUrlOk(platform, url)) {
+    await sendBrowserMediaRevisitResult(platform, claim, {
+      type: "browserMediaRevisitResult",
+      platform,
+      content_id: target.content_id,
+      claim_attempt: target.attempts ?? null,
+      status: "unavailable",
+      reason: "missing_revisit_url",
+      username: target.username || owner || null,
+    });
+    return { ...target, platform, navigating: true };
+  }
+  const now = Date.now();
+  const state = {
+    ...claim,
+    url,
+    claimed_at: now,
+    navigation_started_at: now,
+    owner_heartbeat_at: now,
+  };
+  if (!(await saveBrowserMediaRevisitState(platform, state))) {
+    await sendBrowserMediaRevisitResult(platform, claim, {
+      type: "browserMediaRevisitResult",
+      platform,
+      content_id: target.content_id,
+      claim_attempt: target.attempts ?? null,
+      status: "deferred",
+      reason: "browser_storage_unavailable",
+      username: target.username || owner || null,
+    });
+    return null;
+  }
+  await armBrowserRevisitWatchdog("browser", platform, state);
+  if (location.href !== url) {
+    clog("info", `${platform.toUpperCase()} detail revisit queued for ${target.content_id}`, platform);
+    await sleep(jitter(900));
+    location.href = url;
+    return { ...state, navigating: true };
+  }
+  return state;
+}
+
+export async function finishBrowserMediaRevisit(platform, active, response, observed, username) {
+  if (!active || !active.content_id) return;
+  const upload = response && response.upload ? response.upload : {};
+  const attempted = Number(upload.attempted || 0);
+  const deferred = Number(upload.deferred || 0);
+  const accepted = Number(upload.accepted ?? upload.stored ?? 0);
+  const stored = Number(upload.stored ?? accepted ?? 0);
+  const allDeferred = observed > 0 && accepted === 0 && deferred > 0;
+  const status = allDeferred
+    ? "deferred"
+    : (observed > 0 && (!attempted || accepted > 0) ? "success" : (observed > 0 ? "failed" : "no_media"));
+  const reason = allDeferred
+    ? "deferred_upload_budget"
+    : (observed > 0
+      ? (attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested")
+      : "detail_page_no_media");
+  await sendBrowserMediaRevisitResult(platform, active, {
+    type: "browserMediaRevisitResult",
+    platform,
+    content_id: active.content_id,
+    claim_attempt: active.attempts ?? null,
+    status,
+    reason,
+    observed,
+    stored,
+    username: username || active.username || null,
+  });
+}
+
+export function markBrowserMediaRevisitItems(platform, sink, active) {
+  if (!active || !active.content_id || !sink || !Array.isArray(sink.items)) return;
+  const hasVideo = sink.items.some((it) =>
+    it && (String(it.content_type || "").toLowerCase() === "video" || it.browser_upload_only === true)
+  );
+  sink.items.forEach((it) => {
+    const isVideo = String(it && it.content_type || "").toLowerCase() === "video" || (it && it.browser_upload_only === true);
+    const isTarget = it && it.content_id && String(it.content_id) === String(active.content_id);
+    if (!hasVideo || isVideo || isTarget) {
+      it.browser_upload = true;
+    }
+    it.meta = {
+      ...(it.meta || {}),
+      revisit_content_id: active.content_id,
+      revisit_reason: active.reason || null,
+      revisit_platform: platform,
+    };
+  });
+}

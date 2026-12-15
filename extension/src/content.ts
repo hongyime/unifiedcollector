@@ -59,15 +59,24 @@ import {
   RETRYABLE_SEND_TIMEOUT_TYPES,
   SEND_TIMEOUT_MS_BY_TYPE,
   WALL_LOG_GAP_MS,
+  _xProfileHeaderCaptureHook,
+  armBrowserRevisitWatchdog,
   attemptRecoverablePageInteraction,
   autoScroll,
+  browserMediaRevisitKey,
+  browserMediaRevisitPageMatches,
+  browserMediaRevisitUrlOk,
+  browserRevisitTabId,
+  browserRevisitTabState,
   cappedHuman,
+  clearBrowserMediaRevisitState,
   clog,
   collectFollowHandlesFromDom,
   compactCount,
   compactSample,
   countValue,
   creatorExcludedByIntimateProfile,
+  currentBrowserMediaRevisit,
   currentPlatform,
   deadlineError,
   deepCollectMedia,
@@ -85,6 +94,7 @@ import {
   embeddedPostExceedsEngagementLimit,
   fetchJson,
   findRecoverablePageActionButton,
+  finishBrowserMediaRevisit,
   forcedRecoveryMode,
   hasExplicitVerifiedFlag,
   hasTikTokMerchantFlag,
@@ -98,13 +108,18 @@ import {
   inferCollectionSurface,
   jitter,
   makeSink,
+  markBrowserMediaRevisitItems,
+  maybeStartBrowserMediaRevisit,
   maybeSweepFollowGraph,
   objectCount,
   pageContentCounts,
   postEngagementExceedsLimit,
   recoverablePageActionIsSafe,
+  reportBrowserRecoveryProbe,
   reportRecoverablePageShell,
+  saveBrowserMediaRevisitState,
   send,
+  sendBrowserMediaRevisitResult,
   sendSideEffect,
   sendTimeoutMs,
   setPlatforms,
@@ -118,7 +133,10 @@ import {
   videoUrlsFromElement,
   visiblePageText,
   withDeadline,
+  withDirectVersion,
 } from "./content/shared.js";
+import { lemon8 } from "./content/lemon8.js";
+import { strava, stravaLoggedInOwner, nativeScrapeCycle, markStravaStreamAttempted, markStravaStreamSeen } from "./content/strava.js";
 
 (() => {
 const UC_CONTENT_VERSION = (() => {
@@ -1276,61 +1294,11 @@ function collectIgDetailDomMedia(sink, username, activeMediaRevisit = null) {
 // reliable wins. Open a profile or your "Following" feed and leave it.
 // ===========================================================================
 function tiktokRevisitKey() { return "uc_tiktok_revisit_active"; }
-async function browserRevisitTabId() {
-  const response = await send({ type: "getBrowserTabId" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
-  if (!response || response.tab_id == null) return null;
-  const tabId = response && Number(response.tab_id);
-  return Number.isInteger(tabId) && tabId >= 0 ? tabId : null;
-}
-async function browserRevisitTabState(tabId, platform, url) {
-  const id = Number(tabId);
-  if (!Number.isInteger(id) || id < 0) return null;
-  const response = await send({
-    type: "getBrowserRevisitTabState",
-    tab_id: id,
-    platform,
-    url,
-  }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
-  return response && response.ok ? response : null;
-}
-function browserMediaRevisitPageMatches(platform, actualUrl, targetUrl) {
-  try {
-    const actual = new URL(actualUrl);
-    const target = new URL(targetUrl);
-    if (actual.pathname.replace(/\/$/, "") !== target.pathname.replace(/\/$/, "")) return false;
-    const hosts = {
-      instagram: new Set(["instagram.com", "www.instagram.com"]),
-      threads: new Set(["threads.com", "www.threads.com", "threads.net", "www.threads.net"]),
-      tiktok: new Set(["tiktok.com", "www.tiktok.com"]),
-      x: new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com"]),
-      facebook: new Set(["facebook.com", "www.facebook.com", "m.facebook.com"]),
-      lemon8: new Set(["lemon8-app.com", "www.lemon8-app.com", "lemon8.com", "www.lemon8.com"]),
-    }[platform];
-    const hostOk = (hostname) => {
-      const host = hostname.toLowerCase();
-      if (hosts && hosts.has(host)) return true;
-      if (platform === "instagram") return host === "instagram.com" || host.endsWith(".instagram.com");
-      if (platform === "facebook") return host === "facebook.com" || host.endsWith(".facebook.com");
-      return false;
-    };
-    return hostOk(actual.hostname) && hostOk(target.hostname);
-  } catch (e) {
-    return false;
-  }
-}
+
+
+
 const BROWSER_REVISIT_RESULT_TIMEOUT_MS = 10 * 60 * 1000;
-async function armBrowserRevisitWatchdog(queue, platform, active) {
-  if (!active || !active.content_id) return;
-  await send({
-    type: "browserRevisitNavigationStarted",
-    queue,
-    platform,
-    content_id: active.content_id,
-    claim_attempt: active.attempts ?? null,
-    url: active.url || active.post_url || null,
-    navigation_started_at: active.navigation_started_at || active.claimed_at || Date.now(),
-  }, { retries: 1, timeoutMs: 8000 }).catch(() => null);
-}
+
 function currentTikTokRevisit() {
   try {
     const active = JSON.parse(localStorage.getItem(tiktokRevisitKey()) || "null");
@@ -1530,331 +1498,19 @@ async function tiktokReportPageHealth(status, reason, counts) {
 }
 
 const BROWSER_MEDIA_REVISIT_PLATFORMS = new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
-function browserMediaRevisitKey(platform) { return "uc_browser_media_revisit_active_" + platform; }
-async function currentBrowserMediaRevisit(platform) {
-  const key = browserMediaRevisitKey(platform);
-  try {
-    const stored = await chrome.storage.local.get([key]);
-    const active = stored && stored[key] ? stored[key] : null;
-    if (active && active.content_id && active.platform === platform) return active;
-    if (active) await chrome.storage.local.remove([key]).catch(() => {});
-  } catch (_) {}
-  try {
-    const legacy = JSON.parse(localStorage.getItem(key) || "null");
-    if (legacy && legacy.content_id && legacy.platform === platform) {
-      await chrome.storage.local.set({ [key]: legacy }).catch(() => {});
-      lsRemove(key);
-      return legacy;
-    }
-    lsRemove(key);
-  } catch (e) {
-    lsRemove(key);
-  }
-  return null;
-}
-async function saveBrowserMediaRevisitState(platform, value) {
-  const key = browserMediaRevisitKey(platform);
-  try {
-    await chrome.storage.local.set({ [key]: value });
-    lsRemove(key);
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-async function clearBrowserMediaRevisitState(platform) {
-  const key = browserMediaRevisitKey(platform);
-  try { await chrome.storage.local.remove([key]); } catch (_) {}
-  lsRemove(key);
-}
 
 
-async function reportBrowserRecoveryProbe(platform, username, meta = {}) {
-  if (!forcedRecoveryMode(platform)) return null;
-  send({
-    type: "ingest",
-    platform,
-    username: username || "unknown",
-    items: [],
-    record_empty: true,
-    probe_reason: "forced_recovery_started",
-    probe_meta: {
-      url: location.href,
-      content_counts: pageContentCounts(),
-      ...meta,
-    },
-  }, { timeoutMs: 8000 }).catch(() => null);
-  return null;
-}
-function browserMediaRevisitUrlOk(platform, url) {
-  if (!url || !/^https?:\/\//i.test(url)) return false;
-  try {
-    const u = new URL(url);
-    if (platform === "x") {
-      return /^(x|twitter)\.com$/i.test(u.hostname.replace(/^www\./, "")) &&
-        /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(u.pathname);
-    }
-    if (platform === "threads") {
-      return /^(threads\.com|threads\.net)$/i.test(u.hostname.replace(/^www\./, "")) &&
-        /^\/@[^/]+\/post\//.test(u.pathname);
-    }
-    if (platform === "instagram") {
-      return /(^|\.)instagram\.com$/i.test(u.hostname) &&
-        /^\/(?:p|reel|reels|tv|stories)\//.test(u.pathname);
-    }
-    if (platform === "tiktok") {
-      return /^(?:www\.)?tiktok\.com$/i.test(u.hostname) &&
-        /^\/@[^/]+\/(?:video|photo)\/\d+\/?$/i.test(u.pathname);
-    }
-    if (platform === "facebook") {
-      return /(^|\.)facebook\.com$/i.test(u.hostname) &&
-        (/\/(posts|photos|videos)\//.test(u.pathname) ||
-          /^\/(?:photo|permalink|story)\.php/i.test(u.pathname));
-    }
-    if (platform === "lemon8") {
-      return /lemon8/i.test(u.hostname) &&
-        (/\/@[^/]+/.test(u.pathname) || /\/\d{6,}/.test(u.pathname));
-    }
-  } catch (e) {}
-  return false;
-}
+
+
+
+
+
+
 const BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS = 120000;
-async function sendBrowserMediaRevisitResult(platform, active, result) {
-  if (!active || !active.content_id) return false;
-  const payload = result || active.result_pending || {
-    type: "browserMediaRevisitResult",
-    platform,
-    content_id: active.content_id,
-    claim_attempt: active.attempts ?? null,
-    status: "failed",
-    reason: "detail_result_missing",
-    username: active.username || null,
-  };
-  const response = await send(payload, { retries: 2, timeoutMs: 12000 }).catch(() => null);
-  if (response && response.ok) {
-    await clearBrowserMediaRevisitState(platform);
-    return true;
-  }
-  await saveBrowserMediaRevisitState(platform, {
-    ...active,
-    platform,
-    result_pending: payload,
-  });
-  return false;
-}
-async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
-  if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
-  if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
-  const active = await currentBrowserMediaRevisit(platform);
-  if (active) {
-    if (active.result_pending) {
-      await sendBrowserMediaRevisitResult(platform, active);
-      return { ...active, navigating: true };
-    }
-    const activeUrl = active.url || active.post_url;
-    if (!browserMediaRevisitUrlOk(platform, activeUrl)) {
-      await sendBrowserMediaRevisitResult(platform, active, {
-        type: "browserMediaRevisitResult",
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        status: "unavailable",
-        reason: "missing_revisit_url",
-        username: active.username || owner || null,
-      });
-      return { ...active, navigating: true };
-    }
-    const tabId = await browserRevisitTabId();
-    if (tabId === null) return { ...active, navigating: true };
-    if (active.tab_id != null && Number(active.tab_id) !== tabId) {
-      const ownerTab = await browserRevisitTabState(active.tab_id, platform, activeUrl);
-      const heartbeat = Number(active.owner_heartbeat_at || active.navigation_started_at || active.claimed_at || 0);
-      const age = Date.now() - heartbeat;
-      const ownerAtTarget = Boolean(ownerTab && ownerTab.exists && ownerTab.at_target);
-      const timeout = ownerTab
-        ? (ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS)
-        : BROWSER_REVISIT_RESULT_TIMEOUT_MS;
-      const reason = ownerTab && ownerTab.exists === false
-        ? "detail_tab_closed"
-        : age > timeout
-          ? (ownerTab ? (ownerAtTarget ? "detail_result_timeout" : "detail_navigation_timeout") : "detail_tab_owner_unresponsive")
-          : null;
-      if (reason) {
-        await sendBrowserMediaRevisitResult(platform, active, {
-          type: "browserMediaRevisitResult",
-          platform,
-          content_id: active.content_id,
-          claim_attempt: active.attempts ?? null,
-          status: "failed",
-          reason,
-          username: active.username || owner || null,
-        });
-      }
-      return { ...active, navigating: true };
-    }
-    if (active.tab_id == null) {
-      if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
-        await sendBrowserMediaRevisitResult(platform, active, {
-          type: "browserMediaRevisitResult",
-          platform,
-          content_id: active.content_id,
-          claim_attempt: active.attempts ?? null,
-          status: "failed",
-          reason: "detail_tab_owner_missing",
-          username: active.username || owner || null,
-        });
-        return { ...active, navigating: true };
-      }
-      active.tab_id = tabId;
-    }
-    active.owner_heartbeat_at = Date.now();
-    if (!(await saveBrowserMediaRevisitState(platform, active))) {
-      await sendBrowserMediaRevisitResult(platform, active, {
-        type: "browserMediaRevisitResult",
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        status: "deferred",
-        reason: "browser_storage_unavailable",
-        username: active.username || owner || null,
-      });
-      return null;
-    }
-    await armBrowserRevisitWatchdog("browser", platform, active);
-    if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl) &&
-        Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS) {
-      await sendBrowserMediaRevisitResult(platform, active, {
-        type: "browserMediaRevisitResult",
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        status: "failed",
-        reason: "detail_navigation_timeout",
-        username: active.username || owner || null,
-      });
-      clog("warn", `${platform.toUpperCase()} detail navigation timed out for ${active.content_id}`, platform);
-      return { ...active, navigating: true };
-    }
-    if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
-      clog("info", `${platform.toUpperCase()} detail revisit resuming for ${active.content_id}`, platform);
-      await sleep(jitter(900));
-      location.href = activeUrl;
-      return { ...active, url: activeUrl, navigating: true };
-    }
-    return active;
-  }
-  if (!allowNew) return null;
-  const tabId = await browserRevisitTabId();
-  if (tabId === null) return null;
-  if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
-  const reply = await send(
-    { type: "getBrowserMediaRevisitTarget", platform, owner: owner || null },
-    { retries: 0, timeoutMs: 8000 }
-  ).catch(() => null);
-  const target = reply && reply.target;
-  if (!target || !target.content_id) return null;
-  const claim = { ...target, platform, tab_id: tabId };
-  if (platform === "instagram" && !consumeInstagramRevisitBudget()) {
-    await sendBrowserMediaRevisitResult(platform, claim, {
-      type: "browserMediaRevisitResult",
-      platform,
-      content_id: target.content_id,
-      claim_attempt: target.attempts ?? null,
-      status: "deferred",
-      reason: "instagram_revisit_budget_race",
-      username: target.username || owner || null,
-    });
-    return { ...target, platform, navigating: true };
-  }
-  const url = target.post_url;
-  if (!browserMediaRevisitUrlOk(platform, url)) {
-    await sendBrowserMediaRevisitResult(platform, claim, {
-      type: "browserMediaRevisitResult",
-      platform,
-      content_id: target.content_id,
-      claim_attempt: target.attempts ?? null,
-      status: "unavailable",
-      reason: "missing_revisit_url",
-      username: target.username || owner || null,
-    });
-    return { ...target, platform, navigating: true };
-  }
-  const now = Date.now();
-  const state = {
-    ...claim,
-    url,
-    claimed_at: now,
-    navigation_started_at: now,
-    owner_heartbeat_at: now,
-  };
-  if (!(await saveBrowserMediaRevisitState(platform, state))) {
-    await sendBrowserMediaRevisitResult(platform, claim, {
-      type: "browserMediaRevisitResult",
-      platform,
-      content_id: target.content_id,
-      claim_attempt: target.attempts ?? null,
-      status: "deferred",
-      reason: "browser_storage_unavailable",
-      username: target.username || owner || null,
-    });
-    return null;
-  }
-  await armBrowserRevisitWatchdog("browser", platform, state);
-  if (location.href !== url) {
-    clog("info", `${platform.toUpperCase()} detail revisit queued for ${target.content_id}`, platform);
-    await sleep(jitter(900));
-    location.href = url;
-    return { ...state, navigating: true };
-  }
-  return state;
-}
-async function finishBrowserMediaRevisit(platform, active, response, observed, username) {
-  if (!active || !active.content_id) return;
-  const upload = response && response.upload ? response.upload : {};
-  const attempted = Number(upload.attempted || 0);
-  const deferred = Number(upload.deferred || 0);
-  const accepted = Number(upload.accepted ?? upload.stored ?? 0);
-  const stored = Number(upload.stored ?? accepted ?? 0);
-  const allDeferred = observed > 0 && accepted === 0 && deferred > 0;
-  const status = allDeferred
-    ? "deferred"
-    : (observed > 0 && (!attempted || accepted > 0) ? "success" : (observed > 0 ? "failed" : "no_media"));
-  const reason = allDeferred
-    ? "deferred_upload_budget"
-    : (observed > 0
-      ? (attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested")
-      : "detail_page_no_media");
-  await sendBrowserMediaRevisitResult(platform, active, {
-    type: "browserMediaRevisitResult",
-    platform,
-    content_id: active.content_id,
-    claim_attempt: active.attempts ?? null,
-    status,
-    reason,
-    observed,
-    stored,
-    username: username || active.username || null,
-  });
-}
-function markBrowserMediaRevisitItems(platform, sink, active) {
-  if (!active || !active.content_id || !sink || !Array.isArray(sink.items)) return;
-  const hasVideo = sink.items.some((it) =>
-    it && (String(it.content_type || "").toLowerCase() === "video" || it.browser_upload_only === true)
-  );
-  sink.items.forEach((it) => {
-    const isVideo = String(it && it.content_type || "").toLowerCase() === "video" || (it && it.browser_upload_only === true);
-    const isTarget = it && it.content_id && String(it.content_id) === String(active.content_id);
-    if (!hasVideo || isVideo || isTarget) {
-      it.browser_upload = true;
-    }
-    it.meta = {
-      ...(it.meta || {}),
-      revisit_content_id: active.content_id,
-      revisit_reason: active.reason || null,
-      revisit_platform: platform,
-    };
-  });
-}
+
+
+
+
 // TikTok comments were never wired to a real source: item_list and the
 // rehydration state carry no comments, and the video page only calls
 // /api/comment/list/ when the comment panel is opened. Fetch that first page
@@ -2289,242 +1945,6 @@ const tiktok = {
     }
     if (activeRevisit) await finishTikTokRevisit(activeRevisit, response, sink.items.length, entity);
     return { targets: 1, saved: sink.items.length, discovered: 0 };
-  },
-};
-
-// ===========================================================================
-// Lemon8 — Next.js app: data lives in __NEXT_DATA__ + lazy-loaded into DOM.
-// Photo-first platform, so image URLs download cleanly server-side.
-// ===========================================================================
-function lemon8HandleFromHref(href) {
-  try {
-    const u = new URL(href || "", location.href);
-    const parts = u.pathname.split("/").filter(Boolean);
-    const reserved = new Set(["feed", "foryou", "fashion", "beauty", "food", "travel", "home", "topic", "search"]);
-    for (const part of parts) {
-      if (part.startsWith("@") && /^[A-Za-z0-9_.-]{2,64}$/.test(part.slice(1))) return part.slice(1);
-    }
-    if (parts[0] && !reserved.has(parts[0].toLowerCase()) && /^[A-Za-z0-9_.-]{2,64}$/.test(parts[0])) return parts[0];
-  } catch (e) {}
-  return "";
-}
-
-function lemon8NoteIdFromHref(href) {
-  try {
-    const u = new URL(href || "", location.href);
-    const m = u.pathname.match(/\/(\d{6,})(?:$|[/?#])/);
-    return m ? m[1] : "";
-  } catch (e) {
-    return "";
-  }
-}
-
-function lemon8TopicFromHref(href) {
-  try {
-    const u = new URL(href || "", location.href);
-    const parts = u.pathname.split("/").filter(Boolean);
-    if ((parts[0] || "").toLowerCase() !== "topic" || !parts[1]) return "";
-    const topic = decodeURIComponent(parts[1])
-      .trim()
-      .replace(/^#/, "")
-      .replace(/[^A-Za-z0-9_.-]/g, "_")
-      .slice(0, 80);
-    return topic ? "topic_" + topic : "topic";
-  } catch (e) {
-    return "";
-  }
-}
-
-function lemon8MediaUrl(u) {
-  if (!u || !/^https?:/i.test(u)) return false;
-  if (!/lemon8|byteimg|ibytedtos|muscdn|p16|p19|tos-/i.test(u)) return false;
-  if (/emoji|icon|logo|sprite|placeholder/i.test(u)) return false;
-  return true;
-}
-
-function lemon8CollectDomUsers() {
-  const byUser = new Map();
-  const add = (username, data = {}) => {
-    username = String(username || "").trim().replace(/^@/, "");
-    if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username)) return;
-    const prev = byUser.get(username) || { username };
-    byUser.set(username, {
-      ...prev,
-      display_name: prev.display_name || data.display_name || null,
-      profile_pic_url: prev.profile_pic_url || data.profile_pic_url || null,
-    });
-  };
-  document.querySelectorAll('a[href*="/@"]').forEach((a) => {
-    try {
-      const username = lemon8HandleFromHref(a.getAttribute("href") || a.href || "");
-      if (!username) return;
-      const text = (a.innerText || a.textContent || "").trim().split(/\n+/)
-        .map((s) => s.trim())
-        .find((s) => s && !s.startsWith("@") && s.length < 80);
-      const avatar = [...a.querySelectorAll("img")]
-        .map((im) => ({
-          im,
-          urls: imageUrlsFromElement(im).filter((u) => lemon8MediaUrl(u)),
-        }))
-        .find(({ im, urls }) => {
-          if (!urls.length) return false;
-          if (urls.some((u) => /avatar|profile/i.test(u))) return true;
-          try {
-            const w = im.naturalWidth || im.width || 0;
-            const h = im.naturalHeight || im.height || 0;
-            const r = im.getBoundingClientRect && im.getBoundingClientRect();
-            return (w && h && w <= 180 && h <= 180) ||
-              (r && r.width && r.height && r.width <= 96 && r.height <= 96);
-          } catch (e) {
-            return false;
-          }
-        });
-      const avatarUrl = avatar ? avatar.urls[0] : null;
-      add(username, { display_name: text || null, profile_pic_url: avatarUrl });
-    } catch (e) {}
-  });
-  return [...byUser.values()];
-}
-
-function lemon8CardForElement(el) {
-  try {
-    return el.closest('a[href*="/@"], article, [role="article"], [data-e2e], [data-testid]') || el.parentElement;
-  } catch (e) {
-    return el.parentElement;
-  }
-}
-
-function lemon8CollectDomMedia(sink, pageEntity) {
-  const addCandidate = (url, el, role = "dom_image", contentType = "photo") => {
-    if (!lemon8MediaUrl(url)) return;
-    if (contentType === "photo" && el && imageLooksTooSmall(el, 160)) return;
-    if (/avatar/i.test(url) && role !== "video_poster") return;
-    const card = lemon8CardForElement(el || document.body);
-    if (postEngagementExceedsLimit(card)) return;
-    const link = card && (card.matches && card.matches("a[href]") ? card : card.querySelector && card.querySelector('a[href*="/@"]'));
-    const href = link ? (link.getAttribute("href") || link.href || "") : "";
-    const author = lemon8HandleFromHref(href) || (/^(feed|foryou|fashion)$/i.test(pageEntity) ? "" : pageEntity);
-    const noteId = lemon8NoteIdFromHref(href);
-    let postUrl = null;
-    try { postUrl = href ? new URL(href, location.href).href : null; } catch (e) {}
-    let width = null, height = null;
-    try {
-      width = el.naturalWidth || el.videoWidth || el.clientWidth || null;
-      height = el.naturalHeight || el.videoHeight || el.clientHeight || null;
-    } catch (e) {}
-    sink.add({
-      content_id: ["lemon8", noteId || author || pageEntity || "feed", role, urlId(url)].filter(Boolean).join("_"),
-      content_type: contentType,
-      url,
-      entity_name: author || pageEntity || "feed",
-      kind: "post",
-      meta: {
-        source: "lemon8_dom",
-        lemon8_asset_role: role,
-        author_username: author || null,
-        note_id: noteId || null,
-        post_url: postUrl,
-        width,
-        height,
-      },
-    });
-  };
-
-  document.querySelectorAll("img").forEach((im) => {
-    imageUrlsFromElement(im).forEach((u) => addCandidate(u, im, "dom_image", "photo"));
-  });
-  document.querySelectorAll('[style*="background"]').forEach((el) => {
-    urlsFromCssValue(el.getAttribute("style") || "").forEach((u) => addCandidate(u, el, "css_background", "photo"));
-  });
-  document.querySelectorAll("video").forEach((v) => {
-    try { if (v.poster) addCandidate(v.poster, v, "video_poster", "photo"); } catch (e) {}
-    try {
-      const src = v.currentSrc || v.src;
-      if (src) addCandidate(src, v, "video", "video");
-    } catch (e) {}
-  });
-}
-
-const lemon8 = {
-  id: "lemon8", host: "www.lemon8-app.com", label: "Lemon8",
-  entity() {
-    const handle = lemon8HandleFromHref(location.href);
-    if (handle) return handle;
-    const topic = lemon8TopicFromHref(location.href);
-    if (topic) return topic;
-    const m = location.pathname.match(/\/([^/?#]+)/);
-    return m ? m[1] : "feed";
-  },
-  async runCycle() {
-    const entity = this.entity();
-    if (/^\/@[^/?#]+\/?$/.test(location.pathname || "")) {
-      const match = (document.body.innerText || "").match(/([\d.,]+\s*[KMB]?)\s+followers?/i);
-      const followers = match && compactCount(match[1]);
-      if (followers !== null && followers > INTIMATE_MAX_PROFILE_FOLLOWERS) {
-        clog("info", "skip Lemon8 profile " + entity + ": follower cap", "lemon8");
-        return { targets: 1, saved: 0, discovered: 0 };
-      }
-    }
-    const forcedRecovery = forcedRecoveryMode("lemon8");
-    const mediaRevisit = await maybeStartBrowserMediaRevisit("lemon8", entity);
-    if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
-    clog("info", `cycle start on ${entity}`, "lemon8");
-    const sink = makeSink();
-    await reportBrowserRecoveryProbe("lemon8", entity, { entity });
-    await autoScroll(forcedRecovery ? 4 : 18, 1400, forcedRecovery ? 900 : 1800, {
-      maxPauseMs: forcedRecovery ? 1500 : 3500,
-    });
-    const state = parseEmbeddedState(["__NEXT_DATA__"]);
-    const users = [];
-    if (state) {
-      deepCollectMedia(state, sink, entity, 0, "lemon8");
-      deepCollectUsers(state, users, 0, "lemon8");
-    }
-    lemon8CollectDomMedia(sink, entity);
-    lemon8CollectDomUsers().forEach((u) => users.push(u));
-    let uniqueUserCount = 0;
-    let uniqueUsers = [];
-    if (users.length) {
-      const seen = new Set();
-      uniqueUsers = users.filter((u) => {
-        const key = (u.username || u.user_id || "").toString().toLowerCase();
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      uniqueUserCount = uniqueUsers.length;
-    }
-    const activeMediaRevisit = await currentBrowserMediaRevisit("lemon8");
-    markBrowserMediaRevisitItems("lemon8", sink, activeMediaRevisit);
-    const ingestPayload = {
-      type: "ingest",
-      platform: "lemon8",
-      username: entity,
-      items: sink.items,
-      record_empty: true,
-      probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-      probe_meta: { users: uniqueUserCount },
-    };
-    const ingestResponse = forcedRecovery
-      ? (sendSideEffect(
-          ingestPayload,
-          "lemon8",
-          `Lemon8 ${entity} forced media write`,
-          { timeoutMs: 30000 }
-        ), null)
-      : await send(ingestPayload, { timeoutMs: 45000 });
-    if (activeMediaRevisit) {
-      await finishBrowserMediaRevisit("lemon8", activeMediaRevisit, ingestResponse, sink.items.length, entity);
-    }
-    if (uniqueUsers.length) {
-      const usersPayload = { type: "users", platform: "lemon8", context: "author", users: uniqueUsers };
-      if (forcedRecovery) {
-        sendSideEffect(usersPayload, "lemon8", "Lemon8 author write", { timeoutMs: 12000 });
-      } else {
-        await send(usersPayload, { timeoutMs: 25000 });
-      }
-    }
-    return { targets: 1, saved: sink.items.length, discovered: users.length };
   },
 };
 
@@ -3971,347 +3391,6 @@ const facebook = {
     return { targets: 1, saved, discovered: 0 };
   },
 };
-
-// ===========================================================================
-// Strava route capture driver
-// ===========================================================================
-// This never calls Strava stream APIs directly. It asks the local bridge for one
-// prioritized missing-route activity, opens the normal Strava activity page, and
-// lets inject.js passively capture Strava's own route-stream response.
-const STRAVA_ROUTE_NAV_MIN_MS = 4 * 60 * 1000;
-const STRAVA_ROUTE_NAV_MAX_WAIT_MS = 10 * 60 * 1000;
-const STRAVA_ROUTE_VISIT_TTL_MS = 6 * 60 * 60 * 1000;
-const STRAVA_STREAM_SEEN_TTL_MS = 10 * 60 * 1000;
-const STRAVA_STREAM_ATTEMPT_TTL_MS = 12 * 60 * 1000;
-
-function stravaActivityIdFromLocation() {
-  const m = location.pathname.match(/^\/activities\/(\d+)(?:[/?#]|$)/);
-  return m ? m[1] : "";
-}
-
-function stravaLoggedInOwner() {
-  const owner = ownerFromStoredOrDom("strava", () => {
-    const root = document.querySelector("header, nav, #global-header, .global-header");
-    if (!root) return "";
-    const links = Array.from(root.querySelectorAll('a[href^="/athletes/"]'));
-    for (const link of links) {
-      const href = String(link.getAttribute("href") || "");
-      const m = href.match(/^\/athletes\/(\d+)(?:[/?#]|$)/);
-      if (m) return m[1];
-    }
-    return "";
-  });
-  return owner || "extension";
-}
-
-async function stravaQueueNext(excludeId = "") {
-  const q = await send({
-    type: "getStravaRouteQueue",
-    limit: 2,
-    owner: stravaLoggedInOwner(),
-  }).catch(() => null);
-  if (!q || q.ok === false) return { queue: q, item: null };
-  const items = Array.isArray(q.items) ? q.items : [];
-  const item = items.find((it) => String(it.platform_activity_id || "") !== String(excludeId || "")) || null;
-  return { queue: q, item };
-}
-
-function stravaStreamSeenKey(activityId) {
-  return "uc_strava_stream_seen_" + String(activityId || "");
-}
-
-function stravaStreamAttemptKey(activityId) {
-  return "uc_strava_stream_attempt_" + String(activityId || "");
-}
-
-function markStravaStreamAttempted(activityId) {
-  if (!activityId) return;
-  lsSet(stravaStreamAttemptKey(activityId), String(Date.now()));
-}
-
-function markStravaStreamSeen(activityId) {
-  if (!activityId) return;
-  markStravaStreamAttempted(activityId);
-  lsSet(stravaStreamSeenKey(activityId), String(Date.now()));
-}
-
-function stravaStreamRecentlySeen(activityId) {
-  const seenAt = lsNum(stravaStreamSeenKey(activityId));
-  return seenAt && Date.now() - seenAt < STRAVA_STREAM_SEEN_TTL_MS;
-}
-
-function stravaStreamRecentlyAttempted(activityId) {
-  const attemptedAt = lsNum(stravaStreamAttemptKey(activityId));
-  return attemptedAt && Date.now() - attemptedAt < STRAVA_STREAM_ATTEMPT_TTL_MS;
-}
-
-function stravaStreamPointCount(streams) {
-  try {
-    if (Array.isArray(streams)) {
-      const row = streams.find((s) => s && (s.type === "latlng" || s.name === "latlng" || s.key === "latlng"));
-      return Array.isArray(row && row.data) ? row.data.length : 0;
-    }
-    const raw = streams && streams.latlng;
-    if (Array.isArray(raw)) return raw.length;
-    if (raw && Array.isArray(raw.data)) return raw.data.length;
-  } catch (e) {}
-  return 0;
-}
-
-async function captureStravaStreamsDirect(activityId) {
-  if (!activityId || stravaStreamRecentlySeen(activityId) || stravaStreamRecentlyAttempted(activityId)) return false;
-  const qs = [
-    "latlng", "time", "altitude", "distance", "heartrate",
-    "cadence", "watts", "velocity_smooth", "grade_smooth",
-  ].map((s) => "stream_types%5B%5D=" + encodeURIComponent(s)).join("&");
-  const requestUrl = `/activities/${encodeURIComponent(activityId)}/streams?${qs}`;
-  try {
-    const resp = await fetch(requestUrl, {
-      credentials: "include",
-      cache: "no-store",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-    });
-    if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-      markStravaStreamAttempted(activityId);
-      await send({
-        type: "strava_streams",
-        activity_id: activityId,
-        request_url: requestUrl,
-        http_status: resp.status,
-        owner: stravaLoggedInOwner(),
-        streams: {},
-        point_count: 0,
-      }).catch(() => {});
-      clog("warn", `activity ${activityId}: route stream HTTP ${resp.status}`, "strava");
-      return false;
-    }
-    const streams = await resp.json().catch(() => null);
-    const pointCount = stravaStreamPointCount(streams);
-    if (pointCount < 2) {
-      markStravaStreamAttempted(activityId);
-      await send({
-        type: "strava_streams",
-        activity_id: activityId,
-        request_url: requestUrl,
-        http_status: resp.status,
-        owner: stravaLoggedInOwner(),
-        streams: streams || {},
-        point_count: pointCount,
-      }).catch(() => {});
-      clog("warn", `activity ${activityId}: no route points in browser stream`, "strava");
-      return false;
-    }
-    markStravaStreamSeen(activityId);
-    await send({
-      type: "strava_streams",
-      activity_id: activityId,
-      request_url: requestUrl,
-      http_status: resp.status,
-      owner: stravaLoggedInOwner(),
-      streams,
-      point_count: pointCount,
-    });
-    clog("info", `activity ${activityId}: route ${pointCount} point(s) captured`, "strava");
-    return true;
-  } catch (e) {
-    markStravaStreamAttempted(activityId);
-    clog("warn", `activity ${activityId}: route stream fetch failed`, "strava");
-    return false;
-  }
-}
-
-const strava = {
-  id: "strava", host: "www.strava.com", label: "Strava",
-  async recordActivityPage(activityId) {
-    const key = "uc_strava_route_seen_" + activityId;
-    const last = lsNum(key);
-    if (Date.now() - last < STRAVA_ROUTE_VISIT_TTL_MS) return false;
-    lsSet(key, String(Date.now()));
-    await send({
-      type: "stravaRouteVisit",
-      activity_id: activityId,
-      url: location.href,
-      owner: stravaLoggedInOwner(),
-      status: "page_loaded",
-    }).catch(() => {});
-    return true;
-  },
-  nextAllowedAt() {
-    const nextAt = lsNum("uc_strava_route_next_at");
-    if (nextAt && nextAt - Date.now() > STRAVA_ROUTE_NAV_MAX_WAIT_MS) {
-      const capped = Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS);
-      lsSet("uc_strava_route_next_at", String(capped));
-      return capped;
-    }
-    return nextAt;
-  },
-  setNextAllowed() {
-    lsSet("uc_strava_route_next_at", String(Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS)));
-  },
-  async nudgeRouteMapIntoView() {
-    const selectors = [
-      '[data-testid*="map" i]',
-      '[class*="map" i]',
-      ".leaflet-container",
-      ".mapboxgl-map",
-      "#map",
-    ];
-    for (const sel of selectors) {
-      const node = document.querySelector(sel);
-      if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: "smooth", block: "center" });
-        await hsleep(1800);
-        return;
-      }
-    }
-    window.scrollBy({ top: Math.round(window.innerHeight * 0.8), behavior: "smooth" });
-    await hsleep(1800);
-  },
-  async runCycle() {
-    const activityId = stravaActivityIdFromLocation();
-    if (activityId) {
-      const recorded = await this.recordActivityPage(activityId);
-      if (recorded) clog("info", `activity ${activityId}: waiting for route stream`, "strava");
-      await this.nudgeRouteMapIntoView();
-      await hsleep(22000);
-      if (!stravaStreamRecentlySeen(activityId)) {
-        await captureStravaStreamsDirect(activityId);
-        await hsleep(2500);
-      }
-    }
-
-    const waitMs = this.nextAllowedAt() - Date.now();
-    if (waitMs > 0) {
-      clog("info", `route queue paused ${(waitMs / 60000).toFixed(1)}m before next activity`, "strava");
-      return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-    }
-
-    const { queue, item } = await stravaQueueNext(activityId);
-    if (!queue || queue.ok === false) {
-      clog("warn", "route queue unavailable", "strava");
-      return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-    }
-    if (queue.cooldown && queue.cooldown.active) {
-      const until = queue.cooldown.until ? new Date(queue.cooldown.until).toLocaleTimeString() : "later";
-      clog("warn", `route queue cooldown until ${until}`, "strava");
-      return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-    }
-    if (!item || !item.activity_url) {
-      clog("info", "route queue empty", "strava");
-      return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-    }
-
-    this.setNextAllowed();
-    await send({
-      type: "stravaRouteVisit",
-      activity_id: item.platform_activity_id,
-      activity_url: item.activity_url,
-      url: location.href,
-      owner: stravaLoggedInOwner(),
-      status: "navigate",
-    }).catch(() => {});
-    clog("info", `opening route candidate ${item.platform_activity_id} (${item.athlete_name || "unknown"})`, "strava");
-    await hsleep(2000);
-    location.href = item.activity_url;
-    return { targets: 1, saved: 0, discovered: 0 };
-  },
-};
-
-async function nativeScrapeCycle(platform) {
-  const stateResponse = await send({ type: "getNativeScrapeState", platform }, { retries: 1, timeoutMs: 10000 }).catch(() => null);
-  const state = stateResponse && stateResponse.target ? stateResponse.target : null;
-  let saved = 0;
-  let targets = 0;
-
-  if (state && Number.isInteger(Number(state.id))) {
-    const matches = nativePageMatchesTarget(platform, location.href, String(state.url || ""));
-    const items = matches ? extractNativePageItems(platform, document, location.href) : [];
-    const result = await send({
-      type: "nativeScrape",
-      platform,
-      target_id: Number(state.id),
-      page_url: location.href,
-      username: state.username || nativePageUsername(platform, location.href),
-      status: matches ? "success" : "unavailable",
-      items,
-    }, { retries: 1, timeoutMs: 30000 }).catch(() => null);
-    await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
-    if (result && result.ok) {
-      targets += items.length;
-      saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
-    }
-  } else {
-    const nextResponse = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12000 }).catch(() => null);
-    const target = nextResponse && nextResponse.target ? nextResponse.target : null;
-    if (!target || !target.target_url) {
-      const airbnbSeedPage = platform === "airbnb" && (
-        isAirbnbWishlistPage(location.href) || isAirbnbHomePage(location.href)
-      );
-      if (airbnbSeedPage) {
-        const wishlistPage = isAirbnbWishlistPage(location.href);
-        const captureKey = wishlistPage
-          ? "uc_airbnb_wishlist_last_capture_at"
-          : "uc_airbnb_homepage_last_capture_at";
-        const lastCaptureAt = lsNum(captureKey);
-        if (Date.now() - lastCaptureAt < 15 * 60 * 1000) {
-          return { targets, saved, discovered: 0 };
-        }
-        const items = extractNativePageItems(platform, document, location.href)
-          .filter((item) => item.type === "listing");
-        if (!items.length) return { targets, saved, discovered: 0 };
-        const result = await send({
-          type: "nativeScrape",
-          platform,
-          page_url: location.href,
-          status: "success",
-          items,
-        }, { retries: 1, timeoutMs: 30000 }).catch(() => null);
-        if (result && result.ok) {
-          lsSet(captureKey, String(Date.now()));
-          targets += items.length;
-          saved += Number((result.accepted || {}).listing || 0);
-          const source = wishlistPage ? "Wishlist" : "homepage";
-          clog("info", `Airbnb ${source} captured ${saved} listing candidate(s)`, "airbnb");
-        }
-        return { targets, saved, discovered: 0 };
-      }
-      // These platforms have separate queue-backed collectors. Never ingest an
-      // unclaimed home/recommendation page here: it bypasses follow-first
-      // priority and can silently turn the user's home feed into a broad crawl.
-      return { targets, saved, discovered: 0 };
-    }
-    if (nativePageMatchesTarget(platform, location.href, String(target.target_url))) {
-      const items = extractNativePageItems(platform, document, location.href);
-      const result = await send({
-        type: "nativeScrape",
-        platform,
-        target_id: Number(target.id),
-        page_url: location.href,
-        username: target.username || nativePageUsername(platform, location.href),
-        status: "success",
-        items,
-      }, { retries: 1, timeoutMs: 30000 }).catch(() => null);
-      await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
-      if (result && result.ok) {
-        targets += items.length;
-        saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
-      }
-    } else {
-      await hsleep(2500);
-      location.href = String(target.target_url);
-      return { targets: targets + 1, saved, discovered: 0 };
-    }
-  }
-
-  const nextResponse = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12000 }).catch(() => null);
-  const next = nextResponse && nextResponse.target ? nextResponse.target : null;
-  if (next && next.target_url && !nativePageMatchesTarget(platform, location.href, String(next.target_url))) {
-    await hsleep(2500);
-    location.href = String(next.target_url);
-    return { targets: targets + 1, saved, discovered: 0 };
-  }
-  return { targets, saved, discovered: 0 };
-}
 
 const pinterest = {
   id: "pinterest", host: "pinterest.com", label: "Pinterest",

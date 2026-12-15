@@ -186,416 +186,6 @@
     return "";
   }
 
-  // src/native_scrapers.ts
-  function cleanText(value, limit = 1e3) {
-    if (typeof value !== "string") return null;
-    const text = value.replace(/\s+/g, " ").trim();
-    return text ? text.slice(0, limit) : null;
-  }
-  function absoluteHttps(raw, pageUrl) {
-    if (!raw) return null;
-    try {
-      const url = new URL(raw, pageUrl);
-      return url.protocol === "https:" ? url.href.slice(0, 2048) : null;
-    } catch {
-      return null;
-    }
-  }
-  function stableId(prefix, value) {
-    let hash = 2166136261;
-    for (let i = 0; i < value.length; i += 1) {
-      hash ^= value.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return `${prefix}_${(hash >>> 0).toString(16)}`;
-  }
-  function visibleText(node, limit = 1200) {
-    if (!(node instanceof HTMLElement)) return null;
-    return cleanText(node.innerText || node.textContent || "", limit);
-  }
-  function hasExplicitVerifiedBadge(node) {
-    if (!node) return false;
-    const candidates = [node, ...Array.from(node.querySelectorAll("[aria-label],[title]"))];
-    return candidates.some((element) => [
-      element.getAttribute("aria-label") || "",
-      element.getAttribute("title") || ""
-    ].some((label) => /\bverified\b/i.test(label) && !/\bnot\s+verified\b/i.test(label)));
-  }
-  function pinterestUsername(pageUrl) {
-    try {
-      const first = new URL(pageUrl).pathname.split("/").filter(Boolean)[0] || "";
-      return /^(pin|search|ideas|_|categories|today|login|signup)$/i.test(first) ? null : cleanText(first, 100);
-    } catch {
-      return null;
-    }
-  }
-  function pinterestItems(doc, pageUrl) {
-    const username = pinterestUsername(pageUrl);
-    const boardParts = new URL(pageUrl).pathname.split("/").filter(Boolean);
-    const boardPage = boardParts.length === 2 && !(/* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "login", "signup"])).has(boardParts[0].toLowerCase()) && !(/* @__PURE__ */ new Set(["_created", "_saved"])).has(boardParts[1].toLowerCase());
-    const boardId = boardPage ? boardParts.slice(0, 2).join(":") : null;
-    if (username && boardParts.length === 1 && hasExplicitVerifiedBadge(
-      doc.querySelector('main header, [data-test-id*="profileHeader" i]')
-    )) return [];
-    const pins = [];
-    const seenPins = /* @__PURE__ */ new Set();
-    for (const anchor of Array.from(doc.querySelectorAll('a[href*="/pin/"]'))) {
-      const pinUrl = absoluteHttps(anchor.href, pageUrl);
-      if (!pinUrl || !/^(?:www\.)?pinterest\.com$/i.test(new URL(pinUrl).hostname)) continue;
-      const match = new URL(pinUrl).pathname.match(/\/pin\/([A-Za-z0-9_-]+)/i);
-      if (!match || seenPins.has(match[1])) continue;
-      seenPins.add(match[1]);
-      const card = anchor.closest(
-        '[data-test-id="pinWrapper"], [data-test-id="pin"], [role="listitem"], article'
-      ) || anchor.parentElement;
-      const image = card?.querySelector("img[src]") || null;
-      const destination = Array.from(card?.querySelectorAll("a[href^='http']") || []).map((link) => absoluteHttps(link.href, pageUrl)).find((url) => url && !/(^|\.)pinterest\.com$/i.test(new URL(url).hostname)) || null;
-      const boardLink = Array.from(card?.querySelectorAll("a[href]") || []).map((link) => absoluteHttps(link.href, pageUrl)).find((url) => {
-        if (!url) return false;
-        const parts = new URL(url).pathname.split("/").filter(Boolean);
-        const reserved2 = /* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "login", "signup"]);
-        return parts.length === 2 && !reserved2.has(parts[0].toLowerCase()) && !reserved2.has(parts[1].toLowerCase());
-      }) || null;
-      pins.push({
-        type: "pin",
-        id: match[1],
-        username,
-        url: pinUrl,
-        board_url: boardLink,
-        board_id: boardLink ? new URL(boardLink).pathname.split("/").filter(Boolean).slice(0, 2).join(":") : null,
-        title: cleanText(anchor.getAttribute("aria-label") || card?.querySelector("h1,h2,h3,[title]")?.textContent || image?.alt, 500),
-        description: visibleText(card, 800),
-        image_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
-        destination_url: destination,
-        author_is_verified: hasExplicitVerifiedBadge(card || null),
-        metadata: { page_path: new URL(pageUrl).pathname }
-      });
-      if (pins.length >= 40) break;
-    }
-    if (boardPage && pins.length < 40) {
-      const cards = Array.from(doc.querySelectorAll(
-        '[data-test-id*="pinWrapper" i], [data-test-id="pin"], [data-test-id*="pinRep" i], main article'
-      ));
-      for (const card of cards) {
-        const anchor = card.querySelector('a[href*="/pin/"]');
-        const pinUrl = absoluteHttps(anchor?.href, pageUrl);
-        const hrefId = pinUrl ? new URL(pinUrl).pathname.match(/\/pin\/([A-Za-z0-9_-]+)/i)?.[1] : null;
-        const image = card.querySelector("img[src]");
-        const imageUrl = absoluteHttps(image?.currentSrc || image?.src, pageUrl);
-        const title = cleanText(card.querySelector("h1,h2,h3,[title]")?.textContent || image?.alt, 500);
-        if (!imageUrl && !title) continue;
-        const id = card.getAttribute("data-pin-id") || card.getAttribute("data-id") || hrefId || stableId("pin", `${pageUrl}|${imageUrl || ""}|${title || ""}`);
-        if (seenPins.has(id)) continue;
-        seenPins.add(id);
-        const text = visibleText(card, 800);
-        pins.push({
-          type: "pin",
-          id,
-          username,
-          board_id: boardId,
-          board_url: pageUrl,
-          title: title && title.toLowerCase() !== "pin" ? title : null,
-          description: text && text.toLowerCase() !== "pin" ? text : null,
-          image_url: imageUrl,
-          destination_url: null,
-          url: pinUrl || pageUrl,
-          author_is_verified: hasExplicitVerifiedBadge(card),
-          metadata: { page_path: new URL(pageUrl).pathname, permalink_available: !!pinUrl }
-        });
-        if (pins.length >= 40) break;
-      }
-    }
-    const boards = [];
-    const seenBoards = /* @__PURE__ */ new Set();
-    const reserved = /* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "categories", "today", "login", "signup", "explore"]);
-    for (const anchor of Array.from(doc.querySelectorAll("a[href]"))) {
-      const href = absoluteHttps(anchor.href, pageUrl);
-      if (!href || !/(^|\.)pinterest\.com$/i.test(new URL(href).hostname)) continue;
-      const parts = new URL(href).pathname.split("/").filter(Boolean);
-      if (parts.length !== 2 || reserved.has(parts[0].toLowerCase()) || reserved.has(parts[1].toLowerCase())) continue;
-      const id = parts.map((part) => decodeURIComponent(part)).join(":");
-      if (seenBoards.has(id)) continue;
-      seenBoards.add(id);
-      const card = anchor.closest('[data-test-id*="board" i], [role="listitem"], article') || anchor;
-      const countMatch = (visibleText(card, 500) || "").match(/([\d,]+)\s+pins?\b/i);
-      boards.push({
-        type: "board",
-        id,
-        username: parts[0],
-        url: href,
-        title: cleanText(anchor.getAttribute("aria-label") || anchor.innerText || anchor.textContent, 500),
-        pin_count: countMatch ? Number(countMatch[1].replace(/,/g, "")) : null,
-        author_is_verified: hasExplicitVerifiedBadge(card),
-        metadata: { page_path: new URL(pageUrl).pathname }
-      });
-      if (boards.length >= 10) break;
-    }
-    return [...pins, ...boards].slice(0, 50);
-  }
-  function snapchatUsername(pageUrl) {
-    try {
-      const pathname = new URL(pageUrl).pathname;
-      const match = pathname.match(/^\/(?:add|profile)\/([^/]+)/i) || pathname.match(/^\/@([^/]+)/);
-      return match ? cleanText(decodeURIComponent(match[1]), 100) : null;
-    } catch {
-      return null;
-    }
-  }
-  function snapchatStoryItems(doc, pageUrl) {
-    const parsed = new URL(pageUrl);
-    if (!/^\/(?:add|profile)\//i.test(parsed.pathname) && !/^\/@[^/]+/.test(parsed.pathname) && !/^\/discover(?:\/|$)/i.test(parsed.pathname)) return [];
-    const username = snapchatUsername(pageUrl);
-    const nodes = Array.from(doc.querySelectorAll(
-      '[data-story-id], [data-testid*="story" i], a[href*="/story/"], a[href*="/p/"], [aria-label*="public story" i], button[aria-label*="Profile Picture" i], main [data-testid*="discover-card" i]'
-    ));
-    const stories = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const node of nodes) {
-      const card = node.closest('[data-testid*="story" i], [data-testid*="discover" i], article, [role="listitem"]') || node.parentElement || node;
-      const media = card.querySelector("video") || null;
-      const image = card.querySelector("img[src]") || null;
-      const storyAnchor = node instanceof HTMLAnchorElement && /\/(?:story|p)\//i.test(node.pathname) ? node : card.querySelector('a[href*="/story/"], a[href*="/p/"]');
-      const profileAnchor = card.querySelector('a[href*="/@"], a[href*="/add/"]');
-      const storyUrl = absoluteHttps(storyAnchor?.href, pageUrl) || absoluteHttps(profileAnchor?.href, pageUrl) || pageUrl;
-      const mediaUrl = absoluteHttps(media?.currentSrc, pageUrl) || absoluteHttps(media?.src, pageUrl) || absoluteHttps(media?.querySelector("source[src]")?.src, pageUrl) || absoluteHttps(image?.currentSrc || image?.src, pageUrl);
-      const cardText = visibleText(card, 500);
-      const title = cleanText(node.getAttribute("aria-label") || cardText, 500);
-      const linkedUsername = Array.from(card.querySelectorAll('a[href*="/@"], a[href*="/add/"]')).map((link) => snapchatUsername(link.href)).find((value) => value) || null;
-      const label = node.getAttribute("aria-label") || card.getAttribute("aria-label") || title || "";
-      const labelUsername = label.match(/Profile Picture\s+([A-Za-z0-9._-]+)/i)?.[1] || null;
-      const textUsername = (cardText || "").match(/^([A-Za-z0-9._-]{1,100})\s+\d+\s*(?:m|h|d|w)\s+ago\b/i)?.[1] || null;
-      const rawId = node.getAttribute("data-story-id") || node.getAttribute("data-item-id") || storyUrl.match(/\/(?:story|p)\/([^/?#]+)/i)?.[1] || "";
-      const storyUsername = username || linkedUsername || labelUsername || textUsername;
-      const canonicalStoryUrl = storyUrl === pageUrl && storyUsername ? `https://www.snapchat.com/@${encodeURIComponent(storyUsername)}` : storyUrl;
-      const mediaPath = mediaUrl ? new URL(mediaUrl).pathname : "";
-      const stableTitle = cleanText((title || "").replace(/\s+\d+\s*(?:m|h|d|w)\s+ago\s*$/i, ""), 500);
-      const id = cleanText(rawId, 200) || stableId("story", mediaPath ? `${storyUsername || "public"}|${mediaPath}` : `${storyUsername || "public"}|${canonicalStoryUrl}|${stableTitle || ""}`);
-      if (seen.has(id) || !mediaUrl && !title) continue;
-      seen.add(id);
-      const time = node.querySelector("time[datetime]")?.dateTime || null;
-      stories.push({
-        type: "story",
-        id,
-        username: storyUsername,
-        title,
-        url: canonicalStoryUrl,
-        media_url: mediaUrl,
-        thumbnail_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl) || absoluteHttps(media?.poster, pageUrl) || absoluteHttps(media?.querySelector("source[src]")?.src, pageUrl),
-        posted_at: time,
-        expires_at: null,
-        author_is_verified: hasExplicitVerifiedBadge(card),
-        metadata: { page_path: parsed.pathname, visible_public_story: true }
-      });
-      if (stories.length >= 25) break;
-    }
-    return stories;
-  }
-  function airbnbHostItem(doc, pageUrl, container, preferredAnchor) {
-    const anchor = preferredAnchor || (container instanceof HTMLAnchorElement && /\/users\/(?:show|profile)\//i.test(container.pathname) ? container : container.querySelector('a[href*="/users/show/"], a[href*="/users/profile/"]'));
-    const hostUrl = absoluteHttps(anchor?.href, pageUrl);
-    if (!hostUrl) return null;
-    const parsed = new URL(hostUrl);
-    const idMatch = parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i);
-    if (!idMatch) return null;
-    const hostId = decodeURIComponent(idMatch[1]);
-    const text = visibleText(container, 1500) || "";
-    const pageHeadings = Array.from(doc.querySelectorAll("h1,h2,h3"));
-    const hostHeadingIndex = pageHeadings.findIndex((heading) => /^meet your host$/i.test(cleanText(heading.textContent, 200) || ""));
-    const hostNameHeading = hostHeadingIndex >= 0 ? pageHeadings.slice(hostHeadingIndex + 1).find((heading) => cleanText(heading.textContent, 200)) : null;
-    const rating = text.match(/\b([0-5](?:\.\d{1,2})?)\s*(?:·|\()\s*[\d,]+\s+reviews?\b/i) || text.match(/\b([0-5](?:\.\d{1,2})?)\s+out of 5\b/i);
-    const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
-    const yearsHosting = text.match(/\b(\d{1,2}\s+years?\s+hosting)\b/i);
-    const image = anchor?.querySelector("img[src]") || null;
-    return {
-      type: "host",
-      id: hostId,
-      url: hostUrl,
-      display_name: cleanText(hostNameHeading?.textContent || anchor?.innerText || image?.alt, 300),
-      avatar_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
-      rating: rating ? Number(rating[1]) : null,
-      reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
-      host_since: yearsHosting ? yearsHosting[1] : null,
-      metadata: { page_path: new URL(pageUrl).pathname }
-    };
-  }
-  function isAirbnbWishlistPage(pageUrl) {
-    try {
-      const parsed = new URL(pageUrl);
-      return /(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(parsed.hostname) && /(?:^|\/)wishlists?(?:\/|$)/i.test(parsed.pathname);
-    } catch {
-      return false;
-    }
-  }
-  function isAirbnbHomePage(pageUrl) {
-    try {
-      const parsed = new URL(pageUrl);
-      return /(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(parsed.hostname) && (parsed.pathname === "/" || parsed.pathname === "");
-    } catch {
-      return false;
-    }
-  }
-  function airbnbListingItem(doc, pageUrl, anchor, card) {
-    const listingUrl = absoluteHttps(anchor.href, pageUrl);
-    if (!listingUrl || !/(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(new URL(listingUrl).hostname)) return null;
-    const match = new URL(listingUrl).pathname.match(/\/rooms\/(\d+)/i);
-    if (!match) return null;
-    const text = visibleText(card, 1800) || "";
-    const titleNode = card.querySelector("h1,h2,h3,[data-testid*='title' i]");
-    const image = card.querySelector("img[src]");
-    const rating = text.match(/\b([0-5](?:\.\d)?)\s*(?:·|\()\s*[\d,]+\s+reviews?\b/i) || text.match(/\bRated\s+([0-5](?:\.\d)?)/i);
-    const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
-    const bedrooms = text.match(/\b(\d+(?:\.\d+)?)\s+bedrooms?\b/i);
-    const bathrooms = text.match(/\b(\d+(?:\.\d+)?)\s+bathrooms?\b/i);
-    const guests = text.match(/\b(\d+)\s+guests?\b/i);
-    const host = airbnbHostItem(doc, pageUrl, card);
-    return {
-      type: "listing",
-      id: match[1],
-      url: listingUrl,
-      host_id: host?.id || null,
-      host_name: host?.display_name || null,
-      host_profile_url: host?.url || null,
-      title: cleanText(titleNode?.textContent || anchor.getAttribute("aria-label") || image?.alt, 500),
-      location: cleanText(card.querySelector('[data-testid*="location" i]')?.textContent || null, 500),
-      image_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
-      rating: rating ? Number(rating[1]) : null,
-      reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
-      property_type: null,
-      bedrooms: bedrooms ? Number(bedrooms[1]) : null,
-      bathrooms: bathrooms ? Number(bathrooms[1]) : null,
-      max_guests: guests ? Number(guests[1]) : null,
-      metadata: {
-        page_path: new URL(pageUrl).pathname,
-        ...isAirbnbWishlistPage(pageUrl) ? { collection_source: "airbnb_wishlist" } : {},
-        ...isAirbnbHomePage(pageUrl) ? { collection_source: "airbnb_homepage" } : {}
-      }
-    };
-  }
-  function airbnbCardVisibleInViewport(card) {
-    if (!(card instanceof HTMLElement)) return false;
-    const rect = card.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth) return false;
-    for (let current = card; current; current = current.parentElement) {
-      if (current.getAttribute("aria-hidden") === "true") return false;
-      const style = window.getComputedStyle(current);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || Number(style.opacity) === 0) return false;
-    }
-    return true;
-  }
-  function airbnbItems(doc, pageUrl) {
-    const parsed = new URL(pageUrl);
-    const output = [];
-    const seenListings = /* @__PURE__ */ new Set();
-    const roomId = parsed.pathname.match(/\/rooms\/(\d+)/i)?.[1];
-    if (roomId) {
-      const main = doc.querySelector("main") || doc.body;
-      const anchor = doc.querySelector(`a[href*="/rooms/${roomId}"]`) || document.createElement("a");
-      if (!anchor.href) anchor.href = pageUrl;
-      const item = airbnbListingItem(doc, pageUrl, anchor, main);
-      if (item) {
-        seenListings.add(String(item.id));
-        output.push(item);
-        const profileLink = Array.from(doc.querySelectorAll('a[href*="/users/show/"], a[href*="/users/profile/"]')).find((candidate) => /host full profile/i.test(candidate.getAttribute("aria-label") || candidate.innerText || "")) || null;
-        const hostContainer = profileLink?.closest("section") || profileLink?.parentElement?.parentElement || main;
-        const host = airbnbHostItem(doc, pageUrl, hostContainer, profileLink) || airbnbHostItem(doc, pageUrl, main);
-        if (host) output.push(host);
-      }
-    }
-    const wishlistPage = isAirbnbWishlistPage(pageUrl);
-    const homePage = isAirbnbHomePage(pageUrl);
-    if (/\/s\//i.test(parsed.pathname) || wishlistPage || homePage) {
-      const listingRoot = wishlistPage ? doc.querySelector("main") || doc.body : doc;
-      for (const anchor of Array.from(listingRoot.querySelectorAll('a[href*="/rooms/"]'))) {
-        const card = anchor.closest('[data-testid="card-container"], [data-testid*="listing-card" i], article, li') || anchor.parentElement || anchor;
-        if (homePage && !airbnbCardVisibleInViewport(card)) continue;
-        const item = airbnbListingItem(doc, pageUrl, anchor, card);
-        if (!item || seenListings.has(String(item.id))) continue;
-        seenListings.add(String(item.id));
-        output.push(item);
-        if (output.length >= 30) break;
-      }
-    }
-    if (/\/users\/(?:show|profile)\//i.test(parsed.pathname)) {
-      const main = doc.querySelector("main") || doc.body;
-      const id = parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i)?.[1];
-      if (id) {
-        const text = visibleText(main, 1500) || "";
-        const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
-        const rating = text.match(/\b([0-5](?:\.\d)?)\b[^\n]{0,50}\breviews?\b/i);
-        const image = main.querySelector("img[src]");
-        output.push({
-          type: "host",
-          id: decodeURIComponent(id),
-          url: pageUrl,
-          display_name: cleanText(main.querySelector("h1,h2")?.textContent, 300),
-          avatar_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
-          rating: rating ? Number(rating[1]) : null,
-          reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
-          host_since: null,
-          metadata: { page_path: parsed.pathname }
-        });
-      }
-    }
-    return output.slice(0, 30);
-  }
-  function extractNativePageItems(platform, doc, pageUrl) {
-    try {
-      if (platform === "pinterest") return pinterestItems(doc, pageUrl);
-      if (platform === "snapchat") return snapchatStoryItems(doc, pageUrl);
-      if (platform === "airbnb") return airbnbItems(doc, pageUrl);
-    } catch {
-      return [];
-    }
-    return [];
-  }
-  function nativePageMatchesTarget(platform, pageUrl, targetUrl) {
-    try {
-      const page = new URL(pageUrl);
-      const target = new URL(targetUrl);
-      if (platform === "airbnb") {
-        const pageId = page.pathname.match(/\/(rooms|users\/(?:show|profile))\/([^/?#]+)/i);
-        const targetId = target.pathname.match(/\/(rooms|users\/(?:show|profile))\/([^/?#]+)/i);
-        return Boolean(pageId && targetId && pageId[1].toLowerCase() === targetId[1].toLowerCase() && pageId[2] === targetId[2]);
-      }
-      if (platform === "snapchat") {
-        const identity = (pathname) => {
-          const match = pathname.match(/^\/(?:add|profile)\/([^/]+)/i) || pathname.match(/^\/@([^/]+)/);
-          return match ? `profile:${decodeURIComponent(match[1]).replace(/^@/, "").toLowerCase()}` : (pathname.replace(/\/+$/, "") || "/").toLowerCase();
-        };
-        const pageHost2 = page.hostname.toLowerCase().replace(/^www\./, "");
-        const targetHost2 = target.hostname.toLowerCase().replace(/^www\./, "");
-        return pageHost2 === targetHost2 && identity(page.pathname) === identity(target.pathname);
-      }
-      if (platform === "pinterest") {
-        const pageHost2 = page.hostname.toLowerCase().replace(/^www\./, "");
-        const targetHost2 = target.hostname.toLowerCase().replace(/^www\./, "");
-        const targetPath = target.pathname.replace(/\/+$/, "") || "/";
-        const pagePath = page.pathname.replace(/\/+$/, "") || "/";
-        const profileRedirect = pagePath.match(/^(\/[^/]+)\/(?:_created|_saved)$/i);
-        return pageHost2 === targetHost2 && (pagePath === targetPath || profileRedirect?.[1] === targetPath);
-      }
-      const pageHost = page.hostname.toLowerCase().replace(/^www\./, "");
-      const targetHost = target.hostname.toLowerCase().replace(/^www\./, "");
-      const cleanPath = (pathname) => pathname.replace(/\/+$/, "") || "/";
-      return pageHost === targetHost && cleanPath(page.pathname) === cleanPath(target.pathname);
-    } catch {
-      return false;
-    }
-  }
-  function nativePageUsername(platform, pageUrl) {
-    try {
-      const parsed = new URL(pageUrl);
-      if (platform === "pinterest") return pinterestUsername(pageUrl);
-      if (platform === "snapchat") return snapchatUsername(pageUrl);
-      if (platform === "airbnb") {
-        return parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i)?.[1] || null;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
   // src/shared/social_comments.ts
   var MAX_WALK_DEPTH = 64;
   function numOrNull(value) {
@@ -849,7 +439,7 @@
     }
     return raw || current && current.id || "unknown";
   }
-  function withDirectVersion2(payload) {
+  function withDirectVersion(payload) {
     return { ...payload, extension_version: UC_CONTENT_VERSION };
   }
   function directSendTimeoutMs(msg) {
@@ -858,7 +448,7 @@
   }
   function directHeartbeatPayload(msg, error, status) {
     const p = currentPlatform() || {};
-    return withDirectVersion2({
+    return withDirectVersion({
       platform: directPlatform(msg),
       label: msg.label || p.label || msg.platform || null,
       running: msg.running !== false,
@@ -891,7 +481,7 @@
     if (type === "pageHealth") {
       return {
         path: "/social/browser-heartbeat",
-        payload: withDirectVersion2({
+        payload: withDirectVersion({
           platform,
           label: msg.label || platform,
           running: true,
@@ -913,7 +503,7 @@
       if (!urlItems.length && !msg.record_empty) return null;
       return {
         path: "/social/ingest",
-        payload: withDirectVersion2({
+        payload: withDirectVersion({
           platform,
           username: msg.username,
           collection_surface: msg.collection_surface || inferCollectionSurface(msg),
@@ -957,7 +547,7 @@
       }]
     };
     if (!jsonRoutes[type]) return null;
-    return { path: jsonRoutes[type][0], payload: withDirectVersion2(jsonRoutes[type][1]) };
+    return { path: jsonRoutes[type][0], payload: withDirectVersion(jsonRoutes[type][1]) };
   }
   async function trySwFetchProxy(request) {
     try {
@@ -1727,6 +1317,1331 @@
     if (host === "twitter.com" || host.endsWith(".twitter.com")) return _platforms.find((p) => p.id === "x") || null;
     return _platforms.find((p) => [p.host, ...p.aliasHosts || []].filter(Boolean).some((candidate) => host === candidate || host.endsWith("." + candidate))) || null;
   }
+  async function browserRevisitTabId() {
+    const response = await send({ type: "getBrowserTabId" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
+    if (!response || response.tab_id == null) return null;
+    const tabId = response && Number(response.tab_id);
+    return Number.isInteger(tabId) && tabId >= 0 ? tabId : null;
+  }
+  async function browserRevisitTabState(tabId, platform, url) {
+    const id = Number(tabId);
+    if (!Number.isInteger(id) || id < 0) return null;
+    const response = await send({
+      type: "getBrowserRevisitTabState",
+      tab_id: id,
+      platform,
+      url
+    }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
+    return response && response.ok ? response : null;
+  }
+  function browserMediaRevisitPageMatches(platform, actualUrl, targetUrl) {
+    try {
+      const actual = new URL(actualUrl);
+      const target = new URL(targetUrl);
+      if (actual.pathname.replace(/\/$/, "") !== target.pathname.replace(/\/$/, "")) return false;
+      const hosts = {
+        instagram: /* @__PURE__ */ new Set(["instagram.com", "www.instagram.com"]),
+        threads: /* @__PURE__ */ new Set(["threads.com", "www.threads.com", "threads.net", "www.threads.net"]),
+        tiktok: /* @__PURE__ */ new Set(["tiktok.com", "www.tiktok.com"]),
+        x: /* @__PURE__ */ new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com"]),
+        facebook: /* @__PURE__ */ new Set(["facebook.com", "www.facebook.com", "m.facebook.com"]),
+        lemon8: /* @__PURE__ */ new Set(["lemon8-app.com", "www.lemon8-app.com", "lemon8.com", "www.lemon8.com"])
+      }[platform];
+      const hostOk = (hostname) => {
+        const host = hostname.toLowerCase();
+        if (hosts && hosts.has(host)) return true;
+        if (platform === "instagram") return host === "instagram.com" || host.endsWith(".instagram.com");
+        if (platform === "facebook") return host === "facebook.com" || host.endsWith(".facebook.com");
+        return false;
+      };
+      return hostOk(actual.hostname) && hostOk(target.hostname);
+    } catch (e) {
+      return false;
+    }
+  }
+  async function armBrowserRevisitWatchdog(queue, platform, active) {
+    if (!active || !active.content_id) return;
+    await send({
+      type: "browserRevisitNavigationStarted",
+      queue,
+      platform,
+      content_id: active.content_id,
+      claim_attempt: active.attempts ?? null,
+      url: active.url || active.post_url || null,
+      navigation_started_at: active.navigation_started_at || active.claimed_at || Date.now()
+    }, { retries: 1, timeoutMs: 8e3 }).catch(() => null);
+  }
+  function browserMediaRevisitKey(platform) {
+    return "uc_browser_media_revisit_active_" + platform;
+  }
+  async function currentBrowserMediaRevisit(platform) {
+    const key = browserMediaRevisitKey(platform);
+    try {
+      const stored = await chrome.storage.local.get([key]);
+      const active = stored && stored[key] ? stored[key] : null;
+      if (active && active.content_id && active.platform === platform) return active;
+      if (active) await chrome.storage.local.remove([key]).catch(() => {
+      });
+    } catch (_) {
+    }
+    try {
+      const legacy = JSON.parse(localStorage.getItem(key) || "null");
+      if (legacy && legacy.content_id && legacy.platform === platform) {
+        await chrome.storage.local.set({ [key]: legacy }).catch(() => {
+        });
+        lsRemove(key);
+        return legacy;
+      }
+      lsRemove(key);
+    } catch (e) {
+      lsRemove(key);
+    }
+    return null;
+  }
+  async function saveBrowserMediaRevisitState(platform, value) {
+    const key = browserMediaRevisitKey(platform);
+    try {
+      await chrome.storage.local.set({ [key]: value });
+      lsRemove(key);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function clearBrowserMediaRevisitState(platform) {
+    const key = browserMediaRevisitKey(platform);
+    try {
+      await chrome.storage.local.remove([key]);
+    } catch (_) {
+    }
+    lsRemove(key);
+  }
+  async function reportBrowserRecoveryProbe(platform, username, meta = {}) {
+    if (!forcedRecoveryMode(platform)) return null;
+    send({
+      type: "ingest",
+      platform,
+      username: username || "unknown",
+      items: [],
+      record_empty: true,
+      probe_reason: "forced_recovery_started",
+      probe_meta: {
+        url: location.href,
+        content_counts: pageContentCounts(),
+        ...meta
+      }
+    }, { timeoutMs: 8e3 }).catch(() => null);
+    return null;
+  }
+  function browserMediaRevisitUrlOk(platform, url) {
+    if (!url || !/^https?:\/\//i.test(url)) return false;
+    try {
+      const u = new URL(url);
+      if (platform === "x") {
+        return /^(x|twitter)\.com$/i.test(u.hostname.replace(/^www\./, "")) && /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(u.pathname);
+      }
+      if (platform === "threads") {
+        return /^(threads\.com|threads\.net)$/i.test(u.hostname.replace(/^www\./, "")) && /^\/@[^/]+\/post\//.test(u.pathname);
+      }
+      if (platform === "instagram") {
+        return /(^|\.)instagram\.com$/i.test(u.hostname) && /^\/(?:p|reel|reels|tv|stories)\//.test(u.pathname);
+      }
+      if (platform === "tiktok") {
+        return /^(?:www\.)?tiktok\.com$/i.test(u.hostname) && /^\/@[^/]+\/(?:video|photo)\/\d+\/?$/i.test(u.pathname);
+      }
+      if (platform === "facebook") {
+        return /(^|\.)facebook\.com$/i.test(u.hostname) && (/\/(posts|photos|videos)\//.test(u.pathname) || /^\/(?:photo|permalink|story)\.php/i.test(u.pathname));
+      }
+      if (platform === "lemon8") {
+        return /lemon8/i.test(u.hostname) && (/\/@[^/]+/.test(u.pathname) || /\/\d{6,}/.test(u.pathname));
+      }
+    } catch (e) {
+    }
+    return false;
+  }
+  async function sendBrowserMediaRevisitResult(platform, active, result) {
+    if (!active || !active.content_id) return false;
+    const payload = result || active.result_pending || {
+      type: "browserMediaRevisitResult",
+      platform,
+      content_id: active.content_id,
+      claim_attempt: active.attempts ?? null,
+      status: "failed",
+      reason: "detail_result_missing",
+      username: active.username || null
+    };
+    const response = await send(payload, { retries: 2, timeoutMs: 12e3 }).catch(() => null);
+    if (response && response.ok) {
+      await clearBrowserMediaRevisitState(platform);
+      return true;
+    }
+    await saveBrowserMediaRevisitState(platform, {
+      ...active,
+      platform,
+      result_pending: payload
+    });
+    return false;
+  }
+  async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
+    if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
+    if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
+    const active = await currentBrowserMediaRevisit(platform);
+    if (active) {
+      if (active.result_pending) {
+        await sendBrowserMediaRevisitResult(platform, active);
+        return { ...active, navigating: true };
+      }
+      const activeUrl = active.url || active.post_url;
+      if (!browserMediaRevisitUrlOk(platform, activeUrl)) {
+        await sendBrowserMediaRevisitResult(platform, active, {
+          type: "browserMediaRevisitResult",
+          platform,
+          content_id: active.content_id,
+          claim_attempt: active.attempts ?? null,
+          status: "unavailable",
+          reason: "missing_revisit_url",
+          username: active.username || owner || null
+        });
+        return { ...active, navigating: true };
+      }
+      const tabId2 = await browserRevisitTabId();
+      if (tabId2 === null) return { ...active, navigating: true };
+      if (active.tab_id != null && Number(active.tab_id) !== tabId2) {
+        const ownerTab = await browserRevisitTabState(active.tab_id, platform, activeUrl);
+        const heartbeat = Number(active.owner_heartbeat_at || active.navigation_started_at || active.claimed_at || 0);
+        const age = Date.now() - heartbeat;
+        const ownerAtTarget = Boolean(ownerTab && ownerTab.exists && ownerTab.at_target);
+        const timeout = ownerTab ? ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS : BROWSER_REVISIT_RESULT_TIMEOUT_MS;
+        const reason = ownerTab && ownerTab.exists === false ? "detail_tab_closed" : age > timeout ? ownerTab ? ownerAtTarget ? "detail_result_timeout" : "detail_navigation_timeout" : "detail_tab_owner_unresponsive" : null;
+        if (reason) {
+          await sendBrowserMediaRevisitResult(platform, active, {
+            type: "browserMediaRevisitResult",
+            platform,
+            content_id: active.content_id,
+            claim_attempt: active.attempts ?? null,
+            status: "failed",
+            reason,
+            username: active.username || owner || null
+          });
+        }
+        return { ...active, navigating: true };
+      }
+      if (active.tab_id == null) {
+        if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
+          await sendBrowserMediaRevisitResult(platform, active, {
+            type: "browserMediaRevisitResult",
+            platform,
+            content_id: active.content_id,
+            claim_attempt: active.attempts ?? null,
+            status: "failed",
+            reason: "detail_tab_owner_missing",
+            username: active.username || owner || null
+          });
+          return { ...active, navigating: true };
+        }
+        active.tab_id = tabId2;
+      }
+      active.owner_heartbeat_at = Date.now();
+      if (!await saveBrowserMediaRevisitState(platform, active)) {
+        await sendBrowserMediaRevisitResult(platform, active, {
+          type: "browserMediaRevisitResult",
+          platform,
+          content_id: active.content_id,
+          claim_attempt: active.attempts ?? null,
+          status: "deferred",
+          reason: "browser_storage_unavailable",
+          username: active.username || owner || null
+        });
+        return null;
+      }
+      await armBrowserRevisitWatchdog("browser", platform, active);
+      if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl) && Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS) {
+        await sendBrowserMediaRevisitResult(platform, active, {
+          type: "browserMediaRevisitResult",
+          platform,
+          content_id: active.content_id,
+          claim_attempt: active.attempts ?? null,
+          status: "failed",
+          reason: "detail_navigation_timeout",
+          username: active.username || owner || null
+        });
+        clog("warn", `${platform.toUpperCase()} detail navigation timed out for ${active.content_id}`, platform);
+        return { ...active, navigating: true };
+      }
+      if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
+        clog("info", `${platform.toUpperCase()} detail revisit resuming for ${active.content_id}`, platform);
+        await sleep(jitter(900));
+        location.href = activeUrl;
+        return { ...active, url: activeUrl, navigating: true };
+      }
+      return active;
+    }
+    if (!allowNew) return null;
+    const tabId = await browserRevisitTabId();
+    if (tabId === null) return null;
+    if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
+    const reply = await send(
+      { type: "getBrowserMediaRevisitTarget", platform, owner: owner || null },
+      { retries: 0, timeoutMs: 8e3 }
+    ).catch(() => null);
+    const target = reply && reply.target;
+    if (!target || !target.content_id) return null;
+    const claim = { ...target, platform, tab_id: tabId };
+    if (platform === "instagram" && !consumeInstagramRevisitBudget()) {
+      await sendBrowserMediaRevisitResult(platform, claim, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: target.content_id,
+        claim_attempt: target.attempts ?? null,
+        status: "deferred",
+        reason: "instagram_revisit_budget_race",
+        username: target.username || owner || null
+      });
+      return { ...target, platform, navigating: true };
+    }
+    const url = target.post_url;
+    if (!browserMediaRevisitUrlOk(platform, url)) {
+      await sendBrowserMediaRevisitResult(platform, claim, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: target.content_id,
+        claim_attempt: target.attempts ?? null,
+        status: "unavailable",
+        reason: "missing_revisit_url",
+        username: target.username || owner || null
+      });
+      return { ...target, platform, navigating: true };
+    }
+    const now = Date.now();
+    const state = {
+      ...claim,
+      url,
+      claimed_at: now,
+      navigation_started_at: now,
+      owner_heartbeat_at: now
+    };
+    if (!await saveBrowserMediaRevisitState(platform, state)) {
+      await sendBrowserMediaRevisitResult(platform, claim, {
+        type: "browserMediaRevisitResult",
+        platform,
+        content_id: target.content_id,
+        claim_attempt: target.attempts ?? null,
+        status: "deferred",
+        reason: "browser_storage_unavailable",
+        username: target.username || owner || null
+      });
+      return null;
+    }
+    await armBrowserRevisitWatchdog("browser", platform, state);
+    if (location.href !== url) {
+      clog("info", `${platform.toUpperCase()} detail revisit queued for ${target.content_id}`, platform);
+      await sleep(jitter(900));
+      location.href = url;
+      return { ...state, navigating: true };
+    }
+    return state;
+  }
+  async function finishBrowserMediaRevisit(platform, active, response, observed, username) {
+    if (!active || !active.content_id) return;
+    const upload = response && response.upload ? response.upload : {};
+    const attempted = Number(upload.attempted || 0);
+    const deferred = Number(upload.deferred || 0);
+    const accepted = Number(upload.accepted ?? upload.stored ?? 0);
+    const stored = Number(upload.stored ?? accepted ?? 0);
+    const allDeferred = observed > 0 && accepted === 0 && deferred > 0;
+    const status = allDeferred ? "deferred" : observed > 0 && (!attempted || accepted > 0) ? "success" : observed > 0 ? "failed" : "no_media";
+    const reason = allDeferred ? "deferred_upload_budget" : observed > 0 ? attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested" : "detail_page_no_media";
+    await sendBrowserMediaRevisitResult(platform, active, {
+      type: "browserMediaRevisitResult",
+      platform,
+      content_id: active.content_id,
+      claim_attempt: active.attempts ?? null,
+      status,
+      reason,
+      observed,
+      stored,
+      username: username || active.username || null
+    });
+  }
+  function markBrowserMediaRevisitItems(platform, sink, active) {
+    if (!active || !active.content_id || !sink || !Array.isArray(sink.items)) return;
+    const hasVideo = sink.items.some(
+      (it) => it && (String(it.content_type || "").toLowerCase() === "video" || it.browser_upload_only === true)
+    );
+    sink.items.forEach((it) => {
+      const isVideo = String(it && it.content_type || "").toLowerCase() === "video" || it && it.browser_upload_only === true;
+      const isTarget = it && it.content_id && String(it.content_id) === String(active.content_id);
+      if (!hasVideo || isVideo || isTarget) {
+        it.browser_upload = true;
+      }
+      it.meta = {
+        ...it.meta || {},
+        revisit_content_id: active.content_id,
+        revisit_reason: active.reason || null,
+        revisit_platform: platform
+      };
+    });
+  }
+
+  // src/content/lemon8.ts
+  function lemon8HandleFromHref(href) {
+    try {
+      const u = new URL(href || "", location.href);
+      const parts = u.pathname.split("/").filter(Boolean);
+      const reserved = /* @__PURE__ */ new Set(["feed", "foryou", "fashion", "beauty", "food", "travel", "home", "topic", "search"]);
+      for (const part of parts) {
+        if (part.startsWith("@") && /^[A-Za-z0-9_.-]{2,64}$/.test(part.slice(1))) return part.slice(1);
+      }
+      if (parts[0] && !reserved.has(parts[0].toLowerCase()) && /^[A-Za-z0-9_.-]{2,64}$/.test(parts[0])) return parts[0];
+    } catch (e) {
+    }
+    return "";
+  }
+  function lemon8NoteIdFromHref(href) {
+    try {
+      const u = new URL(href || "", location.href);
+      const m = u.pathname.match(/\/(\d{6,})(?:$|[/?#])/);
+      return m ? m[1] : "";
+    } catch (e) {
+      return "";
+    }
+  }
+  function lemon8TopicFromHref(href) {
+    try {
+      const u = new URL(href || "", location.href);
+      const parts = u.pathname.split("/").filter(Boolean);
+      if ((parts[0] || "").toLowerCase() !== "topic" || !parts[1]) return "";
+      const topic = decodeURIComponent(parts[1]).trim().replace(/^#/, "").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80);
+      return topic ? "topic_" + topic : "topic";
+    } catch (e) {
+      return "";
+    }
+  }
+  function lemon8MediaUrl(u) {
+    if (!u || !/^https?:/i.test(u)) return false;
+    if (!/lemon8|byteimg|ibytedtos|muscdn|p16|p19|tos-/i.test(u)) return false;
+    if (/emoji|icon|logo|sprite|placeholder/i.test(u)) return false;
+    return true;
+  }
+  function lemon8CollectDomUsers() {
+    const byUser = /* @__PURE__ */ new Map();
+    const add = (username, data = {}) => {
+      username = String(username || "").trim().replace(/^@/, "");
+      if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username)) return;
+      const prev = byUser.get(username) || { username };
+      byUser.set(username, {
+        ...prev,
+        display_name: prev.display_name || data.display_name || null,
+        profile_pic_url: prev.profile_pic_url || data.profile_pic_url || null
+      });
+    };
+    document.querySelectorAll('a[href*="/@"]').forEach((a) => {
+      try {
+        const username = lemon8HandleFromHref(a.getAttribute("href") || a.href || "");
+        if (!username) return;
+        const text = (a.innerText || a.textContent || "").trim().split(/\n+/).map((s) => s.trim()).find((s) => s && !s.startsWith("@") && s.length < 80);
+        const avatar = [...a.querySelectorAll("img")].map((im) => ({
+          im,
+          urls: imageUrlsFromElement(im).filter((u) => lemon8MediaUrl(u))
+        })).find(({ im, urls }) => {
+          if (!urls.length) return false;
+          if (urls.some((u) => /avatar|profile/i.test(u))) return true;
+          try {
+            const w = im.naturalWidth || im.width || 0;
+            const h = im.naturalHeight || im.height || 0;
+            const r = im.getBoundingClientRect && im.getBoundingClientRect();
+            return w && h && w <= 180 && h <= 180 || r && r.width && r.height && r.width <= 96 && r.height <= 96;
+          } catch (e) {
+            return false;
+          }
+        });
+        const avatarUrl = avatar ? avatar.urls[0] : null;
+        add(username, { display_name: text || null, profile_pic_url: avatarUrl });
+      } catch (e) {
+      }
+    });
+    return [...byUser.values()];
+  }
+  function lemon8CardForElement(el) {
+    try {
+      return el.closest('a[href*="/@"], article, [role="article"], [data-e2e], [data-testid]') || el.parentElement;
+    } catch (e) {
+      return el.parentElement;
+    }
+  }
+  function lemon8CollectDomMedia(sink, pageEntity) {
+    const addCandidate = (url, el, role = "dom_image", contentType = "photo") => {
+      if (!lemon8MediaUrl(url)) return;
+      if (contentType === "photo" && el && imageLooksTooSmall(el, 160)) return;
+      if (/avatar/i.test(url) && role !== "video_poster") return;
+      const card = lemon8CardForElement(el || document.body);
+      if (postEngagementExceedsLimit(card)) return;
+      const link = card && (card.matches && card.matches("a[href]") ? card : card.querySelector && card.querySelector('a[href*="/@"]'));
+      const href = link ? link.getAttribute("href") || link.href || "" : "";
+      const author = lemon8HandleFromHref(href) || (/^(feed|foryou|fashion)$/i.test(pageEntity) ? "" : pageEntity);
+      const noteId = lemon8NoteIdFromHref(href);
+      let postUrl = null;
+      try {
+        postUrl = href ? new URL(href, location.href).href : null;
+      } catch (e) {
+      }
+      let width = null, height = null;
+      try {
+        width = el.naturalWidth || el.videoWidth || el.clientWidth || null;
+        height = el.naturalHeight || el.videoHeight || el.clientHeight || null;
+      } catch (e) {
+      }
+      sink.add({
+        content_id: ["lemon8", noteId || author || pageEntity || "feed", role, urlId(url)].filter(Boolean).join("_"),
+        content_type: contentType,
+        url,
+        entity_name: author || pageEntity || "feed",
+        kind: "post",
+        meta: {
+          source: "lemon8_dom",
+          lemon8_asset_role: role,
+          author_username: author || null,
+          note_id: noteId || null,
+          post_url: postUrl,
+          width,
+          height
+        }
+      });
+    };
+    document.querySelectorAll("img").forEach((im) => {
+      imageUrlsFromElement(im).forEach((u) => addCandidate(u, im, "dom_image", "photo"));
+    });
+    document.querySelectorAll('[style*="background"]').forEach((el) => {
+      urlsFromCssValue(el.getAttribute("style") || "").forEach((u) => addCandidate(u, el, "css_background", "photo"));
+    });
+    document.querySelectorAll("video").forEach((v) => {
+      try {
+        if (v.poster) addCandidate(v.poster, v, "video_poster", "photo");
+      } catch (e) {
+      }
+      try {
+        const src = v.currentSrc || v.src;
+        if (src) addCandidate(src, v, "video", "video");
+      } catch (e) {
+      }
+    });
+  }
+  var lemon8 = {
+    id: "lemon8",
+    host: "www.lemon8-app.com",
+    label: "Lemon8",
+    entity() {
+      const handle = lemon8HandleFromHref(location.href);
+      if (handle) return handle;
+      const topic = lemon8TopicFromHref(location.href);
+      if (topic) return topic;
+      const m = location.pathname.match(/\/([^/?#]+)/);
+      return m ? m[1] : "feed";
+    },
+    async runCycle() {
+      const entity = this.entity();
+      if (/^\/@[^/?#]+\/?$/.test(location.pathname || "")) {
+        const match = (document.body.innerText || "").match(/([\d.,]+\s*[KMB]?)\s+followers?/i);
+        const followers = match && compactCount(match[1]);
+        if (followers !== null && followers > INTIMATE_MAX_PROFILE_FOLLOWERS) {
+          clog("info", "skip Lemon8 profile " + entity + ": follower cap", "lemon8");
+          return { targets: 1, saved: 0, discovered: 0 };
+        }
+      }
+      const forcedRecovery = forcedRecoveryMode("lemon8");
+      const mediaRevisit = await maybeStartBrowserMediaRevisit("lemon8", entity);
+      if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
+      clog("info", `cycle start on ${entity}`, "lemon8");
+      const sink = makeSink();
+      await reportBrowserRecoveryProbe("lemon8", entity, { entity });
+      await autoScroll(forcedRecovery ? 4 : 18, 1400, forcedRecovery ? 900 : 1800, {
+        maxPauseMs: forcedRecovery ? 1500 : 3500
+      });
+      const state = parseEmbeddedState(["__NEXT_DATA__"]);
+      const users = [];
+      if (state) {
+        deepCollectMedia(state, sink, entity, 0, "lemon8");
+        deepCollectUsers(state, users, 0, "lemon8");
+      }
+      lemon8CollectDomMedia(sink, entity);
+      lemon8CollectDomUsers().forEach((u) => users.push(u));
+      let uniqueUserCount = 0;
+      let uniqueUsers = [];
+      if (users.length) {
+        const seen = /* @__PURE__ */ new Set();
+        uniqueUsers = users.filter((u) => {
+          const key = (u.username || u.user_id || "").toString().toLowerCase();
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        uniqueUserCount = uniqueUsers.length;
+      }
+      const activeMediaRevisit = await currentBrowserMediaRevisit("lemon8");
+      markBrowserMediaRevisitItems("lemon8", sink, activeMediaRevisit);
+      const ingestPayload = {
+        type: "ingest",
+        platform: "lemon8",
+        username: entity,
+        items: sink.items,
+        record_empty: true,
+        probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
+        probe_meta: { users: uniqueUserCount }
+      };
+      const ingestResponse = forcedRecovery ? (sendSideEffect(
+        ingestPayload,
+        "lemon8",
+        `Lemon8 ${entity} forced media write`,
+        { timeoutMs: 3e4 }
+      ), null) : await send(ingestPayload, { timeoutMs: 45e3 });
+      if (activeMediaRevisit) {
+        await finishBrowserMediaRevisit("lemon8", activeMediaRevisit, ingestResponse, sink.items.length, entity);
+      }
+      if (uniqueUsers.length) {
+        const usersPayload = { type: "users", platform: "lemon8", context: "author", users: uniqueUsers };
+        if (forcedRecovery) {
+          sendSideEffect(usersPayload, "lemon8", "Lemon8 author write", { timeoutMs: 12e3 });
+        } else {
+          await send(usersPayload, { timeoutMs: 25e3 });
+        }
+      }
+      return { targets: 1, saved: sink.items.length, discovered: users.length };
+    }
+  };
+
+  // src/native_scrapers.ts
+  function cleanText(value, limit = 1e3) {
+    if (typeof value !== "string") return null;
+    const text = value.replace(/\s+/g, " ").trim();
+    return text ? text.slice(0, limit) : null;
+  }
+  function absoluteHttps(raw, pageUrl) {
+    if (!raw) return null;
+    try {
+      const url = new URL(raw, pageUrl);
+      return url.protocol === "https:" ? url.href.slice(0, 2048) : null;
+    } catch {
+      return null;
+    }
+  }
+  function stableId(prefix, value) {
+    let hash = 2166136261;
+    for (let i = 0; i < value.length; i += 1) {
+      hash ^= value.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `${prefix}_${(hash >>> 0).toString(16)}`;
+  }
+  function visibleText(node, limit = 1200) {
+    if (!(node instanceof HTMLElement)) return null;
+    return cleanText(node.innerText || node.textContent || "", limit);
+  }
+  function hasExplicitVerifiedBadge(node) {
+    if (!node) return false;
+    const candidates = [node, ...Array.from(node.querySelectorAll("[aria-label],[title]"))];
+    return candidates.some((element) => [
+      element.getAttribute("aria-label") || "",
+      element.getAttribute("title") || ""
+    ].some((label) => /\bverified\b/i.test(label) && !/\bnot\s+verified\b/i.test(label)));
+  }
+  function pinterestUsername(pageUrl) {
+    try {
+      const first = new URL(pageUrl).pathname.split("/").filter(Boolean)[0] || "";
+      return /^(pin|search|ideas|_|categories|today|login|signup)$/i.test(first) ? null : cleanText(first, 100);
+    } catch {
+      return null;
+    }
+  }
+  function pinterestItems(doc, pageUrl) {
+    const username = pinterestUsername(pageUrl);
+    const boardParts = new URL(pageUrl).pathname.split("/").filter(Boolean);
+    const boardPage = boardParts.length === 2 && !(/* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "login", "signup"])).has(boardParts[0].toLowerCase()) && !(/* @__PURE__ */ new Set(["_created", "_saved"])).has(boardParts[1].toLowerCase());
+    const boardId = boardPage ? boardParts.slice(0, 2).join(":") : null;
+    if (username && boardParts.length === 1 && hasExplicitVerifiedBadge(
+      doc.querySelector('main header, [data-test-id*="profileHeader" i]')
+    )) return [];
+    const pins = [];
+    const seenPins = /* @__PURE__ */ new Set();
+    for (const anchor of Array.from(doc.querySelectorAll('a[href*="/pin/"]'))) {
+      const pinUrl = absoluteHttps(anchor.href, pageUrl);
+      if (!pinUrl || !/^(?:www\.)?pinterest\.com$/i.test(new URL(pinUrl).hostname)) continue;
+      const match = new URL(pinUrl).pathname.match(/\/pin\/([A-Za-z0-9_-]+)/i);
+      if (!match || seenPins.has(match[1])) continue;
+      seenPins.add(match[1]);
+      const card = anchor.closest(
+        '[data-test-id="pinWrapper"], [data-test-id="pin"], [role="listitem"], article'
+      ) || anchor.parentElement;
+      const image = card?.querySelector("img[src]") || null;
+      const destination = Array.from(card?.querySelectorAll("a[href^='http']") || []).map((link) => absoluteHttps(link.href, pageUrl)).find((url) => url && !/(^|\.)pinterest\.com$/i.test(new URL(url).hostname)) || null;
+      const boardLink = Array.from(card?.querySelectorAll("a[href]") || []).map((link) => absoluteHttps(link.href, pageUrl)).find((url) => {
+        if (!url) return false;
+        const parts = new URL(url).pathname.split("/").filter(Boolean);
+        const reserved2 = /* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "login", "signup"]);
+        return parts.length === 2 && !reserved2.has(parts[0].toLowerCase()) && !reserved2.has(parts[1].toLowerCase());
+      }) || null;
+      pins.push({
+        type: "pin",
+        id: match[1],
+        username,
+        url: pinUrl,
+        board_url: boardLink,
+        board_id: boardLink ? new URL(boardLink).pathname.split("/").filter(Boolean).slice(0, 2).join(":") : null,
+        title: cleanText(anchor.getAttribute("aria-label") || card?.querySelector("h1,h2,h3,[title]")?.textContent || image?.alt, 500),
+        description: visibleText(card, 800),
+        image_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
+        destination_url: destination,
+        author_is_verified: hasExplicitVerifiedBadge(card || null),
+        metadata: { page_path: new URL(pageUrl).pathname }
+      });
+      if (pins.length >= 40) break;
+    }
+    if (boardPage && pins.length < 40) {
+      const cards = Array.from(doc.querySelectorAll(
+        '[data-test-id*="pinWrapper" i], [data-test-id="pin"], [data-test-id*="pinRep" i], main article'
+      ));
+      for (const card of cards) {
+        const anchor = card.querySelector('a[href*="/pin/"]');
+        const pinUrl = absoluteHttps(anchor?.href, pageUrl);
+        const hrefId = pinUrl ? new URL(pinUrl).pathname.match(/\/pin\/([A-Za-z0-9_-]+)/i)?.[1] : null;
+        const image = card.querySelector("img[src]");
+        const imageUrl = absoluteHttps(image?.currentSrc || image?.src, pageUrl);
+        const title = cleanText(card.querySelector("h1,h2,h3,[title]")?.textContent || image?.alt, 500);
+        if (!imageUrl && !title) continue;
+        const id = card.getAttribute("data-pin-id") || card.getAttribute("data-id") || hrefId || stableId("pin", `${pageUrl}|${imageUrl || ""}|${title || ""}`);
+        if (seenPins.has(id)) continue;
+        seenPins.add(id);
+        const text = visibleText(card, 800);
+        pins.push({
+          type: "pin",
+          id,
+          username,
+          board_id: boardId,
+          board_url: pageUrl,
+          title: title && title.toLowerCase() !== "pin" ? title : null,
+          description: text && text.toLowerCase() !== "pin" ? text : null,
+          image_url: imageUrl,
+          destination_url: null,
+          url: pinUrl || pageUrl,
+          author_is_verified: hasExplicitVerifiedBadge(card),
+          metadata: { page_path: new URL(pageUrl).pathname, permalink_available: !!pinUrl }
+        });
+        if (pins.length >= 40) break;
+      }
+    }
+    const boards = [];
+    const seenBoards = /* @__PURE__ */ new Set();
+    const reserved = /* @__PURE__ */ new Set(["pin", "search", "ideas", "_", "_created", "_saved", "categories", "today", "login", "signup", "explore"]);
+    for (const anchor of Array.from(doc.querySelectorAll("a[href]"))) {
+      const href = absoluteHttps(anchor.href, pageUrl);
+      if (!href || !/(^|\.)pinterest\.com$/i.test(new URL(href).hostname)) continue;
+      const parts = new URL(href).pathname.split("/").filter(Boolean);
+      if (parts.length !== 2 || reserved.has(parts[0].toLowerCase()) || reserved.has(parts[1].toLowerCase())) continue;
+      const id = parts.map((part) => decodeURIComponent(part)).join(":");
+      if (seenBoards.has(id)) continue;
+      seenBoards.add(id);
+      const card = anchor.closest('[data-test-id*="board" i], [role="listitem"], article') || anchor;
+      const countMatch = (visibleText(card, 500) || "").match(/([\d,]+)\s+pins?\b/i);
+      boards.push({
+        type: "board",
+        id,
+        username: parts[0],
+        url: href,
+        title: cleanText(anchor.getAttribute("aria-label") || anchor.innerText || anchor.textContent, 500),
+        pin_count: countMatch ? Number(countMatch[1].replace(/,/g, "")) : null,
+        author_is_verified: hasExplicitVerifiedBadge(card),
+        metadata: { page_path: new URL(pageUrl).pathname }
+      });
+      if (boards.length >= 10) break;
+    }
+    return [...pins, ...boards].slice(0, 50);
+  }
+  function snapchatUsername(pageUrl) {
+    try {
+      const pathname = new URL(pageUrl).pathname;
+      const match = pathname.match(/^\/(?:add|profile)\/([^/]+)/i) || pathname.match(/^\/@([^/]+)/);
+      return match ? cleanText(decodeURIComponent(match[1]), 100) : null;
+    } catch {
+      return null;
+    }
+  }
+  function snapchatStoryItems(doc, pageUrl) {
+    const parsed = new URL(pageUrl);
+    if (!/^\/(?:add|profile)\//i.test(parsed.pathname) && !/^\/@[^/]+/.test(parsed.pathname) && !/^\/discover(?:\/|$)/i.test(parsed.pathname)) return [];
+    const username = snapchatUsername(pageUrl);
+    const nodes = Array.from(doc.querySelectorAll(
+      '[data-story-id], [data-testid*="story" i], a[href*="/story/"], a[href*="/p/"], [aria-label*="public story" i], button[aria-label*="Profile Picture" i], main [data-testid*="discover-card" i]'
+    ));
+    const stories = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const node of nodes) {
+      const card = node.closest('[data-testid*="story" i], [data-testid*="discover" i], article, [role="listitem"]') || node.parentElement || node;
+      const media = card.querySelector("video") || null;
+      const image = card.querySelector("img[src]") || null;
+      const storyAnchor = node instanceof HTMLAnchorElement && /\/(?:story|p)\//i.test(node.pathname) ? node : card.querySelector('a[href*="/story/"], a[href*="/p/"]');
+      const profileAnchor = card.querySelector('a[href*="/@"], a[href*="/add/"]');
+      const storyUrl = absoluteHttps(storyAnchor?.href, pageUrl) || absoluteHttps(profileAnchor?.href, pageUrl) || pageUrl;
+      const mediaUrl = absoluteHttps(media?.currentSrc, pageUrl) || absoluteHttps(media?.src, pageUrl) || absoluteHttps(media?.querySelector("source[src]")?.src, pageUrl) || absoluteHttps(image?.currentSrc || image?.src, pageUrl);
+      const cardText = visibleText(card, 500);
+      const title = cleanText(node.getAttribute("aria-label") || cardText, 500);
+      const linkedUsername = Array.from(card.querySelectorAll('a[href*="/@"], a[href*="/add/"]')).map((link) => snapchatUsername(link.href)).find((value) => value) || null;
+      const label = node.getAttribute("aria-label") || card.getAttribute("aria-label") || title || "";
+      const labelUsername = label.match(/Profile Picture\s+([A-Za-z0-9._-]+)/i)?.[1] || null;
+      const textUsername = (cardText || "").match(/^([A-Za-z0-9._-]{1,100})\s+\d+\s*(?:m|h|d|w)\s+ago\b/i)?.[1] || null;
+      const rawId = node.getAttribute("data-story-id") || node.getAttribute("data-item-id") || storyUrl.match(/\/(?:story|p)\/([^/?#]+)/i)?.[1] || "";
+      const storyUsername = username || linkedUsername || labelUsername || textUsername;
+      const canonicalStoryUrl = storyUrl === pageUrl && storyUsername ? `https://www.snapchat.com/@${encodeURIComponent(storyUsername)}` : storyUrl;
+      const mediaPath = mediaUrl ? new URL(mediaUrl).pathname : "";
+      const stableTitle = cleanText((title || "").replace(/\s+\d+\s*(?:m|h|d|w)\s+ago\s*$/i, ""), 500);
+      const id = cleanText(rawId, 200) || stableId("story", mediaPath ? `${storyUsername || "public"}|${mediaPath}` : `${storyUsername || "public"}|${canonicalStoryUrl}|${stableTitle || ""}`);
+      if (seen.has(id) || !mediaUrl && !title) continue;
+      seen.add(id);
+      const time = node.querySelector("time[datetime]")?.dateTime || null;
+      stories.push({
+        type: "story",
+        id,
+        username: storyUsername,
+        title,
+        url: canonicalStoryUrl,
+        media_url: mediaUrl,
+        thumbnail_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl) || absoluteHttps(media?.poster, pageUrl) || absoluteHttps(media?.querySelector("source[src]")?.src, pageUrl),
+        posted_at: time,
+        expires_at: null,
+        author_is_verified: hasExplicitVerifiedBadge(card),
+        metadata: { page_path: parsed.pathname, visible_public_story: true }
+      });
+      if (stories.length >= 25) break;
+    }
+    return stories;
+  }
+  function airbnbHostItem(doc, pageUrl, container, preferredAnchor) {
+    const anchor = preferredAnchor || (container instanceof HTMLAnchorElement && /\/users\/(?:show|profile)\//i.test(container.pathname) ? container : container.querySelector('a[href*="/users/show/"], a[href*="/users/profile/"]'));
+    const hostUrl = absoluteHttps(anchor?.href, pageUrl);
+    if (!hostUrl) return null;
+    const parsed = new URL(hostUrl);
+    const idMatch = parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i);
+    if (!idMatch) return null;
+    const hostId = decodeURIComponent(idMatch[1]);
+    const text = visibleText(container, 1500) || "";
+    const pageHeadings = Array.from(doc.querySelectorAll("h1,h2,h3"));
+    const hostHeadingIndex = pageHeadings.findIndex((heading) => /^meet your host$/i.test(cleanText(heading.textContent, 200) || ""));
+    const hostNameHeading = hostHeadingIndex >= 0 ? pageHeadings.slice(hostHeadingIndex + 1).find((heading) => cleanText(heading.textContent, 200)) : null;
+    const rating = text.match(/\b([0-5](?:\.\d{1,2})?)\s*(?:·|\()\s*[\d,]+\s+reviews?\b/i) || text.match(/\b([0-5](?:\.\d{1,2})?)\s+out of 5\b/i);
+    const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
+    const yearsHosting = text.match(/\b(\d{1,2}\s+years?\s+hosting)\b/i);
+    const image = anchor?.querySelector("img[src]") || null;
+    return {
+      type: "host",
+      id: hostId,
+      url: hostUrl,
+      display_name: cleanText(hostNameHeading?.textContent || anchor?.innerText || image?.alt, 300),
+      avatar_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
+      rating: rating ? Number(rating[1]) : null,
+      reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
+      host_since: yearsHosting ? yearsHosting[1] : null,
+      metadata: { page_path: new URL(pageUrl).pathname }
+    };
+  }
+  function isAirbnbWishlistPage(pageUrl) {
+    try {
+      const parsed = new URL(pageUrl);
+      return /(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(parsed.hostname) && /(?:^|\/)wishlists?(?:\/|$)/i.test(parsed.pathname);
+    } catch {
+      return false;
+    }
+  }
+  function isAirbnbHomePage(pageUrl) {
+    try {
+      const parsed = new URL(pageUrl);
+      return /(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(parsed.hostname) && (parsed.pathname === "/" || parsed.pathname === "");
+    } catch {
+      return false;
+    }
+  }
+  function airbnbListingItem(doc, pageUrl, anchor, card) {
+    const listingUrl = absoluteHttps(anchor.href, pageUrl);
+    if (!listingUrl || !/(^|\.)airbnb\.(com|com\.sg|co\.uk|co\.kr)$/i.test(new URL(listingUrl).hostname)) return null;
+    const match = new URL(listingUrl).pathname.match(/\/rooms\/(\d+)/i);
+    if (!match) return null;
+    const text = visibleText(card, 1800) || "";
+    const titleNode = card.querySelector("h1,h2,h3,[data-testid*='title' i]");
+    const image = card.querySelector("img[src]");
+    const rating = text.match(/\b([0-5](?:\.\d)?)\s*(?:·|\()\s*[\d,]+\s+reviews?\b/i) || text.match(/\bRated\s+([0-5](?:\.\d)?)/i);
+    const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
+    const bedrooms = text.match(/\b(\d+(?:\.\d+)?)\s+bedrooms?\b/i);
+    const bathrooms = text.match(/\b(\d+(?:\.\d+)?)\s+bathrooms?\b/i);
+    const guests = text.match(/\b(\d+)\s+guests?\b/i);
+    const host = airbnbHostItem(doc, pageUrl, card);
+    return {
+      type: "listing",
+      id: match[1],
+      url: listingUrl,
+      host_id: host?.id || null,
+      host_name: host?.display_name || null,
+      host_profile_url: host?.url || null,
+      title: cleanText(titleNode?.textContent || anchor.getAttribute("aria-label") || image?.alt, 500),
+      location: cleanText(card.querySelector('[data-testid*="location" i]')?.textContent || null, 500),
+      image_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
+      rating: rating ? Number(rating[1]) : null,
+      reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
+      property_type: null,
+      bedrooms: bedrooms ? Number(bedrooms[1]) : null,
+      bathrooms: bathrooms ? Number(bathrooms[1]) : null,
+      max_guests: guests ? Number(guests[1]) : null,
+      metadata: {
+        page_path: new URL(pageUrl).pathname,
+        ...isAirbnbWishlistPage(pageUrl) ? { collection_source: "airbnb_wishlist" } : {},
+        ...isAirbnbHomePage(pageUrl) ? { collection_source: "airbnb_homepage" } : {}
+      }
+    };
+  }
+  function airbnbCardVisibleInViewport(card) {
+    if (!(card instanceof HTMLElement)) return false;
+    const rect = card.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth) return false;
+    for (let current = card; current; current = current.parentElement) {
+      if (current.getAttribute("aria-hidden") === "true") return false;
+      const style = window.getComputedStyle(current);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  }
+  function airbnbItems(doc, pageUrl) {
+    const parsed = new URL(pageUrl);
+    const output = [];
+    const seenListings = /* @__PURE__ */ new Set();
+    const roomId = parsed.pathname.match(/\/rooms\/(\d+)/i)?.[1];
+    if (roomId) {
+      const main = doc.querySelector("main") || doc.body;
+      const anchor = doc.querySelector(`a[href*="/rooms/${roomId}"]`) || document.createElement("a");
+      if (!anchor.href) anchor.href = pageUrl;
+      const item = airbnbListingItem(doc, pageUrl, anchor, main);
+      if (item) {
+        seenListings.add(String(item.id));
+        output.push(item);
+        const profileLink = Array.from(doc.querySelectorAll('a[href*="/users/show/"], a[href*="/users/profile/"]')).find((candidate) => /host full profile/i.test(candidate.getAttribute("aria-label") || candidate.innerText || "")) || null;
+        const hostContainer = profileLink?.closest("section") || profileLink?.parentElement?.parentElement || main;
+        const host = airbnbHostItem(doc, pageUrl, hostContainer, profileLink) || airbnbHostItem(doc, pageUrl, main);
+        if (host) output.push(host);
+      }
+    }
+    const wishlistPage = isAirbnbWishlistPage(pageUrl);
+    const homePage = isAirbnbHomePage(pageUrl);
+    if (/\/s\//i.test(parsed.pathname) || wishlistPage || homePage) {
+      const listingRoot = wishlistPage ? doc.querySelector("main") || doc.body : doc;
+      for (const anchor of Array.from(listingRoot.querySelectorAll('a[href*="/rooms/"]'))) {
+        const card = anchor.closest('[data-testid="card-container"], [data-testid*="listing-card" i], article, li') || anchor.parentElement || anchor;
+        if (homePage && !airbnbCardVisibleInViewport(card)) continue;
+        const item = airbnbListingItem(doc, pageUrl, anchor, card);
+        if (!item || seenListings.has(String(item.id))) continue;
+        seenListings.add(String(item.id));
+        output.push(item);
+        if (output.length >= 30) break;
+      }
+    }
+    if (/\/users\/(?:show|profile)\//i.test(parsed.pathname)) {
+      const main = doc.querySelector("main") || doc.body;
+      const id = parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i)?.[1];
+      if (id) {
+        const text = visibleText(main, 1500) || "";
+        const reviews = text.match(/\b([\d,]+)\s+reviews?\b/i);
+        const rating = text.match(/\b([0-5](?:\.\d)?)\b[^\n]{0,50}\breviews?\b/i);
+        const image = main.querySelector("img[src]");
+        output.push({
+          type: "host",
+          id: decodeURIComponent(id),
+          url: pageUrl,
+          display_name: cleanText(main.querySelector("h1,h2")?.textContent, 300),
+          avatar_url: absoluteHttps(image?.currentSrc || image?.src, pageUrl),
+          rating: rating ? Number(rating[1]) : null,
+          reviews_count: reviews ? Number(reviews[1].replace(/,/g, "")) : null,
+          host_since: null,
+          metadata: { page_path: parsed.pathname }
+        });
+      }
+    }
+    return output.slice(0, 30);
+  }
+  function extractNativePageItems(platform, doc, pageUrl) {
+    try {
+      if (platform === "pinterest") return pinterestItems(doc, pageUrl);
+      if (platform === "snapchat") return snapchatStoryItems(doc, pageUrl);
+      if (platform === "airbnb") return airbnbItems(doc, pageUrl);
+    } catch {
+      return [];
+    }
+    return [];
+  }
+  function nativePageMatchesTarget(platform, pageUrl, targetUrl) {
+    try {
+      const page = new URL(pageUrl);
+      const target = new URL(targetUrl);
+      if (platform === "airbnb") {
+        const pageId = page.pathname.match(/\/(rooms|users\/(?:show|profile))\/([^/?#]+)/i);
+        const targetId = target.pathname.match(/\/(rooms|users\/(?:show|profile))\/([^/?#]+)/i);
+        return Boolean(pageId && targetId && pageId[1].toLowerCase() === targetId[1].toLowerCase() && pageId[2] === targetId[2]);
+      }
+      if (platform === "snapchat") {
+        const identity = (pathname) => {
+          const match = pathname.match(/^\/(?:add|profile)\/([^/]+)/i) || pathname.match(/^\/@([^/]+)/);
+          return match ? `profile:${decodeURIComponent(match[1]).replace(/^@/, "").toLowerCase()}` : (pathname.replace(/\/+$/, "") || "/").toLowerCase();
+        };
+        const pageHost2 = page.hostname.toLowerCase().replace(/^www\./, "");
+        const targetHost2 = target.hostname.toLowerCase().replace(/^www\./, "");
+        return pageHost2 === targetHost2 && identity(page.pathname) === identity(target.pathname);
+      }
+      if (platform === "pinterest") {
+        const pageHost2 = page.hostname.toLowerCase().replace(/^www\./, "");
+        const targetHost2 = target.hostname.toLowerCase().replace(/^www\./, "");
+        const targetPath = target.pathname.replace(/\/+$/, "") || "/";
+        const pagePath = page.pathname.replace(/\/+$/, "") || "/";
+        const profileRedirect = pagePath.match(/^(\/[^/]+)\/(?:_created|_saved)$/i);
+        return pageHost2 === targetHost2 && (pagePath === targetPath || profileRedirect?.[1] === targetPath);
+      }
+      const pageHost = page.hostname.toLowerCase().replace(/^www\./, "");
+      const targetHost = target.hostname.toLowerCase().replace(/^www\./, "");
+      const cleanPath = (pathname) => pathname.replace(/\/+$/, "") || "/";
+      return pageHost === targetHost && cleanPath(page.pathname) === cleanPath(target.pathname);
+    } catch {
+      return false;
+    }
+  }
+  function nativePageUsername(platform, pageUrl) {
+    try {
+      const parsed = new URL(pageUrl);
+      if (platform === "pinterest") return pinterestUsername(pageUrl);
+      if (platform === "snapchat") return snapchatUsername(pageUrl);
+      if (platform === "airbnb") {
+        return parsed.pathname.match(/\/users\/(?:show|profile)\/([^/?#]+)/i)?.[1] || null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  // src/content/strava.ts
+  var STRAVA_ROUTE_NAV_MIN_MS = 4 * 60 * 1e3;
+  var STRAVA_ROUTE_NAV_MAX_WAIT_MS = 10 * 60 * 1e3;
+  var STRAVA_ROUTE_VISIT_TTL_MS = 6 * 60 * 60 * 1e3;
+  var STRAVA_STREAM_SEEN_TTL_MS = 10 * 60 * 1e3;
+  var STRAVA_STREAM_ATTEMPT_TTL_MS = 12 * 60 * 1e3;
+  function stravaActivityIdFromLocation() {
+    const m = location.pathname.match(/^\/activities\/(\d+)(?:[/?#]|$)/);
+    return m ? m[1] : "";
+  }
+  function stravaLoggedInOwner() {
+    const owner = ownerFromStoredOrDom("strava", () => {
+      const root = document.querySelector("header, nav, #global-header, .global-header");
+      if (!root) return "";
+      const links = Array.from(root.querySelectorAll('a[href^="/athletes/"]'));
+      for (const link of links) {
+        const href = String(link.getAttribute("href") || "");
+        const m = href.match(/^\/athletes\/(\d+)(?:[/?#]|$)/);
+        if (m) return m[1];
+      }
+      return "";
+    });
+    return owner || "extension";
+  }
+  async function stravaQueueNext(excludeId = "") {
+    const q = await send({
+      type: "getStravaRouteQueue",
+      limit: 2,
+      owner: stravaLoggedInOwner()
+    }).catch(() => null);
+    if (!q || q.ok === false) return { queue: q, item: null };
+    const items = Array.isArray(q.items) ? q.items : [];
+    const item = items.find((it) => String(it.platform_activity_id || "") !== String(excludeId || "")) || null;
+    return { queue: q, item };
+  }
+  function stravaStreamSeenKey(activityId) {
+    return "uc_strava_stream_seen_" + String(activityId || "");
+  }
+  function stravaStreamAttemptKey(activityId) {
+    return "uc_strava_stream_attempt_" + String(activityId || "");
+  }
+  function markStravaStreamAttempted(activityId) {
+    if (!activityId) return;
+    lsSet(stravaStreamAttemptKey(activityId), String(Date.now()));
+  }
+  function markStravaStreamSeen(activityId) {
+    if (!activityId) return;
+    markStravaStreamAttempted(activityId);
+    lsSet(stravaStreamSeenKey(activityId), String(Date.now()));
+  }
+  function stravaStreamRecentlySeen(activityId) {
+    const seenAt = lsNum(stravaStreamSeenKey(activityId));
+    return seenAt && Date.now() - seenAt < STRAVA_STREAM_SEEN_TTL_MS;
+  }
+  function stravaStreamRecentlyAttempted(activityId) {
+    const attemptedAt = lsNum(stravaStreamAttemptKey(activityId));
+    return attemptedAt && Date.now() - attemptedAt < STRAVA_STREAM_ATTEMPT_TTL_MS;
+  }
+  function stravaStreamPointCount(streams) {
+    try {
+      if (Array.isArray(streams)) {
+        const row = streams.find((s) => s && (s.type === "latlng" || s.name === "latlng" || s.key === "latlng"));
+        return Array.isArray(row && row.data) ? row.data.length : 0;
+      }
+      const raw = streams && streams.latlng;
+      if (Array.isArray(raw)) return raw.length;
+      if (raw && Array.isArray(raw.data)) return raw.data.length;
+    } catch (e) {
+    }
+    return 0;
+  }
+  async function captureStravaStreamsDirect(activityId) {
+    if (!activityId || stravaStreamRecentlySeen(activityId) || stravaStreamRecentlyAttempted(activityId)) return false;
+    const qs = [
+      "latlng",
+      "time",
+      "altitude",
+      "distance",
+      "heartrate",
+      "cadence",
+      "watts",
+      "velocity_smooth",
+      "grade_smooth"
+    ].map((s) => "stream_types%5B%5D=" + encodeURIComponent(s)).join("&");
+    const requestUrl = `/activities/${encodeURIComponent(activityId)}/streams?${qs}`;
+    try {
+      const resp = await fetch(requestUrl, {
+        credentials: "include",
+        cache: "no-store",
+        headers: { "X-Requested-With": "XMLHttpRequest" }
+      });
+      if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+        markStravaStreamAttempted(activityId);
+        await send({
+          type: "strava_streams",
+          activity_id: activityId,
+          request_url: requestUrl,
+          http_status: resp.status,
+          owner: stravaLoggedInOwner(),
+          streams: {},
+          point_count: 0
+        }).catch(() => {
+        });
+        clog("warn", `activity ${activityId}: route stream HTTP ${resp.status}`, "strava");
+        return false;
+      }
+      const streams = await resp.json().catch(() => null);
+      const pointCount = stravaStreamPointCount(streams);
+      if (pointCount < 2) {
+        markStravaStreamAttempted(activityId);
+        await send({
+          type: "strava_streams",
+          activity_id: activityId,
+          request_url: requestUrl,
+          http_status: resp.status,
+          owner: stravaLoggedInOwner(),
+          streams: streams || {},
+          point_count: pointCount
+        }).catch(() => {
+        });
+        clog("warn", `activity ${activityId}: no route points in browser stream`, "strava");
+        return false;
+      }
+      markStravaStreamSeen(activityId);
+      await send({
+        type: "strava_streams",
+        activity_id: activityId,
+        request_url: requestUrl,
+        http_status: resp.status,
+        owner: stravaLoggedInOwner(),
+        streams,
+        point_count: pointCount
+      });
+      clog("info", `activity ${activityId}: route ${pointCount} point(s) captured`, "strava");
+      return true;
+    } catch (e) {
+      markStravaStreamAttempted(activityId);
+      clog("warn", `activity ${activityId}: route stream fetch failed`, "strava");
+      return false;
+    }
+  }
+  var strava = {
+    id: "strava",
+    host: "www.strava.com",
+    label: "Strava",
+    async recordActivityPage(activityId) {
+      const key = "uc_strava_route_seen_" + activityId;
+      const last = lsNum(key);
+      if (Date.now() - last < STRAVA_ROUTE_VISIT_TTL_MS) return false;
+      lsSet(key, String(Date.now()));
+      await send({
+        type: "stravaRouteVisit",
+        activity_id: activityId,
+        url: location.href,
+        owner: stravaLoggedInOwner(),
+        status: "page_loaded"
+      }).catch(() => {
+      });
+      return true;
+    },
+    nextAllowedAt() {
+      const nextAt = lsNum("uc_strava_route_next_at");
+      if (nextAt && nextAt - Date.now() > STRAVA_ROUTE_NAV_MAX_WAIT_MS) {
+        const capped = Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS);
+        lsSet("uc_strava_route_next_at", String(capped));
+        return capped;
+      }
+      return nextAt;
+    },
+    setNextAllowed() {
+      lsSet("uc_strava_route_next_at", String(Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS)));
+    },
+    async nudgeRouteMapIntoView() {
+      const selectors = [
+        '[data-testid*="map" i]',
+        '[class*="map" i]',
+        ".leaflet-container",
+        ".mapboxgl-map",
+        "#map"
+      ];
+      for (const sel of selectors) {
+        const node = document.querySelector(sel);
+        if (node && typeof node.scrollIntoView === "function") {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          await hsleep(1800);
+          return;
+        }
+      }
+      window.scrollBy({ top: Math.round(window.innerHeight * 0.8), behavior: "smooth" });
+      await hsleep(1800);
+    },
+    async runCycle() {
+      const activityId = stravaActivityIdFromLocation();
+      if (activityId) {
+        const recorded = await this.recordActivityPage(activityId);
+        if (recorded) clog("info", `activity ${activityId}: waiting for route stream`, "strava");
+        await this.nudgeRouteMapIntoView();
+        await hsleep(22e3);
+        if (!stravaStreamRecentlySeen(activityId)) {
+          await captureStravaStreamsDirect(activityId);
+          await hsleep(2500);
+        }
+      }
+      const waitMs = this.nextAllowedAt() - Date.now();
+      if (waitMs > 0) {
+        clog("info", `route queue paused ${(waitMs / 6e4).toFixed(1)}m before next activity`, "strava");
+        return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
+      }
+      const { queue, item } = await stravaQueueNext(activityId);
+      if (!queue || queue.ok === false) {
+        clog("warn", "route queue unavailable", "strava");
+        return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
+      }
+      if (queue.cooldown && queue.cooldown.active) {
+        const until = queue.cooldown.until ? new Date(queue.cooldown.until).toLocaleTimeString() : "later";
+        clog("warn", `route queue cooldown until ${until}`, "strava");
+        return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
+      }
+      if (!item || !item.activity_url) {
+        clog("info", "route queue empty", "strava");
+        return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
+      }
+      this.setNextAllowed();
+      await send({
+        type: "stravaRouteVisit",
+        activity_id: item.platform_activity_id,
+        activity_url: item.activity_url,
+        url: location.href,
+        owner: stravaLoggedInOwner(),
+        status: "navigate"
+      }).catch(() => {
+      });
+      clog("info", `opening route candidate ${item.platform_activity_id} (${item.athlete_name || "unknown"})`, "strava");
+      await hsleep(2e3);
+      location.href = item.activity_url;
+      return { targets: 1, saved: 0, discovered: 0 };
+    }
+  };
+  async function nativeScrapeCycle(platform) {
+    const stateResponse = await send({ type: "getNativeScrapeState", platform }, { retries: 1, timeoutMs: 1e4 }).catch(() => null);
+    const state = stateResponse && stateResponse.target ? stateResponse.target : null;
+    let saved = 0;
+    let targets = 0;
+    if (state && Number.isInteger(Number(state.id))) {
+      const matches = nativePageMatchesTarget(platform, location.href, String(state.url || ""));
+      const items = matches ? extractNativePageItems(platform, document, location.href) : [];
+      const result = await send({
+        type: "nativeScrape",
+        platform,
+        target_id: Number(state.id),
+        page_url: location.href,
+        username: state.username || nativePageUsername(platform, location.href),
+        status: matches ? "success" : "unavailable",
+        items
+      }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
+      await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
+      if (result && result.ok) {
+        targets += items.length;
+        saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
+      }
+    } else {
+      const nextResponse2 = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12e3 }).catch(() => null);
+      const target = nextResponse2 && nextResponse2.target ? nextResponse2.target : null;
+      if (!target || !target.target_url) {
+        const airbnbSeedPage = platform === "airbnb" && (isAirbnbWishlistPage(location.href) || isAirbnbHomePage(location.href));
+        if (airbnbSeedPage) {
+          const wishlistPage = isAirbnbWishlistPage(location.href);
+          const captureKey = wishlistPage ? "uc_airbnb_wishlist_last_capture_at" : "uc_airbnb_homepage_last_capture_at";
+          const lastCaptureAt = lsNum(captureKey);
+          if (Date.now() - lastCaptureAt < 15 * 60 * 1e3) {
+            return { targets, saved, discovered: 0 };
+          }
+          const items = extractNativePageItems(platform, document, location.href).filter((item) => item.type === "listing");
+          if (!items.length) return { targets, saved, discovered: 0 };
+          const result = await send({
+            type: "nativeScrape",
+            platform,
+            page_url: location.href,
+            status: "success",
+            items
+          }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
+          if (result && result.ok) {
+            lsSet(captureKey, String(Date.now()));
+            targets += items.length;
+            saved += Number((result.accepted || {}).listing || 0);
+            const source = wishlistPage ? "Wishlist" : "homepage";
+            clog("info", `Airbnb ${source} captured ${saved} listing candidate(s)`, "airbnb");
+          }
+          return { targets, saved, discovered: 0 };
+        }
+        return { targets, saved, discovered: 0 };
+      }
+      if (nativePageMatchesTarget(platform, location.href, String(target.target_url))) {
+        const items = extractNativePageItems(platform, document, location.href);
+        const result = await send({
+          type: "nativeScrape",
+          platform,
+          target_id: Number(target.id),
+          page_url: location.href,
+          username: target.username || nativePageUsername(platform, location.href),
+          status: "success",
+          items
+        }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
+        await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
+        if (result && result.ok) {
+          targets += items.length;
+          saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
+        }
+      } else {
+        await hsleep(2500);
+        location.href = String(target.target_url);
+        return { targets: targets + 1, saved, discovered: 0 };
+      }
+    }
+    const nextResponse = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12e3 }).catch(() => null);
+    const next = nextResponse && nextResponse.target ? nextResponse.target : null;
+    if (next && next.target_url && !nativePageMatchesTarget(platform, location.href, String(next.target_url))) {
+      await hsleep(2500);
+      location.href = String(next.target_url);
+      return { targets: targets + 1, saved, discovered: 0 };
+    }
+    return { targets, saved, discovered: 0 };
+  }
 
   // src/content.ts
   (() => {
@@ -1880,7 +2795,7 @@
       visit(state);
       return { posts, commentsByPost };
     }
-    function parseEmbeddedState(ids) {
+    function parseEmbeddedState2(ids) {
       for (const id of ids) {
         const el = document.getElementById(id);
         if (el && el.textContent) {
@@ -2036,7 +2951,7 @@
       const cap = igDeepProfileCap();
       return Math.max(2, Math.min(cap, 2 + (Math.random() * Math.max(1, cap - 1) | 0)));
     }
-    function consumeInstagramRevisitBudget() {
+    function consumeInstagramRevisitBudget2() {
       const cap = igRevisitHourlyCap();
       if (cap <= 0) return false;
       const key = "ucIgRevisitHourlyBudget";
@@ -2052,7 +2967,7 @@
       lsSet(key, JSON.stringify(state));
       return true;
     }
-    function hasInstagramRevisitBudget() {
+    function hasInstagramRevisitBudget2() {
       const cap = igRevisitHourlyCap();
       if (cap <= 0) return false;
       const key = "ucIgRevisitHourlyBudget";
@@ -2948,61 +3863,7 @@
     function tiktokRevisitKey() {
       return "uc_tiktok_revisit_active";
     }
-    async function browserRevisitTabId() {
-      const response = await send({ type: "getBrowserTabId" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
-      if (!response || response.tab_id == null) return null;
-      const tabId = response && Number(response.tab_id);
-      return Number.isInteger(tabId) && tabId >= 0 ? tabId : null;
-    }
-    async function browserRevisitTabState(tabId, platform, url) {
-      const id = Number(tabId);
-      if (!Number.isInteger(id) || id < 0) return null;
-      const response = await send({
-        type: "getBrowserRevisitTabState",
-        tab_id: id,
-        platform,
-        url
-      }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
-      return response && response.ok ? response : null;
-    }
-    function browserMediaRevisitPageMatches(platform, actualUrl, targetUrl) {
-      try {
-        const actual = new URL(actualUrl);
-        const target = new URL(targetUrl);
-        if (actual.pathname.replace(/\/$/, "") !== target.pathname.replace(/\/$/, "")) return false;
-        const hosts = {
-          instagram: /* @__PURE__ */ new Set(["instagram.com", "www.instagram.com"]),
-          threads: /* @__PURE__ */ new Set(["threads.com", "www.threads.com", "threads.net", "www.threads.net"]),
-          tiktok: /* @__PURE__ */ new Set(["tiktok.com", "www.tiktok.com"]),
-          x: /* @__PURE__ */ new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com"]),
-          facebook: /* @__PURE__ */ new Set(["facebook.com", "www.facebook.com", "m.facebook.com"]),
-          lemon8: /* @__PURE__ */ new Set(["lemon8-app.com", "www.lemon8-app.com", "lemon8.com", "www.lemon8.com"])
-        }[platform];
-        const hostOk = (hostname) => {
-          const host = hostname.toLowerCase();
-          if (hosts && hosts.has(host)) return true;
-          if (platform === "instagram") return host === "instagram.com" || host.endsWith(".instagram.com");
-          if (platform === "facebook") return host === "facebook.com" || host.endsWith(".facebook.com");
-          return false;
-        };
-        return hostOk(actual.hostname) && hostOk(target.hostname);
-      } catch (e) {
-        return false;
-      }
-    }
-    const BROWSER_REVISIT_RESULT_TIMEOUT_MS = 10 * 60 * 1e3;
-    async function armBrowserRevisitWatchdog(queue, platform, active) {
-      if (!active || !active.content_id) return;
-      await send({
-        type: "browserRevisitNavigationStarted",
-        queue,
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        url: active.url || active.post_url || null,
-        navigation_started_at: active.navigation_started_at || active.claimed_at || Date.now()
-      }, { retries: 1, timeoutMs: 8e3 }).catch(() => null);
-    }
+    const BROWSER_REVISIT_RESULT_TIMEOUT_MS2 = 10 * 60 * 1e3;
     function currentTikTokRevisit() {
       try {
         const active = JSON.parse(localStorage.getItem(tiktokRevisitKey()) || "null");
@@ -3058,7 +3919,7 @@
           const heartbeat = Number(active.owner_heartbeat_at || active.navigation_started_at || active.claimed_at || 0);
           const age = Date.now() - heartbeat;
           const ownerAtTarget = Boolean(owner2 && owner2.exists && owner2.at_target);
-          const timeout = owner2 ? ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS : BROWSER_REVISIT_RESULT_TIMEOUT_MS;
+          const timeout = owner2 ? ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS2 : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS2 : BROWSER_REVISIT_RESULT_TIMEOUT_MS2;
           const reason = owner2 && owner2.exists === false ? "detail_tab_closed" : age > timeout ? owner2 ? ownerAtTarget ? "detail_result_timeout" : "detail_navigation_timeout" : "detail_tab_owner_unresponsive" : null;
           if (reason) {
             await sendTikTokRevisitResult(active, {
@@ -3089,7 +3950,7 @@
         active.owner_heartbeat_at = Date.now();
         localStorage.setItem(tiktokRevisitKey(), JSON.stringify(active));
         await armBrowserRevisitWatchdog("tiktok", "tiktok", active);
-        if (!browserMediaRevisitPageMatches("tiktok", location.href, activeUrl) && Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS) {
+        if (!browserMediaRevisitPageMatches("tiktok", location.href, activeUrl) && Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS2) {
           await sendTikTokRevisitResult(active, {
             type: "tiktokRevisitResult",
             content_id: active.content_id,
@@ -3193,319 +4054,8 @@
         }
       }).catch(() => null);
     }
-    const BROWSER_MEDIA_REVISIT_PLATFORMS = /* @__PURE__ */ new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
-    function browserMediaRevisitKey(platform) {
-      return "uc_browser_media_revisit_active_" + platform;
-    }
-    async function currentBrowserMediaRevisit(platform) {
-      const key = browserMediaRevisitKey(platform);
-      try {
-        const stored = await chrome.storage.local.get([key]);
-        const active = stored && stored[key] ? stored[key] : null;
-        if (active && active.content_id && active.platform === platform) return active;
-        if (active) await chrome.storage.local.remove([key]).catch(() => {
-        });
-      } catch (_) {
-      }
-      try {
-        const legacy = JSON.parse(localStorage.getItem(key) || "null");
-        if (legacy && legacy.content_id && legacy.platform === platform) {
-          await chrome.storage.local.set({ [key]: legacy }).catch(() => {
-          });
-          lsRemove(key);
-          return legacy;
-        }
-        lsRemove(key);
-      } catch (e) {
-        lsRemove(key);
-      }
-      return null;
-    }
-    async function saveBrowserMediaRevisitState(platform, value) {
-      const key = browserMediaRevisitKey(platform);
-      try {
-        await chrome.storage.local.set({ [key]: value });
-        lsRemove(key);
-        return true;
-      } catch (e) {
-        return false;
-      }
-    }
-    async function clearBrowserMediaRevisitState(platform) {
-      const key = browserMediaRevisitKey(platform);
-      try {
-        await chrome.storage.local.remove([key]);
-      } catch (_) {
-      }
-      lsRemove(key);
-    }
-    async function reportBrowserRecoveryProbe(platform, username, meta = {}) {
-      if (!forcedRecoveryMode(platform)) return null;
-      send({
-        type: "ingest",
-        platform,
-        username: username || "unknown",
-        items: [],
-        record_empty: true,
-        probe_reason: "forced_recovery_started",
-        probe_meta: {
-          url: location.href,
-          content_counts: pageContentCounts(),
-          ...meta
-        }
-      }, { timeoutMs: 8e3 }).catch(() => null);
-      return null;
-    }
-    function browserMediaRevisitUrlOk(platform, url) {
-      if (!url || !/^https?:\/\//i.test(url)) return false;
-      try {
-        const u = new URL(url);
-        if (platform === "x") {
-          return /^(x|twitter)\.com$/i.test(u.hostname.replace(/^www\./, "")) && /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(u.pathname);
-        }
-        if (platform === "threads") {
-          return /^(threads\.com|threads\.net)$/i.test(u.hostname.replace(/^www\./, "")) && /^\/@[^/]+\/post\//.test(u.pathname);
-        }
-        if (platform === "instagram") {
-          return /(^|\.)instagram\.com$/i.test(u.hostname) && /^\/(?:p|reel|reels|tv|stories)\//.test(u.pathname);
-        }
-        if (platform === "tiktok") {
-          return /^(?:www\.)?tiktok\.com$/i.test(u.hostname) && /^\/@[^/]+\/(?:video|photo)\/\d+\/?$/i.test(u.pathname);
-        }
-        if (platform === "facebook") {
-          return /(^|\.)facebook\.com$/i.test(u.hostname) && (/\/(posts|photos|videos)\//.test(u.pathname) || /^\/(?:photo|permalink|story)\.php/i.test(u.pathname));
-        }
-        if (platform === "lemon8") {
-          return /lemon8/i.test(u.hostname) && (/\/@[^/]+/.test(u.pathname) || /\/\d{6,}/.test(u.pathname));
-        }
-      } catch (e) {
-      }
-      return false;
-    }
-    const BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS = 12e4;
-    async function sendBrowserMediaRevisitResult(platform, active, result) {
-      if (!active || !active.content_id) return false;
-      const payload = result || active.result_pending || {
-        type: "browserMediaRevisitResult",
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        status: "failed",
-        reason: "detail_result_missing",
-        username: active.username || null
-      };
-      const response = await send(payload, { retries: 2, timeoutMs: 12e3 }).catch(() => null);
-      if (response && response.ok) {
-        await clearBrowserMediaRevisitState(platform);
-        return true;
-      }
-      await saveBrowserMediaRevisitState(platform, {
-        ...active,
-        platform,
-        result_pending: payload
-      });
-      return false;
-    }
-    async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
-      if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
-      if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
-      const active = await currentBrowserMediaRevisit(platform);
-      if (active) {
-        if (active.result_pending) {
-          await sendBrowserMediaRevisitResult(platform, active);
-          return { ...active, navigating: true };
-        }
-        const activeUrl = active.url || active.post_url;
-        if (!browserMediaRevisitUrlOk(platform, activeUrl)) {
-          await sendBrowserMediaRevisitResult(platform, active, {
-            type: "browserMediaRevisitResult",
-            platform,
-            content_id: active.content_id,
-            claim_attempt: active.attempts ?? null,
-            status: "unavailable",
-            reason: "missing_revisit_url",
-            username: active.username || owner || null
-          });
-          return { ...active, navigating: true };
-        }
-        const tabId2 = await browserRevisitTabId();
-        if (tabId2 === null) return { ...active, navigating: true };
-        if (active.tab_id != null && Number(active.tab_id) !== tabId2) {
-          const ownerTab = await browserRevisitTabState(active.tab_id, platform, activeUrl);
-          const heartbeat = Number(active.owner_heartbeat_at || active.navigation_started_at || active.claimed_at || 0);
-          const age = Date.now() - heartbeat;
-          const ownerAtTarget = Boolean(ownerTab && ownerTab.exists && ownerTab.at_target);
-          const timeout = ownerTab ? ownerAtTarget ? BROWSER_REVISIT_RESULT_TIMEOUT_MS : BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS : BROWSER_REVISIT_RESULT_TIMEOUT_MS;
-          const reason = ownerTab && ownerTab.exists === false ? "detail_tab_closed" : age > timeout ? ownerTab ? ownerAtTarget ? "detail_result_timeout" : "detail_navigation_timeout" : "detail_tab_owner_unresponsive" : null;
-          if (reason) {
-            await sendBrowserMediaRevisitResult(platform, active, {
-              type: "browserMediaRevisitResult",
-              platform,
-              content_id: active.content_id,
-              claim_attempt: active.attempts ?? null,
-              status: "failed",
-              reason,
-              username: active.username || owner || null
-            });
-          }
-          return { ...active, navigating: true };
-        }
-        if (active.tab_id == null) {
-          if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
-            await sendBrowserMediaRevisitResult(platform, active, {
-              type: "browserMediaRevisitResult",
-              platform,
-              content_id: active.content_id,
-              claim_attempt: active.attempts ?? null,
-              status: "failed",
-              reason: "detail_tab_owner_missing",
-              username: active.username || owner || null
-            });
-            return { ...active, navigating: true };
-          }
-          active.tab_id = tabId2;
-        }
-        active.owner_heartbeat_at = Date.now();
-        if (!await saveBrowserMediaRevisitState(platform, active)) {
-          await sendBrowserMediaRevisitResult(platform, active, {
-            type: "browserMediaRevisitResult",
-            platform,
-            content_id: active.content_id,
-            claim_attempt: active.attempts ?? null,
-            status: "deferred",
-            reason: "browser_storage_unavailable",
-            username: active.username || owner || null
-          });
-          return null;
-        }
-        await armBrowserRevisitWatchdog("browser", platform, active);
-        if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl) && Date.now() - Number(active.navigation_started_at || active.claimed_at || Date.now()) > BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS) {
-          await sendBrowserMediaRevisitResult(platform, active, {
-            type: "browserMediaRevisitResult",
-            platform,
-            content_id: active.content_id,
-            claim_attempt: active.attempts ?? null,
-            status: "failed",
-            reason: "detail_navigation_timeout",
-            username: active.username || owner || null
-          });
-          clog("warn", `${platform.toUpperCase()} detail navigation timed out for ${active.content_id}`, platform);
-          return { ...active, navigating: true };
-        }
-        if (!browserMediaRevisitPageMatches(platform, location.href, activeUrl)) {
-          clog("info", `${platform.toUpperCase()} detail revisit resuming for ${active.content_id}`, platform);
-          await sleep(jitter(900));
-          location.href = activeUrl;
-          return { ...active, url: activeUrl, navigating: true };
-        }
-        return active;
-      }
-      if (!allowNew) return null;
-      const tabId = await browserRevisitTabId();
-      if (tabId === null) return null;
-      if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
-      const reply = await send(
-        { type: "getBrowserMediaRevisitTarget", platform, owner: owner || null },
-        { retries: 0, timeoutMs: 8e3 }
-      ).catch(() => null);
-      const target = reply && reply.target;
-      if (!target || !target.content_id) return null;
-      const claim = { ...target, platform, tab_id: tabId };
-      if (platform === "instagram" && !consumeInstagramRevisitBudget()) {
-        await sendBrowserMediaRevisitResult(platform, claim, {
-          type: "browserMediaRevisitResult",
-          platform,
-          content_id: target.content_id,
-          claim_attempt: target.attempts ?? null,
-          status: "deferred",
-          reason: "instagram_revisit_budget_race",
-          username: target.username || owner || null
-        });
-        return { ...target, platform, navigating: true };
-      }
-      const url = target.post_url;
-      if (!browserMediaRevisitUrlOk(platform, url)) {
-        await sendBrowserMediaRevisitResult(platform, claim, {
-          type: "browserMediaRevisitResult",
-          platform,
-          content_id: target.content_id,
-          claim_attempt: target.attempts ?? null,
-          status: "unavailable",
-          reason: "missing_revisit_url",
-          username: target.username || owner || null
-        });
-        return { ...target, platform, navigating: true };
-      }
-      const now = Date.now();
-      const state = {
-        ...claim,
-        url,
-        claimed_at: now,
-        navigation_started_at: now,
-        owner_heartbeat_at: now
-      };
-      if (!await saveBrowserMediaRevisitState(platform, state)) {
-        await sendBrowserMediaRevisitResult(platform, claim, {
-          type: "browserMediaRevisitResult",
-          platform,
-          content_id: target.content_id,
-          claim_attempt: target.attempts ?? null,
-          status: "deferred",
-          reason: "browser_storage_unavailable",
-          username: target.username || owner || null
-        });
-        return null;
-      }
-      await armBrowserRevisitWatchdog("browser", platform, state);
-      if (location.href !== url) {
-        clog("info", `${platform.toUpperCase()} detail revisit queued for ${target.content_id}`, platform);
-        await sleep(jitter(900));
-        location.href = url;
-        return { ...state, navigating: true };
-      }
-      return state;
-    }
-    async function finishBrowserMediaRevisit(platform, active, response, observed, username) {
-      if (!active || !active.content_id) return;
-      const upload = response && response.upload ? response.upload : {};
-      const attempted = Number(upload.attempted || 0);
-      const deferred = Number(upload.deferred || 0);
-      const accepted = Number(upload.accepted ?? upload.stored ?? 0);
-      const stored = Number(upload.stored ?? accepted ?? 0);
-      const allDeferred = observed > 0 && accepted === 0 && deferred > 0;
-      const status = allDeferred ? "deferred" : observed > 0 && (!attempted || accepted > 0) ? "success" : observed > 0 ? "failed" : "no_media";
-      const reason = allDeferred ? "deferred_upload_budget" : observed > 0 ? attempted && accepted <= 0 ? "detail_page_upload_failed" : "detail_page_harvested" : "detail_page_no_media";
-      await sendBrowserMediaRevisitResult(platform, active, {
-        type: "browserMediaRevisitResult",
-        platform,
-        content_id: active.content_id,
-        claim_attempt: active.attempts ?? null,
-        status,
-        reason,
-        observed,
-        stored,
-        username: username || active.username || null
-      });
-    }
-    function markBrowserMediaRevisitItems(platform, sink, active) {
-      if (!active || !active.content_id || !sink || !Array.isArray(sink.items)) return;
-      const hasVideo = sink.items.some(
-        (it) => it && (String(it.content_type || "").toLowerCase() === "video" || it.browser_upload_only === true)
-      );
-      sink.items.forEach((it) => {
-        const isVideo = String(it && it.content_type || "").toLowerCase() === "video" || it && it.browser_upload_only === true;
-        const isTarget = it && it.content_id && String(it.content_id) === String(active.content_id);
-        if (!hasVideo || isVideo || isTarget) {
-          it.browser_upload = true;
-        }
-        it.meta = {
-          ...it.meta || {},
-          revisit_content_id: active.content_id,
-          revisit_reason: active.reason || null,
-          revisit_platform: platform
-        };
-      });
-    }
+    const BROWSER_MEDIA_REVISIT_PLATFORMS2 = /* @__PURE__ */ new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
+    const BROWSER_REVISIT_NAVIGATION_TIMEOUT_MS2 = 12e4;
     const TIKTOK_COMMENTS_DONE_KEY = "uc_tiktok_comments_done_v2";
     const TIKTOK_COMMENTS_REFETCH_MS = 12 * 60 * 60 * 1e3;
     const TIKTOK_COMMENTS_MAX_PER_CYCLE = 6;
@@ -3635,7 +4185,7 @@
       async runCycle() {
         const entity = this.entity();
         const owner = ownerFromStoredOrDom("tiktok", () => {
-          const state2 = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+          const state2 = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
           const scope = state2 && state2.__DEFAULT_SCOPE__;
           return scope && scope["webapp.app-context"] && scope["webapp.app-context"].user && scope["webapp.app-context"].user.uniqueId || state2 && state2.AppContext && state2.AppContext.user && state2.AppContext.user.uniqueId || "";
         });
@@ -3697,7 +4247,7 @@
         const lastDetailVisit = Number(localStorage.getItem(detailVisitKey) || "0");
         const onDetailPage = /\/@[^/?#]+\/video\/\d+/.test(location.pathname);
         if (!revisit && onDetailPage && lastDetailVisit && Date.now() - lastDetailVisit < 6e4) {
-          const state2 = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+          const state2 = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
           if (state2) {
             const structured = tiktokStructuredState(state2, "");
             if (structured.posts.length) {
@@ -3745,7 +4295,7 @@
         await autoScroll(forcedRecovery ? 3 : 10, 1400, forcedRecovery ? 800 : 1800, {
           maxPauseMs: forcedRecovery ? 1500 : 3500
         });
-        const state = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+        const state = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
         if (/^\/@[^/?#]+\/?$/.test(location.pathname || "")) {
           const avatar = document.querySelector('[data-e2e="user-avatar"] img, [data-e2e="user-avatar"] picture img');
           const profile = {
@@ -3929,230 +4479,6 @@
         }
         if (activeRevisit) await finishTikTokRevisit(activeRevisit, response, sink.items.length, entity);
         return { targets: 1, saved: sink.items.length, discovered: 0 };
-      }
-    };
-    function lemon8HandleFromHref(href) {
-      try {
-        const u = new URL(href || "", location.href);
-        const parts = u.pathname.split("/").filter(Boolean);
-        const reserved = /* @__PURE__ */ new Set(["feed", "foryou", "fashion", "beauty", "food", "travel", "home", "topic", "search"]);
-        for (const part of parts) {
-          if (part.startsWith("@") && /^[A-Za-z0-9_.-]{2,64}$/.test(part.slice(1))) return part.slice(1);
-        }
-        if (parts[0] && !reserved.has(parts[0].toLowerCase()) && /^[A-Za-z0-9_.-]{2,64}$/.test(parts[0])) return parts[0];
-      } catch (e) {
-      }
-      return "";
-    }
-    function lemon8NoteIdFromHref(href) {
-      try {
-        const u = new URL(href || "", location.href);
-        const m = u.pathname.match(/\/(\d{6,})(?:$|[/?#])/);
-        return m ? m[1] : "";
-      } catch (e) {
-        return "";
-      }
-    }
-    function lemon8TopicFromHref(href) {
-      try {
-        const u = new URL(href || "", location.href);
-        const parts = u.pathname.split("/").filter(Boolean);
-        if ((parts[0] || "").toLowerCase() !== "topic" || !parts[1]) return "";
-        const topic = decodeURIComponent(parts[1]).trim().replace(/^#/, "").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80);
-        return topic ? "topic_" + topic : "topic";
-      } catch (e) {
-        return "";
-      }
-    }
-    function lemon8MediaUrl(u) {
-      if (!u || !/^https?:/i.test(u)) return false;
-      if (!/lemon8|byteimg|ibytedtos|muscdn|p16|p19|tos-/i.test(u)) return false;
-      if (/emoji|icon|logo|sprite|placeholder/i.test(u)) return false;
-      return true;
-    }
-    function lemon8CollectDomUsers() {
-      const byUser = /* @__PURE__ */ new Map();
-      const add = (username, data = {}) => {
-        username = String(username || "").trim().replace(/^@/, "");
-        if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username)) return;
-        const prev = byUser.get(username) || { username };
-        byUser.set(username, {
-          ...prev,
-          display_name: prev.display_name || data.display_name || null,
-          profile_pic_url: prev.profile_pic_url || data.profile_pic_url || null
-        });
-      };
-      document.querySelectorAll('a[href*="/@"]').forEach((a) => {
-        try {
-          const username = lemon8HandleFromHref(a.getAttribute("href") || a.href || "");
-          if (!username) return;
-          const text = (a.innerText || a.textContent || "").trim().split(/\n+/).map((s) => s.trim()).find((s) => s && !s.startsWith("@") && s.length < 80);
-          const avatar = [...a.querySelectorAll("img")].map((im) => ({
-            im,
-            urls: imageUrlsFromElement(im).filter((u) => lemon8MediaUrl(u))
-          })).find(({ im, urls }) => {
-            if (!urls.length) return false;
-            if (urls.some((u) => /avatar|profile/i.test(u))) return true;
-            try {
-              const w = im.naturalWidth || im.width || 0;
-              const h = im.naturalHeight || im.height || 0;
-              const r = im.getBoundingClientRect && im.getBoundingClientRect();
-              return w && h && w <= 180 && h <= 180 || r && r.width && r.height && r.width <= 96 && r.height <= 96;
-            } catch (e) {
-              return false;
-            }
-          });
-          const avatarUrl = avatar ? avatar.urls[0] : null;
-          add(username, { display_name: text || null, profile_pic_url: avatarUrl });
-        } catch (e) {
-        }
-      });
-      return [...byUser.values()];
-    }
-    function lemon8CardForElement(el) {
-      try {
-        return el.closest('a[href*="/@"], article, [role="article"], [data-e2e], [data-testid]') || el.parentElement;
-      } catch (e) {
-        return el.parentElement;
-      }
-    }
-    function lemon8CollectDomMedia(sink, pageEntity) {
-      const addCandidate = (url, el, role = "dom_image", contentType = "photo") => {
-        if (!lemon8MediaUrl(url)) return;
-        if (contentType === "photo" && el && imageLooksTooSmall(el, 160)) return;
-        if (/avatar/i.test(url) && role !== "video_poster") return;
-        const card = lemon8CardForElement(el || document.body);
-        if (postEngagementExceedsLimit(card)) return;
-        const link = card && (card.matches && card.matches("a[href]") ? card : card.querySelector && card.querySelector('a[href*="/@"]'));
-        const href = link ? link.getAttribute("href") || link.href || "" : "";
-        const author = lemon8HandleFromHref(href) || (/^(feed|foryou|fashion)$/i.test(pageEntity) ? "" : pageEntity);
-        const noteId = lemon8NoteIdFromHref(href);
-        let postUrl = null;
-        try {
-          postUrl = href ? new URL(href, location.href).href : null;
-        } catch (e) {
-        }
-        let width = null, height = null;
-        try {
-          width = el.naturalWidth || el.videoWidth || el.clientWidth || null;
-          height = el.naturalHeight || el.videoHeight || el.clientHeight || null;
-        } catch (e) {
-        }
-        sink.add({
-          content_id: ["lemon8", noteId || author || pageEntity || "feed", role, urlId(url)].filter(Boolean).join("_"),
-          content_type: contentType,
-          url,
-          entity_name: author || pageEntity || "feed",
-          kind: "post",
-          meta: {
-            source: "lemon8_dom",
-            lemon8_asset_role: role,
-            author_username: author || null,
-            note_id: noteId || null,
-            post_url: postUrl,
-            width,
-            height
-          }
-        });
-      };
-      document.querySelectorAll("img").forEach((im) => {
-        imageUrlsFromElement(im).forEach((u) => addCandidate(u, im, "dom_image", "photo"));
-      });
-      document.querySelectorAll('[style*="background"]').forEach((el) => {
-        urlsFromCssValue(el.getAttribute("style") || "").forEach((u) => addCandidate(u, el, "css_background", "photo"));
-      });
-      document.querySelectorAll("video").forEach((v) => {
-        try {
-          if (v.poster) addCandidate(v.poster, v, "video_poster", "photo");
-        } catch (e) {
-        }
-        try {
-          const src = v.currentSrc || v.src;
-          if (src) addCandidate(src, v, "video", "video");
-        } catch (e) {
-        }
-      });
-    }
-    const lemon8 = {
-      id: "lemon8",
-      host: "www.lemon8-app.com",
-      label: "Lemon8",
-      entity() {
-        const handle = lemon8HandleFromHref(location.href);
-        if (handle) return handle;
-        const topic = lemon8TopicFromHref(location.href);
-        if (topic) return topic;
-        const m = location.pathname.match(/\/([^/?#]+)/);
-        return m ? m[1] : "feed";
-      },
-      async runCycle() {
-        const entity = this.entity();
-        if (/^\/@[^/?#]+\/?$/.test(location.pathname || "")) {
-          const match = (document.body.innerText || "").match(/([\d.,]+\s*[KMB]?)\s+followers?/i);
-          const followers = match && compactCount(match[1]);
-          if (followers !== null && followers > INTIMATE_MAX_PROFILE_FOLLOWERS) {
-            clog("info", "skip Lemon8 profile " + entity + ": follower cap", "lemon8");
-            return { targets: 1, saved: 0, discovered: 0 };
-          }
-        }
-        const forcedRecovery = forcedRecoveryMode("lemon8");
-        const mediaRevisit = await maybeStartBrowserMediaRevisit("lemon8", entity);
-        if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
-        clog("info", `cycle start on ${entity}`, "lemon8");
-        const sink = makeSink();
-        await reportBrowserRecoveryProbe("lemon8", entity, { entity });
-        await autoScroll(forcedRecovery ? 4 : 18, 1400, forcedRecovery ? 900 : 1800, {
-          maxPauseMs: forcedRecovery ? 1500 : 3500
-        });
-        const state = parseEmbeddedState(["__NEXT_DATA__"]);
-        const users = [];
-        if (state) {
-          deepCollectMedia(state, sink, entity, 0, "lemon8");
-          deepCollectUsers(state, users, 0, "lemon8");
-        }
-        lemon8CollectDomMedia(sink, entity);
-        lemon8CollectDomUsers().forEach((u) => users.push(u));
-        let uniqueUserCount = 0;
-        let uniqueUsers = [];
-        if (users.length) {
-          const seen = /* @__PURE__ */ new Set();
-          uniqueUsers = users.filter((u) => {
-            const key = (u.username || u.user_id || "").toString().toLowerCase();
-            if (!key || seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-          uniqueUserCount = uniqueUsers.length;
-        }
-        const activeMediaRevisit = await currentBrowserMediaRevisit("lemon8");
-        markBrowserMediaRevisitItems("lemon8", sink, activeMediaRevisit);
-        const ingestPayload = {
-          type: "ingest",
-          platform: "lemon8",
-          username: entity,
-          items: sink.items,
-          record_empty: true,
-          probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-          probe_meta: { users: uniqueUserCount }
-        };
-        const ingestResponse = forcedRecovery ? (sendSideEffect(
-          ingestPayload,
-          "lemon8",
-          `Lemon8 ${entity} forced media write`,
-          { timeoutMs: 3e4 }
-        ), null) : await send(ingestPayload, { timeoutMs: 45e3 });
-        if (activeMediaRevisit) {
-          await finishBrowserMediaRevisit("lemon8", activeMediaRevisit, ingestResponse, sink.items.length, entity);
-        }
-        if (uniqueUsers.length) {
-          const usersPayload = { type: "users", platform: "lemon8", context: "author", users: uniqueUsers };
-          if (forcedRecovery) {
-            sendSideEffect(usersPayload, "lemon8", "Lemon8 author write", { timeoutMs: 12e3 });
-          } else {
-            await send(usersPayload, { timeoutMs: 25e3 });
-          }
-        }
-        return { targets: 1, saved: sink.items.length, discovered: users.length };
       }
     };
     function xStatusHref(root) {
@@ -5494,328 +5820,6 @@
         return { targets: 1, saved, discovered: 0 };
       }
     };
-    const STRAVA_ROUTE_NAV_MIN_MS = 4 * 60 * 1e3;
-    const STRAVA_ROUTE_NAV_MAX_WAIT_MS = 10 * 60 * 1e3;
-    const STRAVA_ROUTE_VISIT_TTL_MS = 6 * 60 * 60 * 1e3;
-    const STRAVA_STREAM_SEEN_TTL_MS = 10 * 60 * 1e3;
-    const STRAVA_STREAM_ATTEMPT_TTL_MS = 12 * 60 * 1e3;
-    function stravaActivityIdFromLocation() {
-      const m = location.pathname.match(/^\/activities\/(\d+)(?:[/?#]|$)/);
-      return m ? m[1] : "";
-    }
-    function stravaLoggedInOwner() {
-      const owner = ownerFromStoredOrDom("strava", () => {
-        const root = document.querySelector("header, nav, #global-header, .global-header");
-        if (!root) return "";
-        const links = Array.from(root.querySelectorAll('a[href^="/athletes/"]'));
-        for (const link of links) {
-          const href = String(link.getAttribute("href") || "");
-          const m = href.match(/^\/athletes\/(\d+)(?:[/?#]|$)/);
-          if (m) return m[1];
-        }
-        return "";
-      });
-      return owner || "extension";
-    }
-    async function stravaQueueNext(excludeId = "") {
-      const q = await send({
-        type: "getStravaRouteQueue",
-        limit: 2,
-        owner: stravaLoggedInOwner()
-      }).catch(() => null);
-      if (!q || q.ok === false) return { queue: q, item: null };
-      const items = Array.isArray(q.items) ? q.items : [];
-      const item = items.find((it) => String(it.platform_activity_id || "") !== String(excludeId || "")) || null;
-      return { queue: q, item };
-    }
-    function stravaStreamSeenKey(activityId) {
-      return "uc_strava_stream_seen_" + String(activityId || "");
-    }
-    function stravaStreamAttemptKey(activityId) {
-      return "uc_strava_stream_attempt_" + String(activityId || "");
-    }
-    function markStravaStreamAttempted(activityId) {
-      if (!activityId) return;
-      lsSet(stravaStreamAttemptKey(activityId), String(Date.now()));
-    }
-    function markStravaStreamSeen(activityId) {
-      if (!activityId) return;
-      markStravaStreamAttempted(activityId);
-      lsSet(stravaStreamSeenKey(activityId), String(Date.now()));
-    }
-    function stravaStreamRecentlySeen(activityId) {
-      const seenAt = lsNum(stravaStreamSeenKey(activityId));
-      return seenAt && Date.now() - seenAt < STRAVA_STREAM_SEEN_TTL_MS;
-    }
-    function stravaStreamRecentlyAttempted(activityId) {
-      const attemptedAt = lsNum(stravaStreamAttemptKey(activityId));
-      return attemptedAt && Date.now() - attemptedAt < STRAVA_STREAM_ATTEMPT_TTL_MS;
-    }
-    function stravaStreamPointCount(streams) {
-      try {
-        if (Array.isArray(streams)) {
-          const row = streams.find((s) => s && (s.type === "latlng" || s.name === "latlng" || s.key === "latlng"));
-          return Array.isArray(row && row.data) ? row.data.length : 0;
-        }
-        const raw = streams && streams.latlng;
-        if (Array.isArray(raw)) return raw.length;
-        if (raw && Array.isArray(raw.data)) return raw.data.length;
-      } catch (e) {
-      }
-      return 0;
-    }
-    async function captureStravaStreamsDirect(activityId) {
-      if (!activityId || stravaStreamRecentlySeen(activityId) || stravaStreamRecentlyAttempted(activityId)) return false;
-      const qs = [
-        "latlng",
-        "time",
-        "altitude",
-        "distance",
-        "heartrate",
-        "cadence",
-        "watts",
-        "velocity_smooth",
-        "grade_smooth"
-      ].map((s) => "stream_types%5B%5D=" + encodeURIComponent(s)).join("&");
-      const requestUrl = `/activities/${encodeURIComponent(activityId)}/streams?${qs}`;
-      try {
-        const resp = await fetch(requestUrl, {
-          credentials: "include",
-          cache: "no-store",
-          headers: { "X-Requested-With": "XMLHttpRequest" }
-        });
-        if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-          markStravaStreamAttempted(activityId);
-          await send({
-            type: "strava_streams",
-            activity_id: activityId,
-            request_url: requestUrl,
-            http_status: resp.status,
-            owner: stravaLoggedInOwner(),
-            streams: {},
-            point_count: 0
-          }).catch(() => {
-          });
-          clog("warn", `activity ${activityId}: route stream HTTP ${resp.status}`, "strava");
-          return false;
-        }
-        const streams = await resp.json().catch(() => null);
-        const pointCount = stravaStreamPointCount(streams);
-        if (pointCount < 2) {
-          markStravaStreamAttempted(activityId);
-          await send({
-            type: "strava_streams",
-            activity_id: activityId,
-            request_url: requestUrl,
-            http_status: resp.status,
-            owner: stravaLoggedInOwner(),
-            streams: streams || {},
-            point_count: pointCount
-          }).catch(() => {
-          });
-          clog("warn", `activity ${activityId}: no route points in browser stream`, "strava");
-          return false;
-        }
-        markStravaStreamSeen(activityId);
-        await send({
-          type: "strava_streams",
-          activity_id: activityId,
-          request_url: requestUrl,
-          http_status: resp.status,
-          owner: stravaLoggedInOwner(),
-          streams,
-          point_count: pointCount
-        });
-        clog("info", `activity ${activityId}: route ${pointCount} point(s) captured`, "strava");
-        return true;
-      } catch (e) {
-        markStravaStreamAttempted(activityId);
-        clog("warn", `activity ${activityId}: route stream fetch failed`, "strava");
-        return false;
-      }
-    }
-    const strava = {
-      id: "strava",
-      host: "www.strava.com",
-      label: "Strava",
-      async recordActivityPage(activityId) {
-        const key = "uc_strava_route_seen_" + activityId;
-        const last = lsNum(key);
-        if (Date.now() - last < STRAVA_ROUTE_VISIT_TTL_MS) return false;
-        lsSet(key, String(Date.now()));
-        await send({
-          type: "stravaRouteVisit",
-          activity_id: activityId,
-          url: location.href,
-          owner: stravaLoggedInOwner(),
-          status: "page_loaded"
-        }).catch(() => {
-        });
-        return true;
-      },
-      nextAllowedAt() {
-        const nextAt = lsNum("uc_strava_route_next_at");
-        if (nextAt && nextAt - Date.now() > STRAVA_ROUTE_NAV_MAX_WAIT_MS) {
-          const capped = Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS);
-          lsSet("uc_strava_route_next_at", String(capped));
-          return capped;
-        }
-        return nextAt;
-      },
-      setNextAllowed() {
-        lsSet("uc_strava_route_next_at", String(Date.now() + human(STRAVA_ROUTE_NAV_MIN_MS)));
-      },
-      async nudgeRouteMapIntoView() {
-        const selectors = [
-          '[data-testid*="map" i]',
-          '[class*="map" i]',
-          ".leaflet-container",
-          ".mapboxgl-map",
-          "#map"
-        ];
-        for (const sel of selectors) {
-          const node = document.querySelector(sel);
-          if (node && typeof node.scrollIntoView === "function") {
-            node.scrollIntoView({ behavior: "smooth", block: "center" });
-            await hsleep(1800);
-            return;
-          }
-        }
-        window.scrollBy({ top: Math.round(window.innerHeight * 0.8), behavior: "smooth" });
-        await hsleep(1800);
-      },
-      async runCycle() {
-        const activityId = stravaActivityIdFromLocation();
-        if (activityId) {
-          const recorded = await this.recordActivityPage(activityId);
-          if (recorded) clog("info", `activity ${activityId}: waiting for route stream`, "strava");
-          await this.nudgeRouteMapIntoView();
-          await hsleep(22e3);
-          if (!stravaStreamRecentlySeen(activityId)) {
-            await captureStravaStreamsDirect(activityId);
-            await hsleep(2500);
-          }
-        }
-        const waitMs = this.nextAllowedAt() - Date.now();
-        if (waitMs > 0) {
-          clog("info", `route queue paused ${(waitMs / 6e4).toFixed(1)}m before next activity`, "strava");
-          return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-        }
-        const { queue, item } = await stravaQueueNext(activityId);
-        if (!queue || queue.ok === false) {
-          clog("warn", "route queue unavailable", "strava");
-          return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-        }
-        if (queue.cooldown && queue.cooldown.active) {
-          const until = queue.cooldown.until ? new Date(queue.cooldown.until).toLocaleTimeString() : "later";
-          clog("warn", `route queue cooldown until ${until}`, "strava");
-          return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-        }
-        if (!item || !item.activity_url) {
-          clog("info", "route queue empty", "strava");
-          return { targets: activityId ? 1 : 0, saved: 0, discovered: 0 };
-        }
-        this.setNextAllowed();
-        await send({
-          type: "stravaRouteVisit",
-          activity_id: item.platform_activity_id,
-          activity_url: item.activity_url,
-          url: location.href,
-          owner: stravaLoggedInOwner(),
-          status: "navigate"
-        }).catch(() => {
-        });
-        clog("info", `opening route candidate ${item.platform_activity_id} (${item.athlete_name || "unknown"})`, "strava");
-        await hsleep(2e3);
-        location.href = item.activity_url;
-        return { targets: 1, saved: 0, discovered: 0 };
-      }
-    };
-    async function nativeScrapeCycle(platform) {
-      const stateResponse = await send({ type: "getNativeScrapeState", platform }, { retries: 1, timeoutMs: 1e4 }).catch(() => null);
-      const state = stateResponse && stateResponse.target ? stateResponse.target : null;
-      let saved = 0;
-      let targets = 0;
-      if (state && Number.isInteger(Number(state.id))) {
-        const matches = nativePageMatchesTarget(platform, location.href, String(state.url || ""));
-        const items = matches ? extractNativePageItems(platform, document, location.href) : [];
-        const result = await send({
-          type: "nativeScrape",
-          platform,
-          target_id: Number(state.id),
-          page_url: location.href,
-          username: state.username || nativePageUsername(platform, location.href),
-          status: matches ? "success" : "unavailable",
-          items
-        }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
-        await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
-        if (result && result.ok) {
-          targets += items.length;
-          saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
-        }
-      } else {
-        const nextResponse2 = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12e3 }).catch(() => null);
-        const target = nextResponse2 && nextResponse2.target ? nextResponse2.target : null;
-        if (!target || !target.target_url) {
-          const airbnbSeedPage = platform === "airbnb" && (isAirbnbWishlistPage(location.href) || isAirbnbHomePage(location.href));
-          if (airbnbSeedPage) {
-            const wishlistPage = isAirbnbWishlistPage(location.href);
-            const captureKey = wishlistPage ? "uc_airbnb_wishlist_last_capture_at" : "uc_airbnb_homepage_last_capture_at";
-            const lastCaptureAt = lsNum(captureKey);
-            if (Date.now() - lastCaptureAt < 15 * 60 * 1e3) {
-              return { targets, saved, discovered: 0 };
-            }
-            const items = extractNativePageItems(platform, document, location.href).filter((item) => item.type === "listing");
-            if (!items.length) return { targets, saved, discovered: 0 };
-            const result = await send({
-              type: "nativeScrape",
-              platform,
-              page_url: location.href,
-              status: "success",
-              items
-            }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
-            if (result && result.ok) {
-              lsSet(captureKey, String(Date.now()));
-              targets += items.length;
-              saved += Number((result.accepted || {}).listing || 0);
-              const source = wishlistPage ? "Wishlist" : "homepage";
-              clog("info", `Airbnb ${source} captured ${saved} listing candidate(s)`, "airbnb");
-            }
-            return { targets, saved, discovered: 0 };
-          }
-          return { targets, saved, discovered: 0 };
-        }
-        if (nativePageMatchesTarget(platform, location.href, String(target.target_url))) {
-          const items = extractNativePageItems(platform, document, location.href);
-          const result = await send({
-            type: "nativeScrape",
-            platform,
-            target_id: Number(target.id),
-            page_url: location.href,
-            username: target.username || nativePageUsername(platform, location.href),
-            status: "success",
-            items
-          }, { retries: 1, timeoutMs: 3e4 }).catch(() => null);
-          await send({ type: "clearNativeScrapeState" }, { retries: 0, timeoutMs: 5e3 }).catch(() => null);
-          if (result && result.ok) {
-            targets += items.length;
-            saved += Object.values(result.accepted || {}).reduce((sum, count) => sum + Number(count || 0), 0);
-          }
-        } else {
-          await hsleep(2500);
-          location.href = String(target.target_url);
-          return { targets: targets + 1, saved, discovered: 0 };
-        }
-      }
-      const nextResponse = await send({ type: "getNativeScrapeTarget", platform }, { retries: 1, timeoutMs: 12e3 }).catch(() => null);
-      const next = nextResponse && nextResponse.target ? nextResponse.target : null;
-      if (next && next.target_url && !nativePageMatchesTarget(platform, location.href, String(next.target_url))) {
-        await hsleep(2500);
-        location.href = String(next.target_url);
-        return { targets: targets + 1, saved, discovered: 0 };
-      }
-      return { targets, saved, discovered: 0 };
-    }
     const pinterest = {
       id: "pinterest",
       host: "pinterest.com",
@@ -5967,9 +5971,9 @@
       promise.then(() => clearScrapePass(token), () => clearScrapePass(token));
       return promise;
     }
-    function deferBrowserMediaRevisitForForcedRecovery(platform) {
+    function deferBrowserMediaRevisitForForcedRecovery2(platform) {
       if (!ONE_SHOT_RUNNING2) return false;
-      if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return false;
+      if (!BROWSER_MEDIA_REVISIT_PLATFORMS2.has(platform)) return false;
       return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON2 || "");
     }
     function scheduleOneShotReload(p, reason) {
