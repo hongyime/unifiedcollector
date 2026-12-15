@@ -157,7 +157,7 @@ def test_follow_sweep_state_does_not_abort_on_origin_storage_quota():
 
 
 def test_tiktok_profile_canary_only_reads_an_existing_profile_page():
-    source = (ROOT / "extension/src/content.ts").read_text(encoding="utf-8")
+    source = (ROOT / "extension/src/content/tiktok.ts").read_text(encoding="utf-8")
 
     assert 'tiktok_profile_dom_canary' in source
     assert 'platform: "tiktok", profile' in source

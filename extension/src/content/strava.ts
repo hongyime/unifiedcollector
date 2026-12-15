@@ -32,6 +32,7 @@ import {
 import { bridgeHeaders } from "../shared/ingest_client.js";
 import { igCommentsFromJsonTexts, tiktokCommentsFromApi } from "../shared/social_comments.js";
 import {
+  BROWSER_MEDIA_REVISIT_PLATFORMS,
   CAPTURE,
   DEFAULT_DIRECT_SEND_TIMEOUT_MS,
   DEFAULT_SEND_TIMEOUT_MS,

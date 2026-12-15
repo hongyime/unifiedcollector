@@ -1500,3 +1500,5 @@ export function markBrowserMediaRevisitItems(platform, sink, active) {
     };
   });
 }
+
+export const BROWSER_MEDIA_REVISIT_PLATFORMS = new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
