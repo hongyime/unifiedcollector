@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily UnifiedCollector Chrome recycle
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+Unit=unifiedcollector-chrome-recycle.service
+
+[Install]
+WantedBy=timers.target

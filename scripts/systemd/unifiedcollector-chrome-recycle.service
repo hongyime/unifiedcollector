@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily recycle of UnifiedCollector collector Chrome (renderer leak guard)
+After=unifiedcollector-chrome.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart unifiedcollector-chrome.service
