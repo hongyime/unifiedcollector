@@ -1285,6 +1285,18 @@ export async function sendBrowserMediaRevisitResult(platform, active, result) {
   return false;
 }
 
+
+export let _igRevisitBudgetHooks: {
+  has?: () => boolean;
+  consume?: () => boolean;
+} | null = null;
+export function setInstagramRevisitBudgetHooks(hooks: {
+  has?: () => boolean;
+  consume?: () => boolean;
+}): void {
+  _igRevisitBudgetHooks = hooks;
+}
+
 export async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew = true } = {}) {
   if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return null;
   if (deferBrowserMediaRevisitForForcedRecovery(platform)) return null;
@@ -1389,7 +1401,7 @@ export async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew 
   if (!allowNew) return null;
   const tabId = await browserRevisitTabId();
   if (tabId === null) return null;
-  if (platform === "instagram" && !hasInstagramRevisitBudget()) return null;
+  if (platform === "instagram" && _igRevisitBudgetHooks?.has && !_igRevisitBudgetHooks.has()) return null;
   const reply = await send(
     { type: "getBrowserMediaRevisitTarget", platform, owner: owner || null },
     { retries: 0, timeoutMs: 8000 }
@@ -1397,7 +1409,7 @@ export async function maybeStartBrowserMediaRevisit(platform, owner, { allowNew 
   const target = reply && reply.target;
   if (!target || !target.content_id) return null;
   const claim = { ...target, platform, tab_id: tabId };
-  if (platform === "instagram" && !consumeInstagramRevisitBudget()) {
+  if (platform === "instagram" && _igRevisitBudgetHooks?.consume && !_igRevisitBudgetHooks.consume()) {
     await sendBrowserMediaRevisitResult(platform, claim, {
       type: "browserMediaRevisitResult",
       platform,
@@ -1502,3 +1514,17 @@ export function markBrowserMediaRevisitItems(platform, sink, active) {
 }
 
 export const BROWSER_MEDIA_REVISIT_PLATFORMS = new Set(["instagram", "x", "threads", "facebook", "lemon8"]);
+
+export async function fbWalkGet(key, dflt) {
+  try { const r = await chrome.storage.local.get(key); return r[key] ?? dflt; } catch (e) { return dflt; }
+}
+
+export async function fbWalkSet(key, value) {
+  try { await chrome.storage.local.set({ [key]: value }); } catch (e) {}
+}
+
+export function deferBrowserMediaRevisitForForcedRecovery(platform) {
+  if (!ONE_SHOT_RUNNING) return false;
+  if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return false;
+  return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON || "");
+}

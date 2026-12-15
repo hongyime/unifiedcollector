@@ -27,6 +27,16 @@ _BUNDLE_SIZE_BASELINE_BYTES = {
 _BUNDLE_SIZE_BUDGET_MULTIPLIER = 1.10
 
 
+def _content_source() -> str:
+    """All content-script module sources concatenated (split phase 2)."""
+    parts = []
+    for rel in ["extension/src/content.ts", *sorted(
+        str(p.relative_to(ROOT)) for p in (ROOT / "extension/src/content").glob("*.ts")
+    )]:
+        parts.append((ROOT / rel).read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def _read(relpath: str) -> str:
     # Bundler output lives under extension/dist/ (see
     # docs/plans/extension-bundler.md step 3). The pre-bundle test paths
@@ -639,7 +649,7 @@ def test_x_scraper_accepts_modern_timeline_cells():
 
 def test_intimate_network_filters_are_applied_before_content_is_emitted():
     content = _read("extension/content.js")
-    source = (ROOT / "extension/src/content.ts").read_text(encoding="utf-8")
+    source = _content_source()
 
     assert "const INTIMATE_MAX_POST_LIKES = 500;" in content
     assert "const INTIMATE_MAX_PROFILE_FOLLOWERS = 2500;" in content
@@ -833,7 +843,8 @@ def test_browser_revisit_checks_instagram_budget_before_claim_and_uses_page_url_
     revisit_block = content.split("async function maybeStartBrowserMediaRevisit", 1)[1].split(
         "async function finishBrowserMediaRevisit", 1
     )[0]
-    assert revisit_block.index("hasInstagramRevisitBudget()") < revisit_block.index("getBrowserMediaRevisitTarget")
+    assert revisit_block.index("_igRevisitBudgetHooks?.has()") < revisit_block.index("getBrowserMediaRevisitTarget")
+    assert re.search(r"has:\s*hasInstagramRevisitBudget", content)
     assert "const url = target.post_url;" in revisit_block
     assert "target.post_url || target.source_url" not in revisit_block
     assert "const tabId = await browserRevisitTabId()" in revisit_block
