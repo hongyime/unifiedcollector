@@ -949,7 +949,7 @@ def test_facebook_reports_content_progress_and_zero_progress():
     assert "facebook_content_zero_progress" in facebook_block
     assert "zero_progress_streak" in facebook_block
     assert "media_candidates" in facebook_block
-    assert 'scheduleOneShotReload(this, "zero content")' in facebook_block
+    assert '_oneShotReloadHook?.(this, "zero content")' in facebook_block
 
 
 def test_stalled_scrape_passes_are_force_cleared_on_timeout():
