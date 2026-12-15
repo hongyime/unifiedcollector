@@ -17,6 +17,7 @@ from __future__ import annotations
 from .archive_fallback import ArchiveFallbackHandler
 from .auto_target_seed import AutoTargetSeedHandler
 from .base import PeriodicHandler, SchedulerContext
+from .browser_maintenance import BrowserMaintenanceHandler
 from .bridge_unpaired_alert import BridgeUnpairedAlertHandler
 from .browser_rotation import BrowserRotationHandler
 from .cookie_check import CookieCheckHandler
@@ -55,6 +56,7 @@ HANDLERS: list[PeriodicHandler] = [
     ArchiveFallbackHandler(),
     BrowserRotationHandler(),
     AutoTargetSeedHandler(),
+    BrowserMaintenanceHandler(),
 ]
 
 __all__ = [

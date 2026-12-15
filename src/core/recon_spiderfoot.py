@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import random
 import signal
@@ -13,6 +14,8 @@ import shlex
 import shutil
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from src.core.recon_egress_guard import (
     UnsafeReconTarget,
@@ -303,8 +306,13 @@ async def _reclaim_stale_targets(conn) -> None:
     )
 
 
+_ECHO_MODULES = {"SpiderFoot UI", "sfp__stor_stdout"}
+
+
 def normalize_observation(target_id: str, raw: dict[str, Any]) -> dict[str, Any] | None:
     module = raw.get("module") or raw.get("moduleName") or raw.get("source")
+    if str(module or "") in _ECHO_MODULES:
+        return None  # echo of the seed value itself; carries no new evidence
     observation_type = raw.get("type") or raw.get("eventType") or raw.get("dataType")
     value = raw.get("value") or raw.get("data") or raw.get("content")
     if not module or not observation_type or value in {None, ""}:
@@ -372,6 +380,39 @@ async def _peek_pending_target(conn) -> dict[str, Any] | None:
 async def _store_observations(conn, observations: list[dict[str, Any]]) -> int:
     if not observations:
         return 0
+    # Enrich raw_json with target identity knowable at seed time so the
+    # analyzer bridge can resolve by (platform, platform_user_id) as well
+    # as username. Fetched once for the distinct targets in this batch.
+    _tids = sorted({str(r["target_id"]) for r in observations})
+    _targets: dict[str, dict[str, Any]] = {}
+    try:
+        _rows = await conn.fetch(
+            "SELECT id::text AS id, target_type, target_value, source, scope_json"
+            " FROM recon_targets WHERE id = ANY($1::uuid[])",
+            _tids,
+        )
+        for _r in _rows:
+            _d = dict(_r)
+            _scope = _json_dict(_d.get("scope_json"))
+            _targets[str(_d["id"])] = {
+                "platform": _scope.get("platform") or _d.get("source"),
+                "platform_user_id": _scope.get("platform_user_id"),
+                "username": _d.get("target_value") if _d.get("target_type") == "username" else None,
+                "target_type": _d.get("target_type"),
+            }
+    except Exception:
+        logger.debug("recon observation enrichment lookup failed", exc_info=True)
+    for _row in observations:
+        _ctx = _targets.get(str(_row["target_id"]))
+        if not _ctx:
+            continue
+        _raw = _row.get("raw_json")
+        if not isinstance(_raw, dict):
+            _raw = {"value": _raw}
+            _row["raw_json"] = _raw
+        for _k, _v in _ctx.items():
+            if _v and not _raw.get(_k):
+                _raw[_k] = _v
     await conn.executemany(
         """
         INSERT INTO recon_observations (

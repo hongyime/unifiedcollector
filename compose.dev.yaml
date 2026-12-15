@@ -713,7 +713,10 @@ services:
     env_file:
     - path: .env.dev
       required: false
+    extra_hosts:
+    - "host.docker.internal:host-gateway"
     environment:
+      CHROME_CDP_URL: http://host.docker.internal:9223
       DATABASE_URL: postgresql://collector:development@postgres:5432/unifiedcollector
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/

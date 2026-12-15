@@ -1206,10 +1206,13 @@ services:
       WA_STAGING_ENABLED: "${WA_STAGING_ENABLED:-0}"
       WA_STAGING_MERGE_INTERVAL_MS: "${WA_STAGING_MERGE_INTERVAL_MS:-5000}"
       WA_STAGING_BATCH_MAX: "${WA_STAGING_BATCH_MAX:-1000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}/media:/media"
       - "${UNIFIEDCOLLECTOR_HOST_ROOT:-/media/sg-ultra/unifiedcollector}:/vault"
       - ../credentials:/app/credentials
+      - ../tmp:/app/tmp
       - sessions_data:/app/sessions
       - /var/lib/unifiedcollector/recon-admission:/var/lib/unifiedcollector/recon-admission
       - ./../config/task-37-admission-policy.json:/app/config/task-37-admission-policy.json:ro
@@ -1604,13 +1607,15 @@ services:
     container_name: unifiedcollector_browser_cookie_vault
     command: python -m src.tools.browser_cookie_vault
     mem_limit: 128m
-    # The active extension Chrome exposes CDP on host loopback. Host networking
-    # lets the vault read that profile without publishing the CDP port.
-    network_mode: host
+    # CDP on host loopback via host-gateway; bridge networking so other
+    # stack services (dashboard/analyzer) can resolve this container name
+    # for /health evidence. Host networking hid it from Docker DNS.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       # Chrome's DNS-rebinding guard is worked around inside the daemon by
       # forcing the Host header to "localhost:<port>" on the HTTP call.
-      CHROME_CDP_URL: ${CHROME_CDP_URL:-http://127.0.0.1:9223}
+      CHROME_CDP_URL: ${CHROME_CDP_URL:-http://host.docker.internal:9223}
       BROWSER_COOKIE_VAULT_DIR: "/app/credentials/browser_cookies"
       BROWSER_COOKIE_VAULT_INTERVAL_SECONDS: "300"
       BROWSER_COOKIE_VAULT_KEEP_SNAPSHOTS: "10"

@@ -971,3 +971,47 @@ def test_run_spiderfoot_once_rejects_paid_module_before_claim(monkeypatch):
     assert report["status"] == "blocked"
     assert not conn.claimed
     assert conn.transactions == 0
+
+
+def test_normalize_observation_drops_echo_modules():
+    from src.core.recon_spiderfoot import normalize_observation
+
+    assert normalize_observation("t1", {"module": "SpiderFoot UI", "type": "Internet Name", "value": "x.com"}) is None
+    assert normalize_observation("t1", {"module": "sfp__stor_stdout", "type": "X", "value": "y"}) is None
+    kept = normalize_observation("t1", {"module": "maigret", "type": "ACCOUNT_EXTERNAL_OWNED", "value": "https://example.com/u"})
+    assert kept is not None and kept["module"] == "maigret"
+
+
+async def test_store_observations_enriches_raw_json_with_target_identity():
+    from src.core.recon_spiderfoot import _store_observations
+
+    captured: dict = {}
+
+    class Conn:
+        async def fetch(self, query, tids):
+            assert "recon_targets" in query
+            return [{
+                "id": "t1",
+                "target_type": "username",
+                "target_value": "alice",
+                "source": "collector:social_users",
+                "scope_json": '{"platform": "instagram", "platform_user_id": "42"}',
+            }]
+
+        async def executemany(self, query, rows):
+            captured["rows"] = rows
+
+    n = await _store_observations(Conn(), [{
+        "target_id": "t1",
+        "module": "maigret",
+        "observation_type": "ACCOUNT_EXTERNAL_OWNED",
+        "value": "https://example.com/alice",
+        "confidence": 0.5,
+        "raw_json": {"sitename": "Example"},
+    }])
+    assert n == 1
+    raw = json.loads(captured["rows"][0][6])
+    assert raw["platform"] == "instagram"
+    assert raw["platform_user_id"] == "42"
+    assert raw["username"] == "alice"
+    assert raw["sitename"] == "Example"

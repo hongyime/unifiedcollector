@@ -88,6 +88,7 @@ async def _append_source_rows(
             "source_record_id": str(row.get("source_record_id") or ""),
             "seen_at": row.get("seen_at"),
             **({"platform": row["platform"]} if row.get("platform") else {}),
+            **({"platform_user_id": str(row["platform_user_id"])} if row.get("platform_user_id") else {}),
         })
 
 
@@ -187,6 +188,8 @@ async def seed_recon_targets_from_collector(
             WITH ranked AS (
                 SELECT CONCAT(platform, ':', COALESCE(uid, platform_user_id, username)) AS source_record_id,
                        platform AS collector_source,
+                       platform,
+                       COALESCE(NULLIF(uid, ''), NULLIF(platform_user_id, '')) AS platform_user_id,
                        NULLIF(username, '') AS target_value,
                        COALESCE(last_seen, first_seen) AS seen_at,
                        row_number() OVER (
@@ -215,6 +218,8 @@ async def seed_recon_targets_from_collector(
                 "source_table": "social_users",
                 "source_record_id": row["source_record_id"],
                 "seen_at": row["seen_at"],
+                **({"platform": row["platform"]} if row.get("platform") else {}),
+                **({"platform_user_id": str(row["platform_user_id"])} if row.get("platform_user_id") else {}),
             })
 
     # Durable source snapshots. These tables are written by the Website,
@@ -277,7 +282,8 @@ async def seed_recon_targets_from_collector(
         rows = await conn.fetch(
             """
             SELECT id::text AS source_record_id, source AS collector_source,
-                   target_type, NULLIF(target_id, '') AS target_value, created_at AS seen_at
+                   target_type, NULLIF(target_id, '') AS target_value,
+                   NULLIF(target_name, '') AS target_name, created_at AS seen_at
             FROM collection_targets
             WHERE target_type IN ('user', 'username', 'channel', 'domain')
               AND NULLIF(target_id, '') IS NOT NULL
@@ -290,13 +296,21 @@ async def seed_recon_targets_from_collector(
         )
         for row in rows:
             raw_type = str(row["target_type"] or "username").lower()
+            value = row["target_value"]
+            extra: dict[str, Any] = {"platform": row["collector_source"]}
+            # Username recon must target the handle analyzer resolves by,
+            # not the numeric platform id stored in target_id.
+            if raw_type in {"user", "username"} and row.get("target_name"):
+                extra["platform_user_id"] = str(value)
+                value = row["target_name"]
             candidates.append({
                 "target_type": raw_type,
-                "target_value": row["target_value"],
+                "target_value": value,
                 "collector_source": row["collector_source"],
                 "source_table": "collection_targets",
                 "source_record_id": row["source_record_id"],
                 "seen_at": row["seen_at"],
+                **extra,
             })
 
     if approved_source_identities is not None:
@@ -373,6 +387,10 @@ async def seed_recon_targets_from_collector(
         }
         if row.get("platform"):
             scope["platform"] = row["platform"]
+        if row.get("platform_user_id"):
+            scope["platform_user_id"] = str(row["platform_user_id"])
+        if row.get("target_type") == "username":
+            scope["username"] = row["target_value"]
         if modules:
             scope["modules"] = modules
         try:

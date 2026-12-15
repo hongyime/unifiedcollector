@@ -44,7 +44,7 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # bluesky/pinterest replaced by one collector_profiles service (768m, runner
 # without --source, env union of the four). Reviewed in the same commit;
 # storage-root default unchanged.
-FROZEN_COMPOSE_SHA256 = "ed5df38cd7fdb8359b414343e50ce598a366e2f16a85646bcb961620352a23cd"
+FROZEN_COMPOSE_SHA256 = "c8a76ceafb867ad7a9901a035e3a086a1ba41d06f251ac0832c64403b78a13d1"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"
