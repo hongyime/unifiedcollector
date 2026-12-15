@@ -750,6 +750,10 @@
   function setXProfileHeaderCaptureHook(fn) {
     _xProfileHeaderCaptureHook = fn;
   }
+  var _oneShotReloadHook2 = null;
+  function setOneShotReloadHook(fn) {
+    _oneShotReloadHook2 = fn;
+  }
   async function attemptRecoverablePageInteraction(platformId, shell) {
     if (!PAGE_RECOVERY_ENABLED.has(platformId) || !shell) return false;
     if (platformId === "x" && shell.reason === "failed_script_url") {
@@ -820,8 +824,8 @@
   function urlId(u) {
     let s = u || "";
     try {
-      const x = new URL(u);
-      s = x.origin + x.pathname;
+      const x2 = new URL(u);
+      s = x2.origin + x2.pathname;
     } catch (e) {
     }
     let h = 5381;
@@ -1594,6 +1598,70 @@
     if (!ONE_SHOT_RUNNING) return false;
     if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return false;
     return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON || "");
+  }
+  function parseEmbeddedState(ids) {
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el && el.textContent) {
+        try {
+          return JSON.parse(el.textContent);
+        } catch (e) {
+        }
+      }
+    }
+    return null;
+  }
+  function textOf(sel, root = document) {
+    try {
+      const el = root.querySelector(sel);
+      return el ? (el.innerText || el.textContent || "").trim() : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function instagramVerifiedBadge(root) {
+    if (!root || !root.querySelectorAll) return false;
+    const elements = [root, ...root.querySelectorAll("svg[aria-label], [title], header, a")];
+    return elements.some((element) => [
+      element.getAttribute && element.getAttribute("aria-label"),
+      element.getAttribute && element.getAttribute("title"),
+      element.textContent
+    ].some((label) => {
+      const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
+      if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
+      return /\bverified\b/.test(normalized) || /\bsponsored\b/.test(normalized) || /\bsuggested for you\b/.test(normalized);
+    }));
+  }
+  function threadsVerifiedBadge(root) {
+    if (!root || !root.querySelectorAll) return false;
+    const authorLink = root.matches && root.matches('a[href*="/@"]') ? root : root.querySelector('a[href*="/@"]');
+    if (!authorLink) return false;
+    const authorRegion = authorLink.closest("header") || authorLink.parentElement;
+    if (!authorRegion) return false;
+    const elements = [authorRegion, ...authorRegion.querySelectorAll("[aria-label],[title]")];
+    return elements.some((element) => [
+      element.getAttribute && element.getAttribute("aria-label"),
+      element.getAttribute && element.getAttribute("title")
+    ].some((label) => {
+      const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
+      if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
+      return /\bverified\b/.test(normalized);
+    }));
+  }
+  function xVerifiedBadge(root) {
+    if (!root || root.nodeType === 9) return false;
+    const nameRegion = root.matches && root.matches('[data-testid="User-Name"],[data-testid="UserName"]') ? root : root.querySelector && root.querySelector('[data-testid="User-Name"],[data-testid="UserName"]');
+    if (!nameRegion) return false;
+    return Boolean(nameRegion.querySelector(
+      '[data-testid="icon-verified"], [aria-label="Verified account"], [aria-label="Verified"]'
+    ));
+  }
+  function allowForYouFeedPass(platform) {
+    try {
+      return lsGet("uc_allow_for_you_feed", "0") === "1" || lsGet("uc_" + platform + "_allow_for_you_feed", "0") === "1";
+    } catch (e) {
+      return false;
+    }
   }
 
   // src/content/lemon8.ts
@@ -2782,18 +2850,6 @@
     visit(state);
     return { posts, commentsByPost };
   }
-  function parseEmbeddedState2(ids) {
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el && el.textContent) {
-        try {
-          return JSON.parse(el.textContent);
-        } catch (e) {
-        }
-      }
-    }
-    return null;
-  }
   async function fetchTikTokFollowingFeed(owner) {
     try {
       const entries = performance.getEntriesByType("resource");
@@ -3221,7 +3277,7 @@
     async runCycle() {
       const entity = this.entity();
       const owner = ownerFromStoredOrDom("tiktok", () => {
-        const state2 = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+        const state2 = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
         const scope = state2 && state2.__DEFAULT_SCOPE__;
         return scope && scope["webapp.app-context"] && scope["webapp.app-context"].user && scope["webapp.app-context"].user.uniqueId || state2 && state2.AppContext && state2.AppContext.user && state2.AppContext.user.uniqueId || "";
       });
@@ -3283,7 +3339,7 @@
       const lastDetailVisit = Number(localStorage.getItem(detailVisitKey) || "0");
       const onDetailPage = /\/@[^/?#]+\/video\/\d+/.test(location.pathname);
       if (!revisit && onDetailPage && lastDetailVisit && Date.now() - lastDetailVisit < 6e4) {
-        const state2 = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+        const state2 = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
         if (state2) {
           const structured = tiktokStructuredState(state2, "");
           if (structured.posts.length) {
@@ -3331,7 +3387,7 @@
       await autoScroll(forcedRecovery ? 3 : 10, 1400, forcedRecovery ? 800 : 1800, {
         maxPauseMs: forcedRecovery ? 1500 : 3500
       });
-      const state = parseEmbeddedState2(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
+      const state = parseEmbeddedState(["__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", "sigi-persisted-data"]);
       if (/^\/@[^/?#]+\/?$/.test(location.pathname || "")) {
         const avatar = document.querySelector('[data-e2e="user-avatar"] img, [data-e2e="user-avatar"] picture img');
         const profile = {
@@ -3515,6 +3571,664 @@
       }
       if (activeRevisit) await finishTikTokRevisit(activeRevisit, response, sink.items.length, entity);
       return { targets: 1, saved: sink.items.length, discovered: 0 };
+    }
+  };
+
+  // src/content/dom.ts
+  function domPostUrlForElement(el, platform) {
+    try {
+      const root = el && (el.closest('[role="article"], article, [data-pressable-container], [data-testid]') || el.parentElement);
+      const links = root ? [...root.querySelectorAll("a[href]")] : [];
+      let href = "";
+      if (platform === "instagram") {
+        if (/^\/(?:p|reel|reels|tv|stories)\//.test(location.pathname || "")) {
+          return new URL(location.pathname, location.origin).href;
+        }
+        const link = links.find((a) => /^\/(?:p|reel|reels|tv|stories)\//.test(a.getAttribute("href") || ""));
+        href = link && (link.getAttribute("href") || link.href || "");
+      } else if (platform === "threads") {
+        const link = links.find((a) => /\/@[^/]+\/post\//.test(a.getAttribute("href") || ""));
+        href = link && (link.getAttribute("href") || link.href || "");
+      } else if (platform === "facebook") {
+        const link = links.find((a) => {
+          const h = a.getAttribute("href") || "";
+          return /\/(posts|photos|videos)\//.test(h) || /^\/(?:photo|permalink|story)\.php/i.test(h);
+        });
+        href = link && (link.getAttribute("href") || link.href || "");
+      }
+      return href ? new URL(href, location.href).href : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function harvestDom(entity, { imgRe, junkRe, platform }) {
+    const sink = makeSink();
+    const fbPhotoUpload = platform === "facebook" ? { browser_upload: true, browser_upload_only: true } : null;
+    const exceedsPostEngagement = (node) => (platform === "facebook" || platform === "threads" || platform === "instagram") && postEngagementExceedsLimit(node && node.closest && node.closest('[data-pressable-container],[role="article"],article'));
+    const insideVerifiedThreadPost = (node) => platform === "threads" && threadsVerifiedBadge(
+      node && node.closest && node.closest('[data-pressable-container],[role="article"],article')
+    );
+    const insideVerifiedOrSuggestedIgPost = (node) => platform === "instagram" && instagramVerifiedBadge(
+      node && node.closest && node.closest('[data-pressable-container],[role="article"],article')
+    );
+    document.querySelectorAll("img").forEach((im) => {
+      if (insideVerifiedThreadPost(im)) return;
+      if (insideVerifiedOrSuggestedIgPost(im)) return;
+      if (exceedsPostEngagement(im)) return;
+      if (imageLooksTooSmall(im, 120)) return;
+      imageUrlsFromElement(im).forEach((u) => {
+        if (u && imgRe.test(u) && !junkRe.test(u))
+          sink.add({
+            content_id: "img_" + urlId(u),
+            content_type: "photo",
+            url: u,
+            entity_name: entity,
+            kind: "post",
+            ...fbPhotoUpload || {},
+            meta: {
+              dom_asset_role: "image",
+              post_url: domPostUrlForElement(im, platform)
+            }
+          });
+      });
+    });
+    document.querySelectorAll('[style*="url("]').forEach((el) => {
+      if (insideVerifiedThreadPost(el)) return;
+      if (insideVerifiedOrSuggestedIgPost(el)) return;
+      if (exceedsPostEngagement(el)) return;
+      if (elementLooksTooSmall(el, 140)) return;
+      const values = [
+        el.getAttribute && el.getAttribute("style"),
+        (() => {
+          try {
+            return getComputedStyle(el).backgroundImage;
+          } catch (e) {
+            return "";
+          }
+        })()
+      ];
+      values.flatMap(urlsFromCssValue).forEach((u) => {
+        if (u && imgRe.test(u) && !junkRe.test(u)) {
+          sink.add({
+            content_id: "bg_" + urlId(u),
+            content_type: "photo",
+            url: u,
+            entity_name: entity,
+            kind: "post",
+            ...fbPhotoUpload || {},
+            meta: { dom_asset_role: "background_image", post_url: domPostUrlForElement(el, platform) }
+          });
+        }
+      });
+    });
+    document.querySelectorAll("video").forEach((v) => {
+      if (insideVerifiedThreadPost(v)) return;
+      if (insideVerifiedOrSuggestedIgPost(v)) return;
+      if (exceedsPostEngagement(v)) return;
+      if (v.poster && /https?:/.test(v.poster) && !junkRe.test(v.poster))
+        sink.add({
+          content_id: "poster_" + urlId(v.poster),
+          content_type: "photo",
+          url: v.poster,
+          entity_name: entity,
+          kind: "post",
+          ...fbPhotoUpload || {},
+          meta: { dom_asset_role: "video_poster", post_url: domPostUrlForElement(v, platform) }
+        });
+      videoUrlsFromElement(v).forEach((u) => {
+        sink.add({
+          content_id: "vid_" + urlId(u),
+          content_type: "video",
+          url: u,
+          entity_name: entity,
+          kind: "post",
+          browser_upload: true,
+          browser_upload_only: true,
+          meta: { dom_asset_role: "video", post_url: domPostUrlForElement(v, platform) }
+        });
+      });
+    });
+    return sink;
+  }
+  function harvestPermalinkPosts(linkRe, idFrom, platform = "") {
+    const byId = /* @__PURE__ */ new Map();
+    document.querySelectorAll("a[href]").forEach((a) => {
+      const m = (a.getAttribute("href") || "").match(linkRe);
+      if (!m) return;
+      const pid = idFrom(m);
+      if (!pid || byId.has(pid)) return;
+      const box = a.closest('[data-pressable-container],[role="article"],article') || a.parentElement;
+      if (platform === "threads" && threadsVerifiedBadge(box)) return;
+      if (platform === "instagram" && instagramVerifiedBadge(box)) return;
+      if ((platform === "threads" || platform === "facebook" || platform === "instagram") && postEngagementExceedsLimit(box)) return;
+      let caption = "";
+      try {
+        caption = (box && box.innerText || "").trim().slice(0, 2200);
+      } catch (e) {
+      }
+      if (!caption) return;
+      byId.set(pid, {
+        platform_post_id: pid,
+        caption,
+        media_type: "post",
+        hashtags: (caption.match(/#[\w.]+/g) || []).map((s) => s.slice(1)),
+        mentions: (caption.match(/@[\w.]+/g) || []).map((s) => s.slice(1))
+      });
+    });
+    return [...byId.values()];
+  }
+  function collectPermalinkAuthors(re, skip, platform = "") {
+    const set = /* @__PURE__ */ new Set();
+    document.querySelectorAll("a[href]").forEach((a) => {
+      const m = (a.getAttribute("href") || "").match(re);
+      const box = a.closest('[data-pressable-container],[role="article"],article');
+      if (platform === "x" && xVerifiedBadge(box)) return;
+      if (platform === "threads" && threadsVerifiedBadge(box)) return;
+      if (platform === "instagram" && instagramVerifiedBadge(box)) return;
+      if (m && m[1] && m[1].length < 40 && !(skip && skip.test(m[1]))) set.add(m[1]);
+    });
+    return [...set].map((u) => ({ username: u }));
+  }
+  var THREADS_IMG = { imgRe: /(cdninstagram|fbcdn)\.net/, junkRe: /s150x150|s320x320|profile_pic|rsrc\.php/ };
+  async function threadsSelectFeed(want) {
+    try {
+      const other = want === "Following" ? "For you" : "Following";
+      const find = (txt) => [...document.querySelectorAll('div[role="button"],a[role="link"],span,div')].find((e) => (e.textContent || "").trim() === txt && e.offsetParent !== null);
+      let item = find(want);
+      if (!item) {
+        const opener = find(other);
+        if (opener) {
+          opener.click();
+          await sleep(jitter(1200));
+          item = find(want);
+        }
+      }
+      if (item) {
+        item.click();
+        await sleep(jitter(2e3));
+        return true;
+      }
+    } catch (e) {
+    }
+    return false;
+  }
+  var thNoAcct = () => new Set(lsGet("uc_th_noacct", "").split(",").filter(Boolean));
+  function thMarkNoAcct(user) {
+    const s = thNoAcct();
+    s.add(user);
+    let arr = [...s];
+    if (arr.length > 1e3) arr = arr.slice(-1e3);
+    lsSet("uc_th_noacct", arr.join(","));
+  }
+  function threadsProfileMissing() {
+    try {
+      const t = (document.body.innerText || "").toLowerCase();
+      if (/isn['’]t available|page not found|sorry, this page|couldn['’]t find this account/.test(t)) return true;
+    } catch (e) {
+    }
+    return false;
+  }
+  function pickThreadsNext(pool) {
+    if (!pool || !pool.length) return null;
+    const dead = thNoAcct();
+    let seen = lsGet("uc_th_seen", "").split(",").filter(Boolean);
+    let cand = pool.map((t) => t.username).find((u) => u && !seen.includes(u) && !dead.has(u));
+    if (!cand) {
+      seen = [];
+      cand = pool.map((t) => t.username).find((u) => u && !dead.has(u));
+    }
+    if (!cand) return null;
+    seen.push(cand);
+    if (seen.length > 300) seen = seen.slice(-300);
+    lsSet("uc_th_seen", seen.join(","));
+    return cand;
+  }
+  var threads = {
+    id: "threads",
+    host: "www.threads.com",
+    label: "Threads",
+    entity() {
+      const m = location.pathname.match(/^\/@([^/?#]+)/);
+      return m ? m[1] : "feed";
+    },
+    // Scrape one Threads profile we navigated to (the IG→Threads reverse direction).
+    async _scrapeProfile(user, forcedRecovery = false) {
+      clog("info", `Threads profile @${user} \u2014 scraping (IG-known real account)`, "threads");
+      await reportBrowserRecoveryProbe("threads", user, { mode: "profile" });
+      await autoScroll(forcedRecovery ? 4 : 8, 1400, forcedRecovery ? 900 : 1800, {
+        maxPauseMs: forcedRecovery ? 1500 : 3500
+      });
+      const sink = harvestDom(user, { ...THREADS_IMG, platform: "threads" });
+      const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
+      markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
+      const posts = harvestPermalinkPosts(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
+      const ingestPayload = {
+        type: "ingest",
+        platform: "threads",
+        username: user,
+        items: sink.items,
+        record_empty: true,
+        probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
+        probe_meta: { posts: posts.length, mode: "profile" }
+      };
+      const ingestResponse = forcedRecovery ? (sendSideEffect(
+        ingestPayload,
+        "threads",
+        `Threads @${user} forced media write`,
+        { timeoutMs: 12e3 }
+      ), null) : await send(ingestPayload);
+      if (activeMediaRevisit && !forcedRecovery) {
+        await finishBrowserMediaRevisit("threads", activeMediaRevisit, ingestResponse, sink.items.length, user);
+      }
+      if (posts.length) {
+        const postsPayload = { type: "posts", platform: "threads", username: user, posts };
+        if (forcedRecovery) {
+          sendSideEffect(postsPayload, "threads", `Threads @${user} forced post write`, { timeoutMs: 12e3 });
+        } else {
+          await send(postsPayload);
+        }
+        clog("info", `Threads @${user}: ${posts.length} post(s)`, "threads");
+      }
+      return { saved: sink.items.length, posts: posts.length };
+    },
+    async runCycle() {
+      const owner = ownerFromStoredOrDom("threads", threadsLoggedInOwner);
+      const forcedRecovery = forcedRecoveryMode("threads");
+      if (!forcedRecovery && await maybeSweepFollowGraph({
+        platform: "threads",
+        owner,
+        urls: {
+          following: "https://www.threads.com/@" + encodeURIComponent(owner) + "/following",
+          followers: "https://www.threads.com/@" + encodeURIComponent(owner) + "/followers",
+          followingPath: new RegExp("^/@" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/following/?$", "i"),
+          followersPath: new RegExp("^/@" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/followers/?$", "i")
+        },
+        homeUrl: "https://www.threads.com/"
+      })) return { targets: 1, saved: 0, posts: 0, discovered: 0 };
+      const mediaRevisit = forcedRecovery ? null : await maybeStartBrowserMediaRevisit("threads", owner);
+      if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, posts: 0, discovered: 0 };
+      if (/^\/@/.test(location.pathname)) {
+        const user = this.entity();
+        if (threadsProfileMissing()) {
+          const activeMediaRevisit2 = await currentBrowserMediaRevisit("threads");
+          if (activeMediaRevisit2) {
+            await finishBrowserMediaRevisit("threads", activeMediaRevisit2, null, 0, user);
+          }
+          thMarkNoAcct(user);
+          clog("info", `Threads @${user}: no Threads account \u2014 blacklisted from reverse rotation`, "threads");
+        } else {
+          const r = await this._scrapeProfile(user, forcedRecovery);
+          lsSet("uc_th_target", "");
+          await sleep(jitter(4e3));
+          location.href = "https://www.threads.com/";
+          return { targets: 1, saved: r.saved, posts: r.posts, discovered: 0 };
+        }
+        lsSet("uc_th_target", "");
+        await sleep(jitter(2500));
+        location.href = "https://www.threads.com/";
+        return { targets: 1, saved: 0, posts: 0, discovered: 0 };
+      }
+      const c = lsBump("uc_th_cyc");
+      const feed = allowForYouFeedPass("threads") && c % 4 === 0 ? await threadsSelectFeed("For you") ? "foryou" : "feed" : await threadsSelectFeed("Following") ? "following" : "feed";
+      clog("info", `Threads cycle on ${feed} \u2014 scrolling`, "threads");
+      await reportBrowserRecoveryProbe("threads", feed, { mode: "feed", feed });
+      await autoScroll(forcedRecovery ? 4 : 10, 1400, forcedRecovery ? 900 : 1800, {
+        maxPauseMs: forcedRecovery ? 1500 : 3500
+      });
+      const sink = harvestDom(feed, { ...THREADS_IMG, platform: "threads" });
+      const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
+      markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
+      const posts = harvestPermalinkPosts(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
+      const authors = collectPermalinkAuthors(/^\/@([A-Za-z0-9._]{1,30})(?:\/|$)/, /^(search|explore|activity|saved)$/, "threads");
+      const ingestPayload = {
+        type: "ingest",
+        platform: "threads",
+        username: feed,
+        items: sink.items,
+        record_empty: true,
+        probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
+        probe_meta: { posts: posts.length, authors: authors.length, feed }
+      };
+      const ingestResponse = forcedRecovery ? (sendSideEffect(
+        ingestPayload,
+        "threads",
+        `Threads ${feed} forced media write`,
+        { timeoutMs: 12e3 }
+      ), null) : await send(ingestPayload);
+      if (activeMediaRevisit && !forcedRecovery) {
+        await finishBrowserMediaRevisit("threads", activeMediaRevisit, ingestResponse, sink.items.length, feed);
+      }
+      if (posts.length) {
+        const postsPayload = { type: "posts", platform: "threads", username: feed, posts };
+        if (forcedRecovery) {
+          sendSideEffect(postsPayload, "threads", `Threads ${feed} forced post write`, { timeoutMs: 12e3 });
+        } else {
+          await send(postsPayload);
+        }
+        clog("info", `Threads ${feed}: ${posts.length} post(s)`, "threads");
+      }
+      if (authors.length) {
+        const usersPayload = { type: "users", platform: "threads", context: feed, users: authors };
+        if (forcedRecovery) {
+          sendSideEffect(usersPayload, "threads", `Threads ${feed} forced user write`, { timeoutMs: 12e3 });
+        } else {
+          await send(usersPayload);
+        }
+      }
+      if (!forcedRecovery && c % 3 === 0) {
+        try {
+          const resp = await send({ type: "getTargets", platform: "threads" }) || [];
+          const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && t.username);
+          const next = pickThreadsNext(pool);
+          if (next) {
+            lsSet("uc_th_target", next);
+            clog("info", `Threads \u2192 visiting IG-known @${next} (reverse cross-pollination)`, "threads");
+            await sleep(jitter(3e3));
+            location.href = "https://www.threads.com/@" + next;
+          }
+        } catch (e) {
+        }
+      }
+      return { targets: 1, saved: sink.items.length, posts: posts.length, discovered: authors.length };
+    }
+  };
+  var FB_WALK_EVERY = 4;
+  var FB_RESERVED_PATHS = /* @__PURE__ */ new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
+  async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
+    try {
+      if (!isFeed) {
+        await fbWalkSet("uc_fb_walk_target", "");
+        clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
+        await sleep(jitter(4e3));
+        location.href = "https://www.facebook.com/";
+        return true;
+      }
+      if (!isFeed || forcedRecovery) return false;
+      const n = Number(await fbWalkGet("uc_fb_walk_n", 0)) + 1;
+      await fbWalkSet("uc_fb_walk_n", n);
+      if (n % FB_WALK_EVERY !== 0) return false;
+      const resp = await send({ type: "getTargets", platform: "facebook" }) || [];
+      const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || "") && !FB_RESERVED_PATHS.has(String(t.username).toLowerCase()));
+      let seen = String(await fbWalkGet("uc_fb_walk_seen", "")).split(",").filter(Boolean);
+      let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
+      if (!next) {
+        seen = [];
+        next = pool.length ? pool[0].username : null;
+      }
+      if (!next) return false;
+      seen.push(next);
+      await fbWalkSet("uc_fb_walk_seen", seen.slice(-300).join(","));
+      await fbWalkSet("uc_fb_walk_target", next);
+      clog("info", `Facebook walk \u2192 visiting ${next} for its profile`, "facebook");
+      await sleep(jitter(3e3));
+      location.href = "https://www.facebook.com/" + encodeURIComponent(next);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function facebookHandleFromLocation() {
+    try {
+      if (/^\/profile\.php/i.test(location.pathname)) {
+        return new URLSearchParams(location.search).get("id") || "profile.php";
+      }
+      const m = location.pathname.match(/^\/([^/?#]+)/);
+      return m ? m[1] : "feed";
+    } catch (e) {
+      return "feed";
+    }
+  }
+  function scrapeFacebookProfile(entity, person) {
+    if (!entity || entity === "feed") return null;
+    const path = location.pathname;
+    const isProfilePath = /\/profile\.php/i.test(path) || /^\/[A-Za-z0-9.]+\/?$/.test(path);
+    if (!isProfilePath) return null;
+    const body = document.body ? document.body.innerText || "" : "";
+    const name = textOf("h1") || null;
+    const followers = compactCount((body.match(/([\d,.]+\s*[KMB]?)\s+followers/i) || [])[1]);
+    const friends = compactCount((body.match(/([\d,.]+\s*[KMB]?)\s+friends/i) || [])[1]);
+    const avatar = [...document.querySelectorAll("image, img")].map((im) => im.href && im.href.baseVal || im.currentSrc || im.src).find((u) => u && /fbcdn\.net/.test(u) && !/emoji|rsrc\.php|static/i.test(u)) || null;
+    return {
+      platform_user_id: entity,
+      username: entity,
+      display_name: name,
+      followers_count: followers,
+      friends_count: friends,
+      is_person: Boolean(person),
+      profile_pic_url: avatar,
+      metadata: { source: "facebook_dom_profile", url: location.href, limited: !name && !person }
+    };
+  }
+  function facebookPostIdFromHref(href) {
+    const s = String(href || "").replace(/^https?:\/\/(?:www\.)?facebook\.com/i, "").split("#")[0];
+    const patterns = [
+      /\/posts\/(pfbid[\w]+|\d{6,})/i,
+      /\/photos\/(?:[^/?#]+\/)?(?:a\.\d+\/)?(?:\d+\/)?(pfbid[\w]+|\d{6,})/i,
+      /\/videos\/(pfbid[\w]+|\d{6,})/i,
+      /[?&]story_fbid=(pfbid[\w]+|\d{6,})/i,
+      /\/permalink\.php\?(?:[^#]*&)?story_fbid=(pfbid[\w]+|\d{6,})/i,
+      /\/share\/(?:p|v|r)\/([^/?#]+)/i
+    ];
+    for (const re of patterns) {
+      const m = s.match(re);
+      if (m && m[1]) return m[1];
+    }
+    return "";
+  }
+  function facebookAuthorFromArticle(art, fallback) {
+    try {
+      const link = [...art.querySelectorAll("a[href]")].map((a) => {
+        const raw = a.getAttribute("href") || "";
+        let url;
+        try {
+          url = new URL(raw, location.origin);
+        } catch (e) {
+          return null;
+        }
+        if (!/(^|\.)facebook\.com$/i.test(url.hostname)) return null;
+        const path = url.pathname || "";
+        if (/^\/profile\.php$/i.test(path)) {
+          return url.searchParams.get("id");
+        }
+        if (/^\/people\//i.test(path)) {
+          const parts = path.split("/").filter(Boolean);
+          return parts[parts.length - 1] || null;
+        }
+        return (path.match(/^\/([A-Za-z0-9.]{5,80})(?:\/|$)/) || [])[1] || null;
+      }).find((name) => name && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story|permalink|profile|sharer|login|policies|active|reel|photo|video|videos|posts)$/i.test(name));
+      return link || fallback || null;
+    } catch (e) {
+      return fallback || null;
+    }
+  }
+  function harvestFacebookPosts(entity) {
+    const byId = /* @__PURE__ */ new Map();
+    document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]').forEach((art) => {
+      try {
+        if (art.closest && art.closest('[aria-label*="Stories" i]')) return;
+        const text = String(art.innerText || "").replace(/\s+/g, " ").trim();
+        if (text.length < 30) return;
+        if (/^(what['’]?s on your mind|create story|add to your post|stories|reels)\b/i.test(text)) return;
+        if (postEngagementExceedsLimit(art)) return;
+        const hrefs = [...art.querySelectorAll("a[href]")].map((a) => a.getAttribute("href") || "").filter((h) => !/\/stories\//i.test(h));
+        const linkId = hrefs.map(facebookPostIdFromHref).find(Boolean);
+        const pid = linkId || "fbdom_" + urlId(`${entity}|${location.pathname}|${text.slice(0, 800)}`);
+        if (byId.has(pid)) return;
+        byId.set(pid, {
+          platform_post_id: pid,
+          author_username: facebookAuthorFromArticle(art, entity !== "feed" ? entity : null),
+          caption: text.slice(0, 2200),
+          media_type: "post",
+          hashtags: (text.match(/#[\w.]+/g) || []).map((s) => s.slice(1)),
+          mentions: (text.match(/@[\w.]+/g) || []).map((s) => s.slice(1)),
+          metadata: {
+            source: linkId ? "facebook_dom_article" : "facebook_dom_article_fallback",
+            url: hrefs.find((href) => facebookPostIdFromHref(href)) || location.href,
+            synthetic_id: !linkId
+          }
+        });
+      } catch (e) {
+      }
+    });
+    return [...byId.values()].slice(0, 50);
+  }
+  function facebookProgressKey() {
+    return "uc_facebook_zero_progress_" + location.pathname.replace(/[^A-Za-z0-9_/-]/g, "_").slice(0, 180);
+  }
+  function facebookBumpZeroProgress() {
+    const key = facebookProgressKey();
+    const value = lsNum(key) + 1;
+    lsSet(key, String(value));
+    return value;
+  }
+  function facebookClearZeroProgress() {
+    lsSet(facebookProgressKey(), "0");
+  }
+  async function facebookReportPageHealth(status, reason, counts) {
+    return send({
+      type: "pageHealth",
+      platform: "facebook",
+      label: "Facebook",
+      status,
+      reason,
+      url: location.href,
+      title: document.title || "",
+      sample: status === "healthy" ? null : compactSample(visiblePageText()),
+      content_counts: {
+        ...pageContentCounts(),
+        ...counts || {}
+      }
+    }).catch(() => null);
+  }
+  var facebook = {
+    id: "facebook",
+    host: "www.facebook.com",
+    label: "Facebook",
+    entity() {
+      const h = facebookHandleFromLocation();
+      return h && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|pages|business|privacy)$/i.test(h) ? h : "feed";
+    },
+    // Download MEDIA only from a REAL PERSON's profile (user: not pages, not groups).
+    // Heuristic: a profile URL showing friend UI ("Add friend"/"Friends"/"Mutual"),
+    // without page UI ("follow this Page"/"Send message" to a Page). Conservative —
+    // when unsure we DON'T download (avoids page/group media).
+    _isPerson() {
+      const path = location.pathname;
+      if (/\/(groups|watch|marketplace|reels|events|gaming|pages)\b/.test(path) || /^\/(home)?$/.test(path)) return false;
+      const isProfilePath = /\/profile\.php/.test(path) || /^\/[A-Za-z0-9.]+\/?$/.test(path);
+      if (!isProfilePath) return false;
+      const txt = (document.body.innerText || "").slice(0, 2e4);
+      const personSig = /\bAdd friend\b|\bFriends\b|\bMutual friends?\b/i.test(txt);
+      const pageSig = /people follow this|Like this Page|\bThis Page\b|·\s*Follower/i.test(txt);
+      return personSig && !pageSig;
+    },
+    async runCycle() {
+      const entity = this.entity();
+      const isFeed = entity === "feed" || /^\/(home)?\/?$/.test(location.pathname);
+      const person = this._isPerson();
+      if (!person && !isFeed) {
+        clog("info", "skip non-person Facebook surface " + entity, "facebook");
+        await sleep(jitter(2500));
+        const pageProfile = !this._isPerson() ? scrapeFacebookProfile(entity, false) : null;
+        if (pageProfile && pageProfile.display_name) {
+          sendSideEffect({ type: "profile", platform: "facebook", profile: pageProfile }, "facebook", `Facebook ${entity} non-person profile write`);
+        }
+        await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
+        if (!await facebookMaybeWalk(entity, isFeed, false)) {
+          clog("info", `Facebook: non-person surface ${entity}, returning to feed`, "facebook");
+          await sleep(jitter(3e3));
+          location.href = "https://www.facebook.com/";
+        }
+        return { targets: 1, saved: 0, discovered: 0 };
+      }
+      const forcedRecovery = forcedRecoveryMode("facebook");
+      const mediaRevisit = await maybeStartBrowserMediaRevisit("facebook", facebookLoggedInOwner());
+      if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
+      clog("info", `cycle start on ${entity} (person profile: ${person})`, "facebook");
+      await reportBrowserRecoveryProbe("facebook", entity, { entity, person });
+      if (isFeed && window.scrollY > 0) {
+        const populatedArticles = [...document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]')].filter((el) => (el.innerText || "").trim().length >= 30).length;
+        if (populatedArticles === 0) {
+          window.scrollTo(0, 0);
+          await sleep(jitter(1500));
+        }
+      }
+      await autoScroll(forcedRecovery ? 4 : 7, 1400, forcedRecovery ? 900 : 1800, {
+        maxPauseMs: forcedRecovery ? 1500 : 3500
+      });
+      let saved = 0;
+      const profile = scrapeFacebookProfile(entity, person);
+      const sink = harvestDom(entity, { imgRe: /fbcdn\.net/, junkRe: /rsrc\.php|emoji|static|\/s\d+x\d+\/|profile|sprite/, platform: "facebook" });
+      const activeMediaRevisit = await currentBrowserMediaRevisit("facebook");
+      markBrowserMediaRevisitItems("facebook", sink, activeMediaRevisit);
+      const posts = harvestFacebookPosts(entity);
+      if (person) posts.forEach((p) => {
+        if (!p.author_username) p.author_username = entity;
+      });
+      const fu = collectPermalinkAuthors(
+        /^\/([A-Za-z0-9.]{5,40})(?:\/(posts|photos|videos))?(?:[/?]|$)/,
+        /^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story\.php|permalink\.php|profile\.php|sharer|login|policies)$/
+      );
+      const ingestResponse = await send({
+        type: "ingest",
+        platform: "facebook",
+        username: entity,
+        items: sink.items,
+        record_empty: true,
+        probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
+        probe_meta: { posts: posts.length, users: fu.length, person }
+      }, { timeoutMs: forcedRecovery ? 3e4 : 45e3 });
+      if (sink.items.length) saved = sink.items.length;
+      if (activeMediaRevisit) {
+        await finishBrowserMediaRevisit("facebook", activeMediaRevisit, ingestResponse, sink.items.length, entity);
+      }
+      if (profile) {
+        sendSideEffect(
+          { type: "profile", platform: "facebook", profile },
+          "facebook",
+          `Facebook ${entity} profile write`,
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+        clog("info", `Facebook ${entity}: profile captured (person=${person})`, "facebook");
+      }
+      if (posts.length) {
+        sendSideEffect(
+          { type: "posts", platform: "facebook", username: entity, posts },
+          "facebook",
+          `Facebook ${entity} post write`,
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+      }
+      if (fu.length) {
+        sendSideEffect(
+          { type: "users", platform: "facebook", context: "seen", users: fu },
+          "facebook",
+          "Facebook seen-user write",
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+      }
+      const progressCounts = {
+        entity,
+        person,
+        posts: posts.length,
+        media_candidates: sink.items.length,
+        users: fu.length,
+        profile: profile ? 1 : 0
+      };
+      if (posts.length || sink.items.length || fu.length || profile) {
+        facebookClearZeroProgress();
+        await facebookReportPageHealth("healthy", "facebook_content_progress", progressCounts);
+      } else {
+        const zeroProgressStreak = facebookBumpZeroProgress();
+        progressCounts.zero_progress_streak = zeroProgressStreak;
+        await facebookReportPageHealth("zero_content", "facebook_content_zero_progress", progressCounts);
+        if (zeroProgressStreak >= 2 && !forcedRecovery) {
+          clog("warn", `Facebook ${entity}: no posts/media/users after ${zeroProgressStreak} passes; reloading tab`, "facebook");
+          _oneShotReloadHook?.(this, "zero content");
+        }
+      }
+      await facebookMaybeWalk(entity, isFeed, forcedRecovery);
+      return { targets: 1, saved, discovered: 0 };
     }
   };
 
@@ -4470,6 +5184,625 @@
     }).items.forEach((item) => sink.add(item));
   }
 
+  // src/content/x.ts
+  function xStatusHref(root) {
+    try {
+      const link = root && root.querySelector && root.querySelector('a[href*="/status/"]');
+      return (link && (link.getAttribute("href") || "")).replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0];
+    } catch (e) {
+      return "";
+    }
+  }
+  function xTweetRoots() {
+    const roots = [];
+    const seen = /* @__PURE__ */ new Set();
+    document.querySelectorAll('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]').forEach((root) => {
+      const href = xStatusHref(root);
+      const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
+      if (!m) return;
+      const key = m[1].toLowerCase() + ":" + m[2];
+      if (seen.has(key)) return;
+      seen.add(key);
+      roots.push(root);
+    });
+    return roots;
+  }
+  function harvestXPosts(entity, feed) {
+    const posts = [];
+    xTweetRoots().forEach((art) => {
+      try {
+        if (xVerifiedBadge(art)) return;
+        const href = xStatusHref(art);
+        const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
+        if (!m) return;
+        const author = m[1], pid = m[2];
+        const textEl = art.querySelector('[data-testid="tweetText"]');
+        const caption = textEl ? (textEl.innerText || "").trim().slice(0, 2e3) : null;
+        const grp = art.querySelector('[role="group"][aria-label]');
+        const al = grp ? grp.getAttribute("aria-label") || "" : "";
+        const num = (re) => {
+          const x2 = al.match(re);
+          return x2 ? compactCount(x2[1]) : null;
+        };
+        const likes_count = num(/([\d,.]+\s*[KMB]?)\s+like/i);
+        const reposts_count = num(/([\d,.]+\s*[KMB]?)\s+repost/i);
+        if (likes_count && likes_count > INTIMATE_MAX_POST_LIKES || reposts_count && reposts_count > 50) return;
+        const timeEl = art.querySelector("time[datetime]");
+        const takenAtMs = timeEl ? Date.parse(timeEl.getAttribute("datetime") || "") : NaN;
+        const allText = (art.innerText || "").trim();
+        const replyTo = (allText.match(/Replying to\s+@([A-Za-z0-9_]{1,20})/i) || [])[1] || null;
+        const quote = (() => {
+          const links = [...art.querySelectorAll('a[href*="/status/"]')].map((a) => (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0]).map((h) => h.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/)).filter(Boolean).map((mm) => ({ author: mm[1], id: mm[2], href: `/${mm[1]}/status/${mm[2]}` }));
+          return links.find((item) => item.id !== pid) || null;
+        })();
+        const reposted = (() => {
+          const m2 = allText.match(/@([A-Za-z0-9_]{1,20})\s+reposted/i);
+          return m2 ? m2[1] : null;
+        })();
+        posts.push({
+          platform_post_id: pid,
+          author_username: author,
+          caption: caption || null,
+          comments_count: num(/([\d,.]+\s*[KMB]?)\s+repl/i),
+          reposts_count,
+          likes_count,
+          views_count: num(/([\d,.]+\s*[KMB]?)\s+view/i),
+          media_type: "tweet",
+          taken_at: Number.isFinite(takenAtMs) ? Math.floor(takenAtMs / 1e3) : null,
+          hashtags: caption ? (caption.match(/#[\w]+/g) || []).map((s) => s.slice(1)) : [],
+          mentions: caption ? (caption.match(/@[\w]+/g) || []).map((s) => s.slice(1)) : [],
+          in_reply_to_screen_name: replyTo,
+          quoted_author_username: quote && quote.author,
+          retweeted_author_username: reposted,
+          metadata: {
+            source: "x_dom_tweet",
+            feed,
+            url: "https://x.com" + href,
+            in_reply_to_screen_name: replyTo,
+            quoted_author_username: quote && quote.author,
+            quoted_post_id: quote && quote.id,
+            retweeted_author_username: reposted
+          }
+        });
+      } catch (e) {
+      }
+    });
+    return posts;
+  }
+  function xPostExceedsEngagementLimit(root) {
+    try {
+      const group = root && root.querySelector && root.querySelector('[role="group"][aria-label]');
+      const label = group ? group.getAttribute("aria-label") || "" : "";
+      const count = (re) => {
+        const match = label.match(re);
+        return match ? compactCount(match[1]) : null;
+      };
+      const likes_count = count(/([\d,.]+\s*[KMB]?)\s+like/i);
+      const reposts_count = count(/([\d,.]+\s*[KMB]?)\s+repost/i);
+      return likes_count && likes_count > INTIMATE_MAX_POST_LIKES || reposts_count && reposts_count > 50;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function xSelectTab(name) {
+    try {
+      const tab = [...document.querySelectorAll('[role="tab"], a[role="tab"]')].find((t) => (t.textContent || "").trim().toLowerCase() === name.toLowerCase());
+      if (tab) {
+        if (tab.getAttribute("aria-selected") !== "true") {
+          tab.scrollIntoView({ block: "center" });
+          tab.click();
+          await sleep(jitter(2500));
+        }
+        return true;
+      }
+    } catch (e) {
+    }
+    return false;
+  }
+  function xProfileCount(handle, suffix) {
+    try {
+      const re = new RegExp("^/?" + handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/" + suffix + "/?$", "i");
+      const a = [...document.querySelectorAll("a[href]")].find((el) => re.test((el.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?x\.com/i, "")));
+      return compactCount(a && a.innerText);
+    } catch (e) {
+      return null;
+    }
+  }
+  function xStatusContext(root) {
+    try {
+      const href = xStatusHref(root);
+      const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
+      if (m) return { author: m[1], post_id: m[2], href };
+    } catch (e) {
+    }
+    return {};
+  }
+  function normalizeXMediaUrl(raw) {
+    if (!raw || !/^https?:/i.test(raw)) return "";
+    try {
+      const u = new URL(raw);
+      if (!/pbs\.twimg\.com$/i.test(u.hostname)) return "";
+      if (/\/profile_images\//i.test(u.pathname)) return "";
+      const useful = /\/(media|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|card_img)\//i.test(u.pathname);
+      if (!useful) return "";
+      if (/\/media\//i.test(u.pathname)) u.searchParams.set("name", "orig");
+      return u.toString();
+    } catch (e) {
+      return "";
+    }
+  }
+  function normalizeXVideoUrl(raw) {
+    if (!raw || !/^https?:/i.test(raw)) return "";
+    try {
+      const u = new URL(raw);
+      if (!/(^|\.)twimg\.com$/i.test(u.hostname) && !/(^|\.)video\.twitter\.com$/i.test(u.hostname)) return "";
+      if (!/\.mp4(?:$|\?)/i.test(u.toString())) return "";
+      return u.toString();
+    } catch (e) {
+      return "";
+    }
+  }
+  function addXMediaCandidate(sink, u, entity, role, context = {}) {
+    const url = normalizeXMediaUrl(u);
+    if (!url) return;
+    const idBase = context.post_id ? `${context.post_id}_${urlId(url)}` : urlId(url);
+    sink.add({
+      content_id: `${role}_${idBase}`,
+      content_type: "photo",
+      url,
+      entity_name: context.author || entity,
+      kind: "post",
+      meta: {
+        x_asset_role: role,
+        post_id: context.post_id || null,
+        author_username: context.author || null,
+        post_url: context.href ? "https://x.com" + context.href : null
+      }
+    });
+  }
+  function addXVideoCandidate(sink, u, entity, role, context = {}) {
+    const url = normalizeXVideoUrl(u);
+    if (!url) return;
+    const idBase = context.post_id ? `${context.post_id}_${urlId(url)}` : urlId(url);
+    sink.add({
+      content_id: `${role}_${idBase}`,
+      content_type: "video",
+      url,
+      entity_name: context.author || entity,
+      kind: "post",
+      browser_upload: true,
+      browser_upload_only: true,
+      meta: {
+        x_asset_role: role,
+        post_id: context.post_id || null,
+        author_username: context.author || null,
+        post_url: context.href ? "https://x.com" + context.href : null
+      }
+    });
+  }
+  function xCollectMediaFromRoot(root, sink, entity, context = {}) {
+    if (!root || !root.querySelectorAll) return;
+    if (xVerifiedBadge(root)) return;
+    if (xPostExceedsEngagementLimit(root)) return;
+    root.querySelectorAll('img[src*="pbs.twimg.com"], img[srcset*="pbs.twimg.com"]').forEach((im) => {
+      const tweet = im.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
+      if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
+      if (imageLooksTooSmall(im, 120)) return;
+      imageUrlsFromElement(im).forEach((u) => addXMediaCandidate(sink, u, entity, "img", context));
+    });
+    root.querySelectorAll('picture source[srcset*="pbs.twimg.com"], source[srcset*="pbs.twimg.com"]').forEach((src) => {
+      const tweet = src.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
+      if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
+      try {
+        const srcset = src.getAttribute("srcset") || "";
+        srcset.split(",").forEach((part) => {
+          const u = part.trim().split(/\s+/)[0];
+          addXMediaCandidate(sink, u, entity, "source", context);
+        });
+      } catch (e) {
+      }
+    });
+    root.querySelectorAll("video").forEach((v) => {
+      const tweet = v.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
+      if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
+      addXMediaCandidate(sink, v.poster, entity, "poster", context);
+      const u = v.currentSrc || v.src || v.querySelector("source") && v.querySelector("source").src;
+      addXVideoCandidate(sink, u, entity, "video", context);
+      v.querySelectorAll("source[src]").forEach((source) => addXVideoCandidate(sink, source.src, entity, "video_source", context));
+    });
+    root.querySelectorAll("[style]").forEach((el) => {
+      const tweet = el.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
+      if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
+      if (elementLooksTooSmall(el, 120)) return;
+      try {
+        urlsFromCssValue(el.getAttribute("style") || "").forEach((u) => addXMediaCandidate(sink, u, entity, "css_bg", context));
+      } catch (e) {
+      }
+    });
+  }
+  function scrapeXProfile(handle) {
+    const username = (handle || "").trim().replace(/^@/, "");
+    if (!username || username === "timeline") return null;
+    const body = document.body ? document.body.innerText || "" : "";
+    if (/account doesn['’]t exist|profile not found|page doesn['’]t exist/i.test(body)) return null;
+    const nameBlock = document.querySelector('[data-testid="UserName"]');
+    const nameLines = (nameBlock && nameBlock.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    const displayName = nameLines.find((s) => !s.startsWith("@") && !/^(Follow|Following|Subscribe)$/i.test(s)) || null;
+    const avatar = [...document.querySelectorAll('img[src*="profile_images"]')].map((im) => im.currentSrc || im.src).find(Boolean) || null;
+    const external = (() => {
+      const a = document.querySelector('[data-testid="UserUrl"] a[href]');
+      return a ? a.href || a.getAttribute("href") : null;
+    })();
+    const profile = {
+      platform_user_id: username,
+      username,
+      display_name: displayName,
+      bio: textOf('[data-testid="UserDescription"]'),
+      followers_count: xProfileCount(username, "followers"),
+      following_count: xProfileCount(username, "following"),
+      is_verified: xVerifiedBadge(nameBlock),
+      is_private: /These posts are protected/i.test(body),
+      profile_pic_url: avatar,
+      external_url: external,
+      location: textOf('[data-testid="UserLocation"]'),
+      joined_text: textOf('[data-testid="UserJoinDate"]'),
+      metadata: { source: "x_dom_profile", url: location.href }
+    };
+    return Object.values(profile).some((v) => v !== null && v !== "" && v !== false) ? profile : null;
+  }
+  function xCaptureProfileHeaderBeforeRecovery() {
+    try {
+      const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,20})\/?$/);
+      if (!m || /^(home|explore|notifications|messages|i|search|settings|compose)$/i.test(m[1])) return false;
+      if (!document.querySelector('[data-testid="UserName"]')) return false;
+      const key = "uc_x_hdr_" + m[1].toLowerCase();
+      if (sessionStorage.getItem(key)) return false;
+      sessionStorage.setItem(key, "1");
+      const profile = scrapeXProfile(m[1]);
+      if (!profile) return false;
+      const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
+      sendSideEffect({ type: "profile", platform: "x", profile, owner: { username: owner } }, "x", `X @${m[1]} header profile write`);
+      xReportProfileTarget(m[1], "success", "header_only_timeline_throttled", owner);
+      clog("info", `X @${m[1]}: profile header captured before timeline recovery`, "x");
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function xIsStatusPage() {
+    return /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(location.pathname);
+  }
+  function xIsMediaTab() {
+    return /^\/[A-Za-z0-9_]{1,20}\/media\/?$/.test(location.pathname);
+  }
+  function xProfileUnavailable() {
+    try {
+      const body = document.body ? document.body.innerText || "" : "";
+      return /account doesn['’]t exist|profile not found|page doesn['’]t exist/i.test(body);
+    } catch (e) {
+      return false;
+    }
+  }
+  function xProgressKey() {
+    return "uc_x_zero_progress_" + location.pathname.replace(/[^A-Za-z0-9_/-]/g, "_").slice(0, 180);
+  }
+  var latestObservedXhrGet = null;
+  function rememberObservedXhrGet(url) {
+    try {
+      const observed = new URL(String(url || ""), location.href);
+      if (/^(?:www\.)?(?:x\.com|twitter\.com)$/i.test(observed.hostname) && /^\/i\/api\/2\//.test(observed.pathname) && !/graphql/i.test(observed.pathname)) {
+        latestObservedXhrGet = observed.href;
+      }
+    } catch (e) {
+    }
+  }
+  async function recoverWithObservedXhrGet() {
+    const wallKey2 = "uc_x_observed_get_recovery_wall";
+    const previous = lsNum(wallKey2);
+    if (!latestObservedXhrGet || previous && previous > Date.now()) return false;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 8e3);
+    try {
+      const response = await fetch(latestObservedXhrGet, {
+        method: "GET",
+        credentials: "include",
+        signal: controller.signal
+      });
+      lsSet(wallKey2, String(Date.now() + 10 * 6e4));
+      return response.ok;
+    } catch (e) {
+      lsSet(wallKey2, String(Date.now() + 10 * 6e4));
+      return false;
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+  function xProgressSample() {
+    try {
+      return compactSample(visiblePageText());
+    } catch (e) {
+      return document.title || "";
+    }
+  }
+  function xStatusLinkCount() {
+    try {
+      const seen = /* @__PURE__ */ new Set();
+      document.querySelectorAll('a[href*="/status/"]').forEach((a) => {
+        const href = (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0];
+        if (/^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(href)) seen.add(href);
+      });
+      return seen.size;
+    } catch (e) {
+      return 0;
+    }
+  }
+  function xBumpZeroProgress() {
+    const key = xProgressKey();
+    const value = lsNum(key) + 1;
+    lsSet(key, String(value));
+    return value;
+  }
+  function xClearZeroProgress() {
+    lsSet(xProgressKey(), "0");
+  }
+  async function xReportPageHealth(status, reason, counts) {
+    return send({
+      type: "pageHealth",
+      platform: "x",
+      label: "Twitter / X",
+      status,
+      reason,
+      url: location.href,
+      title: document.title || "",
+      sample: status === "healthy" ? null : xProgressSample(),
+      content_counts: {
+        ...pageContentCounts(),
+        ...counts || {}
+      }
+    }).catch(() => null);
+  }
+  async function xReportProfileTarget(username, status, reason, owner) {
+    if (!username || username === "timeline") return;
+    await send({
+      type: "xProfileTargetResult",
+      username,
+      status: status || "success",
+      reason: reason || null,
+      owner: owner || null
+    }).catch(() => {
+    });
+  }
+  var X_PROFILE_VISIT_EVERY_MS = 8 * 60 * 1e3;
+  async function xQueuedProfileDue() {
+    try {
+      const r = await chrome.storage.local.get("uc_x_last_profile_visit");
+      return Date.now() - Number(r.uc_x_last_profile_visit || 0) >= X_PROFILE_VISIT_EVERY_MS;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function xMaybeVisitQueuedProfile(owner, cycle, { due = false } = {}) {
+    if (!due && cycle % 3 !== 0) return false;
+    const resp = await send({ type: "getXProfileTarget", owner: owner || "" }).catch(() => null);
+    const target = resp && resp.target && resp.target.username;
+    if (!target) return false;
+    const handle = String(target).replace(/^@/, "");
+    if (!/^[A-Za-z0-9_]{1,20}$/.test(handle)) return false;
+    clog("info", `X \u2192 visiting queued @${handle} profile/media`, "x");
+    try {
+      await chrome.storage.local.set({ uc_x_last_profile_visit: Date.now() });
+    } catch (e) {
+    }
+    await sleep(jitter(2500));
+    location.href = "https://x.com/" + encodeURIComponent(handle);
+    return true;
+  }
+  async function xMaybeVisitTweetDetail(posts, cycle) {
+    if (cycle % 5 !== 0 || !Array.isArray(posts) || !posts.length) return false;
+    const post = posts.find((p) => p && p.metadata && p.metadata.url) || posts[0];
+    const url = post && post.metadata && post.metadata.url;
+    if (!url || !/^https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,20}\/status\/\d+/i.test(url)) return false;
+    clog("info", "X \u2192 opening tweet detail for full media pass", "x");
+    await sleep(jitter(2500));
+    location.href = url;
+    return true;
+  }
+  var x = {
+    id: "x",
+    host: "x.com",
+    label: "Twitter / X",
+    entity() {
+      const m = location.pathname.match(/^\/([^/?#]+)/);
+      return m && !/^(home|explore|notifications|messages|i|search)$/.test(m[1]) ? m[1] : "timeline";
+    },
+    async runCycle() {
+      const entity = this.entity();
+      const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
+      const cycle = lsBump("uc_x_cyc");
+      const forcedRecovery = forcedRecoveryMode("x");
+      if (await maybeSweepFollowGraph({
+        platform: "x",
+        owner,
+        urls: {
+          following: "https://x.com/" + encodeURIComponent(owner) + "/following",
+          followers: "https://x.com/" + encodeURIComponent(owner) + "/followers",
+          followingPath: new RegExp("^/" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/following/?$", "i"),
+          followersPath: new RegExp("^/" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/followers/?$", "i")
+        },
+        homeUrl: "https://x.com/home"
+      })) return { targets: 1, saved: 0, discovered: 0 };
+      const xOnProfileTarget = entity !== "timeline" && !xIsStatusPage();
+      if (!forcedRecovery && entity === "timeline" && await xQueuedProfileDue() && await xMaybeVisitQueuedProfile(owner, cycle, { due: true })) {
+        return { targets: 1, saved: 0, discovered: 0 };
+      }
+      const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget });
+      if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
+      if (entity !== "timeline" && !xIsStatusPage() && xProfileUnavailable()) {
+        await xReportProfileTarget(entity, "unavailable", "profile_missing", owner);
+        clog("info", `X @${entity}: unavailable profile`, "x");
+        await sleep(jitter(2500));
+        location.href = "https://x.com/home";
+        return { targets: 1, saved: 0, discovered: 0 };
+      }
+      let feed = entity;
+      if (/^\/home/.test(location.pathname)) {
+        if (allowForYouFeedPass("x") && cycle % 4 === 0) feed = await xSelectTab("For you") ? "home/foryou" : "home";
+        else feed = await xSelectTab("Following") ? "home/following" : "home";
+      }
+      clog("info", `X cycle on ${feed} \u2014 scrolling for tweets`, "x");
+      const sink = makeSink();
+      await reportBrowserRecoveryProbe("x", entity, { entity, feed });
+      await autoScroll(forcedRecovery ? 4 : 12, 1400, forcedRecovery ? 900 : 1800, {
+        maxPauseMs: forcedRecovery ? 1500 : 3500
+      });
+      if (entity !== "timeline") {
+        const profile = scrapeXProfile(entity);
+        if (profile) {
+          sendSideEffect(
+            { type: "profile", platform: "x", profile, owner: { username: owner } },
+            "x",
+            `X @${profile.username} profile write`,
+            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+          );
+          clog("info", `X @${profile.username}: profile captured`, "x");
+        }
+      }
+      const xposts = harvestXPosts(entity, feed);
+      if (xposts.length) {
+        sendSideEffect(
+          { type: "posts", platform: "x", username: feed, posts: xposts },
+          "x",
+          `X ${feed} post write`,
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+        clog("info", `X ${feed}: ${xposts.length} tweet(s) w/ counts`, "x");
+      }
+      xTweetRoots().forEach((art) => {
+        if (xVerifiedBadge(art)) return;
+        const ctx = xStatusContext(art);
+        xCollectMediaFromRoot(art, sink, entity, ctx);
+      });
+      xCollectMediaFromRoot(document, sink, entity);
+      const activeMediaRevisit = await currentBrowserMediaRevisit("x");
+      if (activeMediaRevisit && activeMediaRevisit.content_id) {
+        sink.items.forEach((it) => {
+          it.meta = {
+            ...it.meta || {},
+            revisit_content_id: activeMediaRevisit.content_id,
+            revisit_reason: activeMediaRevisit.reason || null
+          };
+        });
+      }
+      const xu = collectPermalinkAuthors(/^\/([A-Za-z0-9_]{1,20})\/status\//, /^(home|explore|search|messages|notifications|i|settings)$/, "x");
+      if (xu.length) {
+        sendSideEffect(
+          { type: "users", platform: "x", context: "seen", users: xu },
+          "x",
+          "X seen-user write",
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+      }
+      const ingestPayload = {
+        type: "ingest",
+        platform: "x",
+        username: entity,
+        items: sink.items,
+        record_empty: true,
+        probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
+        probe_meta: { feed, posts: xposts.length }
+      };
+      let ingestResponse = null;
+      if (activeMediaRevisit && !forcedRecovery) {
+        ingestResponse = await send(ingestPayload, { timeoutMs: 45e3 });
+      } else if (sink.items.length === 0) {
+        ingestResponse = await send(ingestPayload, { timeoutMs: forcedRecovery ? 12e3 : 25e3 }).catch((e) => {
+          clog("warn", `X ${entity} empty media probe failed: ${e && e.message ? e.message : e}`, "x");
+          return null;
+        });
+      } else {
+        sendSideEffect(
+          ingestPayload,
+          "x",
+          `X ${entity} media write`,
+          { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
+        );
+      }
+      const profileSeen = entity !== "timeline" && !xIsStatusPage() && !!scrapeXProfile(entity);
+      const tweetRoots = xTweetRoots();
+      const progressCounts = {
+        feed,
+        entity,
+        owner: owner || null,
+        url_path: location.pathname || "/",
+        tweet_roots: tweetRoots.length,
+        status_links: xStatusLinkCount(),
+        posts: xposts.length,
+        media_candidates: sink.items.length,
+        users: xu.length,
+        profile: profileSeen ? 1 : 0
+      };
+      const hasProgress = xposts.length > 0 || sink.items.length > 0 || xu.length > 0 || profileSeen;
+      if (hasProgress) {
+        xClearZeroProgress();
+        await xReportPageHealth("healthy", "x_content_progress", progressCounts);
+      } else {
+        const zeroStreak = xBumpZeroProgress();
+        progressCounts.zero_progress_streak = zeroStreak;
+        if (entity !== "timeline" && !xIsStatusPage()) {
+          await xReportPageHealth("zero_content", "x_profile_zero_progress", progressCounts);
+          if (zeroStreak >= 2) {
+            await xReportProfileTarget(entity, "failed", "zero_content", owner);
+            clog("warn", `X @${entity}: no profile/media progress after ${zeroStreak} passes; returning home`, "x");
+            await sleep(jitter(2500));
+            location.href = "https://x.com/home";
+            return { targets: 1, saved: 0, posts: 0, discovered: 0 };
+          }
+        } else if (!xIsStatusPage() && zeroStreak >= 2) {
+          const observedRecovery = await recoverWithObservedXhrGet();
+          progressCounts.observed_xhr_get_recovery = observedRecovery;
+          await xReportPageHealth("recoverable_error_shell", "x_timeline_zero_progress", progressCounts);
+          clog("warn", `X ${feed}: no posts/media after ${zeroStreak} passes; scheduled tab reload`, "x");
+          return { targets: 1, saved: 0, posts: 0, discovered: 0, skip_cycle_report: true };
+        } else {
+          await xReportPageHealth("zero_content", "x_content_zero_progress", progressCounts);
+        }
+      }
+      if (activeMediaRevisit && !forcedRecovery) {
+        await finishBrowserMediaRevisit("x", activeMediaRevisit, ingestResponse, sink.items.length, entity);
+      }
+      if (!forcedRecovery && entity !== "timeline" && !xIsStatusPage()) {
+        if (!xIsMediaTab()) {
+          clog("info", `X @${entity}: opening Media tab`, "x");
+          await sleep(jitter(3e3));
+          location.href = "https://x.com/" + encodeURIComponent(entity) + "/media";
+        } else {
+          if (hasProgress) {
+            await xReportProfileTarget(entity, "success", null, owner);
+            clog("info", `X @${entity}: media/profile pass complete`, "x");
+          } else {
+            await xReportProfileTarget(entity, "failed", "zero_content", owner);
+            clog("warn", `X @${entity}: media tab produced no profile/media content; returning home`, "x");
+          }
+          await sleep(jitter(3e3));
+          location.href = "https://x.com/home";
+        }
+        return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
+      }
+      if (!forcedRecovery && xIsStatusPage()) {
+        await sleep(jitter(3e3));
+        location.href = "https://x.com/home";
+        return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
+      }
+      if (!forcedRecovery && await xMaybeVisitQueuedProfile(owner, cycle)) {
+        return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
+      }
+      if (!forcedRecovery && await xMaybeVisitTweetDetail(xposts, cycle)) {
+        return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
+      }
+      return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
+    }
+  };
+
   // src/content.ts
   (() => {
     const UC_CONTENT_VERSION2 = (() => {
@@ -4509,1331 +5842,7 @@
     });
     setXProfileHeaderCaptureHook(() => xCaptureProfileHeaderBeforeRecovery());
     setInstagramRevisitBudgetHooks({ has: hasInstagramRevisitBudget, consume: consumeInstagramRevisitBudget });
-    function xStatusHref(root) {
-      try {
-        const link = root && root.querySelector && root.querySelector('a[href*="/status/"]');
-        return (link && (link.getAttribute("href") || "")).replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0];
-      } catch (e) {
-        return "";
-      }
-    }
-    function xVerifiedBadge(root) {
-      if (!root || root.nodeType === 9) return false;
-      const nameRegion = root.matches && root.matches('[data-testid="User-Name"],[data-testid="UserName"]') ? root : root.querySelector && root.querySelector('[data-testid="User-Name"],[data-testid="UserName"]');
-      if (!nameRegion) return false;
-      return Boolean(nameRegion.querySelector(
-        '[data-testid="icon-verified"], [aria-label="Verified account"], [aria-label="Verified"]'
-      ));
-    }
-    function threadsVerifiedBadge(root) {
-      if (!root || !root.querySelectorAll) return false;
-      const authorLink = root.matches && root.matches('a[href*="/@"]') ? root : root.querySelector('a[href*="/@"]');
-      if (!authorLink) return false;
-      const authorRegion = authorLink.closest("header") || authorLink.parentElement;
-      if (!authorRegion) return false;
-      const elements = [authorRegion, ...authorRegion.querySelectorAll("[aria-label],[title]")];
-      return elements.some((element) => [
-        element.getAttribute && element.getAttribute("aria-label"),
-        element.getAttribute && element.getAttribute("title")
-      ].some((label) => {
-        const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
-        if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
-        return /\bverified\b/.test(normalized);
-      }));
-    }
-    function instagramVerifiedBadge(root) {
-      if (!root || !root.querySelectorAll) return false;
-      const elements = [root, ...root.querySelectorAll("svg[aria-label], [title], header, a")];
-      return elements.some((element) => [
-        element.getAttribute && element.getAttribute("aria-label"),
-        element.getAttribute && element.getAttribute("title"),
-        element.textContent
-      ].some((label) => {
-        const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
-        if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
-        return /\bverified\b/.test(normalized) || /\bsponsored\b/.test(normalized) || /\bsuggested for you\b/.test(normalized);
-      }));
-    }
-    function xTweetRoots() {
-      const roots = [];
-      const seen = /* @__PURE__ */ new Set();
-      document.querySelectorAll('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]').forEach((root) => {
-        const href = xStatusHref(root);
-        const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
-        if (!m) return;
-        const key = m[1].toLowerCase() + ":" + m[2];
-        if (seen.has(key)) return;
-        seen.add(key);
-        roots.push(root);
-      });
-      return roots;
-    }
-    function harvestXPosts(entity, feed) {
-      const posts = [];
-      xTweetRoots().forEach((art) => {
-        try {
-          if (xVerifiedBadge(art)) return;
-          const href = xStatusHref(art);
-          const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
-          if (!m) return;
-          const author = m[1], pid = m[2];
-          const textEl = art.querySelector('[data-testid="tweetText"]');
-          const caption = textEl ? (textEl.innerText || "").trim().slice(0, 2e3) : null;
-          const grp = art.querySelector('[role="group"][aria-label]');
-          const al = grp ? grp.getAttribute("aria-label") || "" : "";
-          const num = (re) => {
-            const x2 = al.match(re);
-            return x2 ? compactCount(x2[1]) : null;
-          };
-          const likes_count = num(/([\d,.]+\s*[KMB]?)\s+like/i);
-          const reposts_count = num(/([\d,.]+\s*[KMB]?)\s+repost/i);
-          if (likes_count && likes_count > INTIMATE_MAX_POST_LIKES || reposts_count && reposts_count > 50) return;
-          const timeEl = art.querySelector("time[datetime]");
-          const takenAtMs = timeEl ? Date.parse(timeEl.getAttribute("datetime") || "") : NaN;
-          const allText = (art.innerText || "").trim();
-          const replyTo = (allText.match(/Replying to\s+@([A-Za-z0-9_]{1,20})/i) || [])[1] || null;
-          const quote = (() => {
-            const links = [...art.querySelectorAll('a[href*="/status/"]')].map((a) => (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0]).map((h) => h.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/)).filter(Boolean).map((mm) => ({ author: mm[1], id: mm[2], href: `/${mm[1]}/status/${mm[2]}` }));
-            return links.find((item) => item.id !== pid) || null;
-          })();
-          const reposted = (() => {
-            const m2 = allText.match(/@([A-Za-z0-9_]{1,20})\s+reposted/i);
-            return m2 ? m2[1] : null;
-          })();
-          posts.push({
-            platform_post_id: pid,
-            author_username: author,
-            caption: caption || null,
-            comments_count: num(/([\d,.]+\s*[KMB]?)\s+repl/i),
-            reposts_count,
-            likes_count,
-            views_count: num(/([\d,.]+\s*[KMB]?)\s+view/i),
-            media_type: "tweet",
-            taken_at: Number.isFinite(takenAtMs) ? Math.floor(takenAtMs / 1e3) : null,
-            hashtags: caption ? (caption.match(/#[\w]+/g) || []).map((s) => s.slice(1)) : [],
-            mentions: caption ? (caption.match(/@[\w]+/g) || []).map((s) => s.slice(1)) : [],
-            in_reply_to_screen_name: replyTo,
-            quoted_author_username: quote && quote.author,
-            retweeted_author_username: reposted,
-            metadata: {
-              source: "x_dom_tweet",
-              feed,
-              url: "https://x.com" + href,
-              in_reply_to_screen_name: replyTo,
-              quoted_author_username: quote && quote.author,
-              quoted_post_id: quote && quote.id,
-              retweeted_author_username: reposted
-            }
-          });
-        } catch (e) {
-        }
-      });
-      return posts;
-    }
-    function xPostExceedsEngagementLimit(root) {
-      try {
-        const group = root && root.querySelector && root.querySelector('[role="group"][aria-label]');
-        const label = group ? group.getAttribute("aria-label") || "" : "";
-        const count = (re) => {
-          const match = label.match(re);
-          return match ? compactCount(match[1]) : null;
-        };
-        const likes_count = count(/([\d,.]+\s*[KMB]?)\s+like/i);
-        const reposts_count = count(/([\d,.]+\s*[KMB]?)\s+repost/i);
-        return likes_count && likes_count > INTIMATE_MAX_POST_LIKES || reposts_count && reposts_count > 50;
-      } catch (e) {
-        return false;
-      }
-    }
-    function allowForYouFeedPass(platform) {
-      try {
-        return lsGet("uc_allow_for_you_feed", "0") === "1" || lsGet("uc_" + platform + "_allow_for_you_feed", "0") === "1";
-      } catch (e) {
-        return false;
-      }
-    }
-    async function xSelectTab(name) {
-      try {
-        const tab = [...document.querySelectorAll('[role="tab"], a[role="tab"]')].find((t) => (t.textContent || "").trim().toLowerCase() === name.toLowerCase());
-        if (tab) {
-          if (tab.getAttribute("aria-selected") !== "true") {
-            tab.scrollIntoView({ block: "center" });
-            tab.click();
-            await sleep(jitter(2500));
-          }
-          return true;
-        }
-      } catch (e) {
-      }
-      return false;
-    }
-    function textOf2(sel, root = document) {
-      try {
-        const el = root.querySelector(sel);
-        return el ? (el.innerText || el.textContent || "").trim() : null;
-      } catch (e) {
-        return null;
-      }
-    }
-    function xProfileCount(handle, suffix) {
-      try {
-        const re = new RegExp("^/?" + handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/" + suffix + "/?$", "i");
-        const a = [...document.querySelectorAll("a[href]")].find((el) => re.test((el.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?x\.com/i, "")));
-        return compactCount(a && a.innerText);
-      } catch (e) {
-        return null;
-      }
-    }
-    function xStatusContext(root) {
-      try {
-        const href = xStatusHref(root);
-        const m = href.match(/^\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
-        if (m) return { author: m[1], post_id: m[2], href };
-      } catch (e) {
-      }
-      return {};
-    }
-    function normalizeXMediaUrl(raw) {
-      if (!raw || !/^https?:/i.test(raw)) return "";
-      try {
-        const u = new URL(raw);
-        if (!/pbs\.twimg\.com$/i.test(u.hostname)) return "";
-        if (/\/profile_images\//i.test(u.pathname)) return "";
-        const useful = /\/(media|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|card_img)\//i.test(u.pathname);
-        if (!useful) return "";
-        if (/\/media\//i.test(u.pathname)) u.searchParams.set("name", "orig");
-        return u.toString();
-      } catch (e) {
-        return "";
-      }
-    }
-    function normalizeXVideoUrl(raw) {
-      if (!raw || !/^https?:/i.test(raw)) return "";
-      try {
-        const u = new URL(raw);
-        if (!/(^|\.)twimg\.com$/i.test(u.hostname) && !/(^|\.)video\.twitter\.com$/i.test(u.hostname)) return "";
-        if (!/\.mp4(?:$|\?)/i.test(u.toString())) return "";
-        return u.toString();
-      } catch (e) {
-        return "";
-      }
-    }
-    function addXMediaCandidate(sink, u, entity, role, context = {}) {
-      const url = normalizeXMediaUrl(u);
-      if (!url) return;
-      const idBase = context.post_id ? `${context.post_id}_${urlId(url)}` : urlId(url);
-      sink.add({
-        content_id: `${role}_${idBase}`,
-        content_type: "photo",
-        url,
-        entity_name: context.author || entity,
-        kind: "post",
-        meta: {
-          x_asset_role: role,
-          post_id: context.post_id || null,
-          author_username: context.author || null,
-          post_url: context.href ? "https://x.com" + context.href : null
-        }
-      });
-    }
-    function addXVideoCandidate(sink, u, entity, role, context = {}) {
-      const url = normalizeXVideoUrl(u);
-      if (!url) return;
-      const idBase = context.post_id ? `${context.post_id}_${urlId(url)}` : urlId(url);
-      sink.add({
-        content_id: `${role}_${idBase}`,
-        content_type: "video",
-        url,
-        entity_name: context.author || entity,
-        kind: "post",
-        browser_upload: true,
-        browser_upload_only: true,
-        meta: {
-          x_asset_role: role,
-          post_id: context.post_id || null,
-          author_username: context.author || null,
-          post_url: context.href ? "https://x.com" + context.href : null
-        }
-      });
-    }
-    function xCollectMediaFromRoot(root, sink, entity, context = {}) {
-      if (!root || !root.querySelectorAll) return;
-      if (xVerifiedBadge(root)) return;
-      if (xPostExceedsEngagementLimit(root)) return;
-      root.querySelectorAll('img[src*="pbs.twimg.com"], img[srcset*="pbs.twimg.com"]').forEach((im) => {
-        const tweet = im.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
-        if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
-        if (imageLooksTooSmall(im, 120)) return;
-        imageUrlsFromElement(im).forEach((u) => addXMediaCandidate(sink, u, entity, "img", context));
-      });
-      root.querySelectorAll('picture source[srcset*="pbs.twimg.com"], source[srcset*="pbs.twimg.com"]').forEach((src) => {
-        const tweet = src.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
-        if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
-        try {
-          const srcset = src.getAttribute("srcset") || "";
-          srcset.split(",").forEach((part) => {
-            const u = part.trim().split(/\s+/)[0];
-            addXMediaCandidate(sink, u, entity, "source", context);
-          });
-        } catch (e) {
-        }
-      });
-      root.querySelectorAll("video").forEach((v) => {
-        const tweet = v.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
-        if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
-        addXMediaCandidate(sink, v.poster, entity, "poster", context);
-        const u = v.currentSrc || v.src || v.querySelector("source") && v.querySelector("source").src;
-        addXVideoCandidate(sink, u, entity, "video", context);
-        v.querySelectorAll("source[src]").forEach((source) => addXVideoCandidate(sink, source.src, entity, "video_source", context));
-      });
-      root.querySelectorAll("[style]").forEach((el) => {
-        const tweet = el.closest('article[data-testid="tweet"], article[role="article"], div[data-testid="cellInnerDiv"]');
-        if (xVerifiedBadge(tweet) || xPostExceedsEngagementLimit(tweet)) return;
-        if (elementLooksTooSmall(el, 120)) return;
-        try {
-          urlsFromCssValue(el.getAttribute("style") || "").forEach((u) => addXMediaCandidate(sink, u, entity, "css_bg", context));
-        } catch (e) {
-        }
-      });
-    }
-    function scrapeXProfile(handle) {
-      const username = (handle || "").trim().replace(/^@/, "");
-      if (!username || username === "timeline") return null;
-      const body = document.body ? document.body.innerText || "" : "";
-      if (/account doesn['’]t exist|profile not found|page doesn['’]t exist/i.test(body)) return null;
-      const nameBlock = document.querySelector('[data-testid="UserName"]');
-      const nameLines = (nameBlock && nameBlock.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
-      const displayName = nameLines.find((s) => !s.startsWith("@") && !/^(Follow|Following|Subscribe)$/i.test(s)) || null;
-      const avatar = [...document.querySelectorAll('img[src*="profile_images"]')].map((im) => im.currentSrc || im.src).find(Boolean) || null;
-      const external = (() => {
-        const a = document.querySelector('[data-testid="UserUrl"] a[href]');
-        return a ? a.href || a.getAttribute("href") : null;
-      })();
-      const profile = {
-        platform_user_id: username,
-        username,
-        display_name: displayName,
-        bio: textOf2('[data-testid="UserDescription"]'),
-        followers_count: xProfileCount(username, "followers"),
-        following_count: xProfileCount(username, "following"),
-        is_verified: xVerifiedBadge(nameBlock),
-        is_private: /These posts are protected/i.test(body),
-        profile_pic_url: avatar,
-        external_url: external,
-        location: textOf2('[data-testid="UserLocation"]'),
-        joined_text: textOf2('[data-testid="UserJoinDate"]'),
-        metadata: { source: "x_dom_profile", url: location.href }
-      };
-      return Object.values(profile).some((v) => v !== null && v !== "" && v !== false) ? profile : null;
-    }
-    function xCaptureProfileHeaderBeforeRecovery() {
-      try {
-        const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,20})\/?$/);
-        if (!m || /^(home|explore|notifications|messages|i|search|settings|compose)$/i.test(m[1])) return false;
-        if (!document.querySelector('[data-testid="UserName"]')) return false;
-        const key = "uc_x_hdr_" + m[1].toLowerCase();
-        if (sessionStorage.getItem(key)) return false;
-        sessionStorage.setItem(key, "1");
-        const profile = scrapeXProfile(m[1]);
-        if (!profile) return false;
-        const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
-        sendSideEffect({ type: "profile", platform: "x", profile, owner: { username: owner } }, "x", `X @${m[1]} header profile write`);
-        xReportProfileTarget(m[1], "success", "header_only_timeline_throttled", owner);
-        clog("info", `X @${m[1]}: profile header captured before timeline recovery`, "x");
-        return true;
-      } catch (e) {
-        return false;
-      }
-    }
-    function xIsStatusPage() {
-      return /^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(location.pathname);
-    }
-    function xIsMediaTab() {
-      return /^\/[A-Za-z0-9_]{1,20}\/media\/?$/.test(location.pathname);
-    }
-    function xProfileUnavailable() {
-      try {
-        const body = document.body ? document.body.innerText || "" : "";
-        return /account doesn['’]t exist|profile not found|page doesn['’]t exist/i.test(body);
-      } catch (e) {
-        return false;
-      }
-    }
-    function xProgressKey() {
-      return "uc_x_zero_progress_" + location.pathname.replace(/[^A-Za-z0-9_/-]/g, "_").slice(0, 180);
-    }
-    let latestObservedXhrGet = null;
-    function rememberObservedXhrGet(url) {
-      try {
-        const observed = new URL(String(url || ""), location.href);
-        if (/^(?:www\.)?(?:x\.com|twitter\.com)$/i.test(observed.hostname) && /^\/i\/api\/2\//.test(observed.pathname) && !/graphql/i.test(observed.pathname)) {
-          latestObservedXhrGet = observed.href;
-        }
-      } catch (e) {
-      }
-    }
-    async function recoverWithObservedXhrGet() {
-      const wallKey2 = "uc_x_observed_get_recovery_wall";
-      const previous = lsNum(wallKey2);
-      if (!latestObservedXhrGet || previous && previous > Date.now()) return false;
-      const controller = new AbortController();
-      const deadline = setTimeout(() => controller.abort(), 8e3);
-      try {
-        const response = await fetch(latestObservedXhrGet, {
-          method: "GET",
-          credentials: "include",
-          signal: controller.signal
-        });
-        lsSet(wallKey2, String(Date.now() + 10 * 6e4));
-        return response.ok;
-      } catch (e) {
-        lsSet(wallKey2, String(Date.now() + 10 * 6e4));
-        return false;
-      } finally {
-        clearTimeout(deadline);
-      }
-    }
-    function xProgressSample() {
-      try {
-        return compactSample(visiblePageText());
-      } catch (e) {
-        return document.title || "";
-      }
-    }
-    function xStatusLinkCount() {
-      try {
-        const seen = /* @__PURE__ */ new Set();
-        document.querySelectorAll('a[href*="/status/"]').forEach((a) => {
-          const href = (a.getAttribute("href") || "").replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)/i, "").split("?")[0];
-          if (/^\/[A-Za-z0-9_]{1,20}\/status\/\d+/.test(href)) seen.add(href);
-        });
-        return seen.size;
-      } catch (e) {
-        return 0;
-      }
-    }
-    function xBumpZeroProgress() {
-      const key = xProgressKey();
-      const value = lsNum(key) + 1;
-      lsSet(key, String(value));
-      return value;
-    }
-    function xClearZeroProgress() {
-      lsSet(xProgressKey(), "0");
-    }
-    async function xReportPageHealth(status, reason, counts) {
-      return send({
-        type: "pageHealth",
-        platform: "x",
-        label: "Twitter / X",
-        status,
-        reason,
-        url: location.href,
-        title: document.title || "",
-        sample: status === "healthy" ? null : xProgressSample(),
-        content_counts: {
-          ...pageContentCounts(),
-          ...counts || {}
-        }
-      }).catch(() => null);
-    }
-    async function xReportProfileTarget(username, status, reason, owner) {
-      if (!username || username === "timeline") return;
-      await send({
-        type: "xProfileTargetResult",
-        username,
-        status: status || "success",
-        reason: reason || null,
-        owner: owner || null
-      }).catch(() => {
-      });
-    }
-    const X_PROFILE_VISIT_EVERY_MS = 8 * 60 * 1e3;
-    async function xQueuedProfileDue() {
-      try {
-        const r = await chrome.storage.local.get("uc_x_last_profile_visit");
-        return Date.now() - Number(r.uc_x_last_profile_visit || 0) >= X_PROFILE_VISIT_EVERY_MS;
-      } catch (e) {
-        return false;
-      }
-    }
-    async function xMaybeVisitQueuedProfile(owner, cycle, { due = false } = {}) {
-      if (!due && cycle % 3 !== 0) return false;
-      const resp = await send({ type: "getXProfileTarget", owner: owner || "" }).catch(() => null);
-      const target = resp && resp.target && resp.target.username;
-      if (!target) return false;
-      const handle = String(target).replace(/^@/, "");
-      if (!/^[A-Za-z0-9_]{1,20}$/.test(handle)) return false;
-      clog("info", `X \u2192 visiting queued @${handle} profile/media`, "x");
-      try {
-        await chrome.storage.local.set({ uc_x_last_profile_visit: Date.now() });
-      } catch (e) {
-      }
-      await sleep(jitter(2500));
-      location.href = "https://x.com/" + encodeURIComponent(handle);
-      return true;
-    }
-    async function xMaybeVisitTweetDetail(posts, cycle) {
-      if (cycle % 5 !== 0 || !Array.isArray(posts) || !posts.length) return false;
-      const post = posts.find((p) => p && p.metadata && p.metadata.url) || posts[0];
-      const url = post && post.metadata && post.metadata.url;
-      if (!url || !/^https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]{1,20}\/status\/\d+/i.test(url)) return false;
-      clog("info", "X \u2192 opening tweet detail for full media pass", "x");
-      await sleep(jitter(2500));
-      location.href = url;
-      return true;
-    }
-    const x = {
-      id: "x",
-      host: "x.com",
-      label: "Twitter / X",
-      entity() {
-        const m = location.pathname.match(/^\/([^/?#]+)/);
-        return m && !/^(home|explore|notifications|messages|i|search)$/.test(m[1]) ? m[1] : "timeline";
-      },
-      async runCycle() {
-        const entity = this.entity();
-        const owner = ownerFromStoredOrDom("x", xLoggedInOwner);
-        const cycle = lsBump("uc_x_cyc");
-        const forcedRecovery = forcedRecoveryMode("x");
-        if (await maybeSweepFollowGraph({
-          platform: "x",
-          owner,
-          urls: {
-            following: "https://x.com/" + encodeURIComponent(owner) + "/following",
-            followers: "https://x.com/" + encodeURIComponent(owner) + "/followers",
-            followingPath: new RegExp("^/" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/following/?$", "i"),
-            followersPath: new RegExp("^/" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/followers/?$", "i")
-          },
-          homeUrl: "https://x.com/home"
-        })) return { targets: 1, saved: 0, discovered: 0 };
-        const xOnProfileTarget = entity !== "timeline" && !xIsStatusPage();
-        if (!forcedRecovery && entity === "timeline" && await xQueuedProfileDue() && await xMaybeVisitQueuedProfile(owner, cycle, { due: true })) {
-          return { targets: 1, saved: 0, discovered: 0 };
-        }
-        const mediaRevisit = await maybeStartBrowserMediaRevisit("x", owner, { allowNew: !xOnProfileTarget });
-        if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
-        if (entity !== "timeline" && !xIsStatusPage() && xProfileUnavailable()) {
-          await xReportProfileTarget(entity, "unavailable", "profile_missing", owner);
-          clog("info", `X @${entity}: unavailable profile`, "x");
-          await sleep(jitter(2500));
-          location.href = "https://x.com/home";
-          return { targets: 1, saved: 0, discovered: 0 };
-        }
-        let feed = entity;
-        if (/^\/home/.test(location.pathname)) {
-          if (allowForYouFeedPass("x") && cycle % 4 === 0) feed = await xSelectTab("For you") ? "home/foryou" : "home";
-          else feed = await xSelectTab("Following") ? "home/following" : "home";
-        }
-        clog("info", `X cycle on ${feed} \u2014 scrolling for tweets`, "x");
-        const sink = makeSink();
-        await reportBrowserRecoveryProbe("x", entity, { entity, feed });
-        await autoScroll(forcedRecovery ? 4 : 12, 1400, forcedRecovery ? 900 : 1800, {
-          maxPauseMs: forcedRecovery ? 1500 : 3500
-        });
-        if (entity !== "timeline") {
-          const profile = scrapeXProfile(entity);
-          if (profile) {
-            sendSideEffect(
-              { type: "profile", platform: "x", profile, owner: { username: owner } },
-              "x",
-              `X @${profile.username} profile write`,
-              { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-            );
-            clog("info", `X @${profile.username}: profile captured`, "x");
-          }
-        }
-        const xposts = harvestXPosts(entity, feed);
-        if (xposts.length) {
-          sendSideEffect(
-            { type: "posts", platform: "x", username: feed, posts: xposts },
-            "x",
-            `X ${feed} post write`,
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-          clog("info", `X ${feed}: ${xposts.length} tweet(s) w/ counts`, "x");
-        }
-        xTweetRoots().forEach((art) => {
-          if (xVerifiedBadge(art)) return;
-          const ctx = xStatusContext(art);
-          xCollectMediaFromRoot(art, sink, entity, ctx);
-        });
-        xCollectMediaFromRoot(document, sink, entity);
-        const activeMediaRevisit = await currentBrowserMediaRevisit("x");
-        if (activeMediaRevisit && activeMediaRevisit.content_id) {
-          sink.items.forEach((it) => {
-            it.meta = {
-              ...it.meta || {},
-              revisit_content_id: activeMediaRevisit.content_id,
-              revisit_reason: activeMediaRevisit.reason || null
-            };
-          });
-        }
-        const xu = collectPermalinkAuthors2(/^\/([A-Za-z0-9_]{1,20})\/status\//, /^(home|explore|search|messages|notifications|i|settings)$/, "x");
-        if (xu.length) {
-          sendSideEffect(
-            { type: "users", platform: "x", context: "seen", users: xu },
-            "x",
-            "X seen-user write",
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-        }
-        const ingestPayload = {
-          type: "ingest",
-          platform: "x",
-          username: entity,
-          items: sink.items,
-          record_empty: true,
-          probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-          probe_meta: { feed, posts: xposts.length }
-        };
-        let ingestResponse = null;
-        if (activeMediaRevisit && !forcedRecovery) {
-          ingestResponse = await send(ingestPayload, { timeoutMs: 45e3 });
-        } else if (sink.items.length === 0) {
-          ingestResponse = await send(ingestPayload, { timeoutMs: forcedRecovery ? 12e3 : 25e3 }).catch((e) => {
-            clog("warn", `X ${entity} empty media probe failed: ${e && e.message ? e.message : e}`, "x");
-            return null;
-          });
-        } else {
-          sendSideEffect(
-            ingestPayload,
-            "x",
-            `X ${entity} media write`,
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-        }
-        const profileSeen = entity !== "timeline" && !xIsStatusPage() && !!scrapeXProfile(entity);
-        const tweetRoots = xTweetRoots();
-        const progressCounts = {
-          feed,
-          entity,
-          owner: owner || null,
-          url_path: location.pathname || "/",
-          tweet_roots: tweetRoots.length,
-          status_links: xStatusLinkCount(),
-          posts: xposts.length,
-          media_candidates: sink.items.length,
-          users: xu.length,
-          profile: profileSeen ? 1 : 0
-        };
-        const hasProgress = xposts.length > 0 || sink.items.length > 0 || xu.length > 0 || profileSeen;
-        if (hasProgress) {
-          xClearZeroProgress();
-          await xReportPageHealth("healthy", "x_content_progress", progressCounts);
-        } else {
-          const zeroStreak = xBumpZeroProgress();
-          progressCounts.zero_progress_streak = zeroStreak;
-          if (entity !== "timeline" && !xIsStatusPage()) {
-            await xReportPageHealth("zero_content", "x_profile_zero_progress", progressCounts);
-            if (zeroStreak >= 2) {
-              await xReportProfileTarget(entity, "failed", "zero_content", owner);
-              clog("warn", `X @${entity}: no profile/media progress after ${zeroStreak} passes; returning home`, "x");
-              await sleep(jitter(2500));
-              location.href = "https://x.com/home";
-              return { targets: 1, saved: 0, posts: 0, discovered: 0 };
-            }
-          } else if (!xIsStatusPage() && zeroStreak >= 2) {
-            const observedRecovery = await recoverWithObservedXhrGet();
-            progressCounts.observed_xhr_get_recovery = observedRecovery;
-            await xReportPageHealth("recoverable_error_shell", "x_timeline_zero_progress", progressCounts);
-            clog("warn", `X ${feed}: no posts/media after ${zeroStreak} passes; scheduled tab reload`, "x");
-            return { targets: 1, saved: 0, posts: 0, discovered: 0, skip_cycle_report: true };
-          } else {
-            await xReportPageHealth("zero_content", "x_content_zero_progress", progressCounts);
-          }
-        }
-        if (activeMediaRevisit && !forcedRecovery) {
-          await finishBrowserMediaRevisit("x", activeMediaRevisit, ingestResponse, sink.items.length, entity);
-        }
-        if (!forcedRecovery && entity !== "timeline" && !xIsStatusPage()) {
-          if (!xIsMediaTab()) {
-            clog("info", `X @${entity}: opening Media tab`, "x");
-            await sleep(jitter(3e3));
-            location.href = "https://x.com/" + encodeURIComponent(entity) + "/media";
-          } else {
-            if (hasProgress) {
-              await xReportProfileTarget(entity, "success", null, owner);
-              clog("info", `X @${entity}: media/profile pass complete`, "x");
-            } else {
-              await xReportProfileTarget(entity, "failed", "zero_content", owner);
-              clog("warn", `X @${entity}: media tab produced no profile/media content; returning home`, "x");
-            }
-            await sleep(jitter(3e3));
-            location.href = "https://x.com/home";
-          }
-          return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
-        }
-        if (!forcedRecovery && xIsStatusPage()) {
-          await sleep(jitter(3e3));
-          location.href = "https://x.com/home";
-          return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
-        }
-        if (!forcedRecovery && await xMaybeVisitQueuedProfile(owner, cycle)) {
-          return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
-        }
-        if (!forcedRecovery && await xMaybeVisitTweetDetail(xposts, cycle)) {
-          return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
-        }
-        return { targets: 1, saved: sink.items.length, posts: xposts.length, discovered: xu.length };
-      }
-    };
-    function domPostUrlForElement(el, platform) {
-      try {
-        const root = el && (el.closest('[role="article"], article, [data-pressable-container], [data-testid]') || el.parentElement);
-        const links = root ? [...root.querySelectorAll("a[href]")] : [];
-        let href = "";
-        if (platform === "instagram") {
-          if (/^\/(?:p|reel|reels|tv|stories)\//.test(location.pathname || "")) {
-            return new URL(location.pathname, location.origin).href;
-          }
-          const link = links.find((a) => /^\/(?:p|reel|reels|tv|stories)\//.test(a.getAttribute("href") || ""));
-          href = link && (link.getAttribute("href") || link.href || "");
-        } else if (platform === "threads") {
-          const link = links.find((a) => /\/@[^/]+\/post\//.test(a.getAttribute("href") || ""));
-          href = link && (link.getAttribute("href") || link.href || "");
-        } else if (platform === "facebook") {
-          const link = links.find((a) => {
-            const h = a.getAttribute("href") || "";
-            return /\/(posts|photos|videos)\//.test(h) || /^\/(?:photo|permalink|story)\.php/i.test(h);
-          });
-          href = link && (link.getAttribute("href") || link.href || "");
-        }
-        return href ? new URL(href, location.href).href : null;
-      } catch (e) {
-        return null;
-      }
-    }
-    function harvestDom2(entity, { imgRe, junkRe, platform }) {
-      const sink = makeSink();
-      const fbPhotoUpload = platform === "facebook" ? { browser_upload: true, browser_upload_only: true } : null;
-      const exceedsPostEngagement = (node) => (platform === "facebook" || platform === "threads" || platform === "instagram") && postEngagementExceedsLimit(node && node.closest && node.closest('[data-pressable-container],[role="article"],article'));
-      const insideVerifiedThreadPost = (node) => platform === "threads" && threadsVerifiedBadge(
-        node && node.closest && node.closest('[data-pressable-container],[role="article"],article')
-      );
-      const insideVerifiedOrSuggestedIgPost = (node) => platform === "instagram" && instagramVerifiedBadge(
-        node && node.closest && node.closest('[data-pressable-container],[role="article"],article')
-      );
-      document.querySelectorAll("img").forEach((im) => {
-        if (insideVerifiedThreadPost(im)) return;
-        if (insideVerifiedOrSuggestedIgPost(im)) return;
-        if (exceedsPostEngagement(im)) return;
-        if (imageLooksTooSmall(im, 120)) return;
-        imageUrlsFromElement(im).forEach((u) => {
-          if (u && imgRe.test(u) && !junkRe.test(u))
-            sink.add({
-              content_id: "img_" + urlId(u),
-              content_type: "photo",
-              url: u,
-              entity_name: entity,
-              kind: "post",
-              ...fbPhotoUpload || {},
-              meta: {
-                dom_asset_role: "image",
-                post_url: domPostUrlForElement(im, platform)
-              }
-            });
-        });
-      });
-      document.querySelectorAll('[style*="url("]').forEach((el) => {
-        if (insideVerifiedThreadPost(el)) return;
-        if (insideVerifiedOrSuggestedIgPost(el)) return;
-        if (exceedsPostEngagement(el)) return;
-        if (elementLooksTooSmall(el, 140)) return;
-        const values = [
-          el.getAttribute && el.getAttribute("style"),
-          (() => {
-            try {
-              return getComputedStyle(el).backgroundImage;
-            } catch (e) {
-              return "";
-            }
-          })()
-        ];
-        values.flatMap(urlsFromCssValue).forEach((u) => {
-          if (u && imgRe.test(u) && !junkRe.test(u)) {
-            sink.add({
-              content_id: "bg_" + urlId(u),
-              content_type: "photo",
-              url: u,
-              entity_name: entity,
-              kind: "post",
-              ...fbPhotoUpload || {},
-              meta: { dom_asset_role: "background_image", post_url: domPostUrlForElement(el, platform) }
-            });
-          }
-        });
-      });
-      document.querySelectorAll("video").forEach((v) => {
-        if (insideVerifiedThreadPost(v)) return;
-        if (insideVerifiedOrSuggestedIgPost(v)) return;
-        if (exceedsPostEngagement(v)) return;
-        if (v.poster && /https?:/.test(v.poster) && !junkRe.test(v.poster))
-          sink.add({
-            content_id: "poster_" + urlId(v.poster),
-            content_type: "photo",
-            url: v.poster,
-            entity_name: entity,
-            kind: "post",
-            ...fbPhotoUpload || {},
-            meta: { dom_asset_role: "video_poster", post_url: domPostUrlForElement(v, platform) }
-          });
-        videoUrlsFromElement(v).forEach((u) => {
-          sink.add({
-            content_id: "vid_" + urlId(u),
-            content_type: "video",
-            url: u,
-            entity_name: entity,
-            kind: "post",
-            browser_upload: true,
-            browser_upload_only: true,
-            meta: { dom_asset_role: "video", post_url: domPostUrlForElement(v, platform) }
-          });
-        });
-      });
-      return sink;
-    }
-    function harvestPermalinkPosts2(linkRe, idFrom, platform = "") {
-      const byId = /* @__PURE__ */ new Map();
-      document.querySelectorAll("a[href]").forEach((a) => {
-        const m = (a.getAttribute("href") || "").match(linkRe);
-        if (!m) return;
-        const pid = idFrom(m);
-        if (!pid || byId.has(pid)) return;
-        const box = a.closest('[data-pressable-container],[role="article"],article') || a.parentElement;
-        if (platform === "threads" && threadsVerifiedBadge(box)) return;
-        if (platform === "instagram" && instagramVerifiedBadge(box)) return;
-        if ((platform === "threads" || platform === "facebook" || platform === "instagram") && postEngagementExceedsLimit(box)) return;
-        let caption = "";
-        try {
-          caption = (box && box.innerText || "").trim().slice(0, 2200);
-        } catch (e) {
-        }
-        if (!caption) return;
-        byId.set(pid, {
-          platform_post_id: pid,
-          caption,
-          media_type: "post",
-          hashtags: (caption.match(/#[\w.]+/g) || []).map((s) => s.slice(1)),
-          mentions: (caption.match(/@[\w.]+/g) || []).map((s) => s.slice(1))
-        });
-      });
-      return [...byId.values()];
-    }
-    function collectPermalinkAuthors2(re, skip, platform = "") {
-      const set = /* @__PURE__ */ new Set();
-      document.querySelectorAll("a[href]").forEach((a) => {
-        const m = (a.getAttribute("href") || "").match(re);
-        const box = a.closest('[data-pressable-container],[role="article"],article');
-        if (platform === "x" && xVerifiedBadge(box)) return;
-        if (platform === "threads" && threadsVerifiedBadge(box)) return;
-        if (platform === "instagram" && instagramVerifiedBadge(box)) return;
-        if (m && m[1] && m[1].length < 40 && !(skip && skip.test(m[1]))) set.add(m[1]);
-      });
-      return [...set].map((u) => ({ username: u }));
-    }
-    const THREADS_IMG = { imgRe: /(cdninstagram|fbcdn)\.net/, junkRe: /s150x150|s320x320|profile_pic|rsrc\.php/ };
-    async function threadsSelectFeed(want) {
-      try {
-        const other = want === "Following" ? "For you" : "Following";
-        const find = (txt) => [...document.querySelectorAll('div[role="button"],a[role="link"],span,div')].find((e) => (e.textContent || "").trim() === txt && e.offsetParent !== null);
-        let item = find(want);
-        if (!item) {
-          const opener = find(other);
-          if (opener) {
-            opener.click();
-            await sleep(jitter(1200));
-            item = find(want);
-          }
-        }
-        if (item) {
-          item.click();
-          await sleep(jitter(2e3));
-          return true;
-        }
-      } catch (e) {
-      }
-      return false;
-    }
-    const thNoAcct = () => new Set(lsGet("uc_th_noacct", "").split(",").filter(Boolean));
-    function thMarkNoAcct(user) {
-      const s = thNoAcct();
-      s.add(user);
-      let arr = [...s];
-      if (arr.length > 1e3) arr = arr.slice(-1e3);
-      lsSet("uc_th_noacct", arr.join(","));
-    }
-    function threadsProfileMissing() {
-      try {
-        const t = (document.body.innerText || "").toLowerCase();
-        if (/isn['’]t available|page not found|sorry, this page|couldn['’]t find this account/.test(t)) return true;
-      } catch (e) {
-      }
-      return false;
-    }
-    function pickThreadsNext(pool) {
-      if (!pool || !pool.length) return null;
-      const dead = thNoAcct();
-      let seen = lsGet("uc_th_seen", "").split(",").filter(Boolean);
-      let cand = pool.map((t) => t.username).find((u) => u && !seen.includes(u) && !dead.has(u));
-      if (!cand) {
-        seen = [];
-        cand = pool.map((t) => t.username).find((u) => u && !dead.has(u));
-      }
-      if (!cand) return null;
-      seen.push(cand);
-      if (seen.length > 300) seen = seen.slice(-300);
-      lsSet("uc_th_seen", seen.join(","));
-      return cand;
-    }
-    const threads = {
-      id: "threads",
-      host: "www.threads.com",
-      label: "Threads",
-      entity() {
-        const m = location.pathname.match(/^\/@([^/?#]+)/);
-        return m ? m[1] : "feed";
-      },
-      // Scrape one Threads profile we navigated to (the IG→Threads reverse direction).
-      async _scrapeProfile(user, forcedRecovery = false) {
-        clog("info", `Threads profile @${user} \u2014 scraping (IG-known real account)`, "threads");
-        await reportBrowserRecoveryProbe("threads", user, { mode: "profile" });
-        await autoScroll(forcedRecovery ? 4 : 8, 1400, forcedRecovery ? 900 : 1800, {
-          maxPauseMs: forcedRecovery ? 1500 : 3500
-        });
-        const sink = harvestDom2(user, { ...THREADS_IMG, platform: "threads" });
-        const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
-        markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
-        const posts = harvestPermalinkPosts2(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
-        const ingestPayload = {
-          type: "ingest",
-          platform: "threads",
-          username: user,
-          items: sink.items,
-          record_empty: true,
-          probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-          probe_meta: { posts: posts.length, mode: "profile" }
-        };
-        const ingestResponse = forcedRecovery ? (sendSideEffect(
-          ingestPayload,
-          "threads",
-          `Threads @${user} forced media write`,
-          { timeoutMs: 12e3 }
-        ), null) : await send(ingestPayload);
-        if (activeMediaRevisit && !forcedRecovery) {
-          await finishBrowserMediaRevisit("threads", activeMediaRevisit, ingestResponse, sink.items.length, user);
-        }
-        if (posts.length) {
-          const postsPayload = { type: "posts", platform: "threads", username: user, posts };
-          if (forcedRecovery) {
-            sendSideEffect(postsPayload, "threads", `Threads @${user} forced post write`, { timeoutMs: 12e3 });
-          } else {
-            await send(postsPayload);
-          }
-          clog("info", `Threads @${user}: ${posts.length} post(s)`, "threads");
-        }
-        return { saved: sink.items.length, posts: posts.length };
-      },
-      async runCycle() {
-        const owner = ownerFromStoredOrDom("threads", threadsLoggedInOwner);
-        const forcedRecovery = forcedRecoveryMode("threads");
-        if (!forcedRecovery && await maybeSweepFollowGraph({
-          platform: "threads",
-          owner,
-          urls: {
-            following: "https://www.threads.com/@" + encodeURIComponent(owner) + "/following",
-            followers: "https://www.threads.com/@" + encodeURIComponent(owner) + "/followers",
-            followingPath: new RegExp("^/@" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/following/?$", "i"),
-            followersPath: new RegExp("^/@" + owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/followers/?$", "i")
-          },
-          homeUrl: "https://www.threads.com/"
-        })) return { targets: 1, saved: 0, posts: 0, discovered: 0 };
-        const mediaRevisit = forcedRecovery ? null : await maybeStartBrowserMediaRevisit("threads", owner);
-        if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, posts: 0, discovered: 0 };
-        if (/^\/@/.test(location.pathname)) {
-          const user = this.entity();
-          if (threadsProfileMissing()) {
-            const activeMediaRevisit2 = await currentBrowserMediaRevisit("threads");
-            if (activeMediaRevisit2) {
-              await finishBrowserMediaRevisit("threads", activeMediaRevisit2, null, 0, user);
-            }
-            thMarkNoAcct(user);
-            clog("info", `Threads @${user}: no Threads account \u2014 blacklisted from reverse rotation`, "threads");
-          } else {
-            const r = await this._scrapeProfile(user, forcedRecovery);
-            lsSet("uc_th_target", "");
-            await sleep(jitter(4e3));
-            location.href = "https://www.threads.com/";
-            return { targets: 1, saved: r.saved, posts: r.posts, discovered: 0 };
-          }
-          lsSet("uc_th_target", "");
-          await sleep(jitter(2500));
-          location.href = "https://www.threads.com/";
-          return { targets: 1, saved: 0, posts: 0, discovered: 0 };
-        }
-        const c = lsBump("uc_th_cyc");
-        const feed = allowForYouFeedPass("threads") && c % 4 === 0 ? await threadsSelectFeed("For you") ? "foryou" : "feed" : await threadsSelectFeed("Following") ? "following" : "feed";
-        clog("info", `Threads cycle on ${feed} \u2014 scrolling`, "threads");
-        await reportBrowserRecoveryProbe("threads", feed, { mode: "feed", feed });
-        await autoScroll(forcedRecovery ? 4 : 10, 1400, forcedRecovery ? 900 : 1800, {
-          maxPauseMs: forcedRecovery ? 1500 : 3500
-        });
-        const sink = harvestDom2(feed, { ...THREADS_IMG, platform: "threads" });
-        const activeMediaRevisit = await currentBrowserMediaRevisit("threads");
-        markBrowserMediaRevisitItems("threads", sink, activeMediaRevisit);
-        const posts = harvestPermalinkPosts2(/\/@([^/]+)\/post\/([^/?#]+)/, (m) => m[2], "threads");
-        const authors = collectPermalinkAuthors2(/^\/@([A-Za-z0-9._]{1,30})(?:\/|$)/, /^(search|explore|activity|saved)$/, "threads");
-        const ingestPayload = {
-          type: "ingest",
-          platform: "threads",
-          username: feed,
-          items: sink.items,
-          record_empty: true,
-          probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-          probe_meta: { posts: posts.length, authors: authors.length, feed }
-        };
-        const ingestResponse = forcedRecovery ? (sendSideEffect(
-          ingestPayload,
-          "threads",
-          `Threads ${feed} forced media write`,
-          { timeoutMs: 12e3 }
-        ), null) : await send(ingestPayload);
-        if (activeMediaRevisit && !forcedRecovery) {
-          await finishBrowserMediaRevisit("threads", activeMediaRevisit, ingestResponse, sink.items.length, feed);
-        }
-        if (posts.length) {
-          const postsPayload = { type: "posts", platform: "threads", username: feed, posts };
-          if (forcedRecovery) {
-            sendSideEffect(postsPayload, "threads", `Threads ${feed} forced post write`, { timeoutMs: 12e3 });
-          } else {
-            await send(postsPayload);
-          }
-          clog("info", `Threads ${feed}: ${posts.length} post(s)`, "threads");
-        }
-        if (authors.length) {
-          const usersPayload = { type: "users", platform: "threads", context: feed, users: authors };
-          if (forcedRecovery) {
-            sendSideEffect(usersPayload, "threads", `Threads ${feed} forced user write`, { timeoutMs: 12e3 });
-          } else {
-            await send(usersPayload);
-          }
-        }
-        if (!forcedRecovery && c % 3 === 0) {
-          try {
-            const resp = await send({ type: "getTargets", platform: "threads" }) || [];
-            const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && t.username);
-            const next = pickThreadsNext(pool);
-            if (next) {
-              lsSet("uc_th_target", next);
-              clog("info", `Threads \u2192 visiting IG-known @${next} (reverse cross-pollination)`, "threads");
-              await sleep(jitter(3e3));
-              location.href = "https://www.threads.com/@" + next;
-            }
-          } catch (e) {
-          }
-        }
-        return { targets: 1, saved: sink.items.length, posts: posts.length, discovered: authors.length };
-      }
-    };
-    const FB_WALK_EVERY = 4;
-    const FB_RESERVED_PATHS = /* @__PURE__ */ new Set(["privacy", "business", "onthisday", "settings", "careers", "recover", "commerce", "photo", "photos", "birthday", "help", "ads", "adchoices", "policies", "policy", "login", "logout", "marketplace", "watch", "gaming", "events", "groups", "friends", "notifications", "messages", "reels", "bookmarks", "stories", "pages", "memories", "saved", "fundraisers", "jobs", "live", "games", "legal", "terms", "about", "hashtag", "search", "people", "sharer", "dialog", "plugins", "media", "video", "videos", "places", "offers", "weather", "community", "checkpoint", "security", "support", "feeds", "latest", "story", "permalink", "profile", "home", "share", "reel", "composer", "notes", "pay", "shops", "news", "climatescienceinfo", "coronavirus_info", "l.php", "lite", "mobile", "developers", "brand", "facebook", "meta", "instagram", "messenger", "whatsapp"]);
-    async function facebookMaybeWalk(entity, isFeed, forcedRecovery) {
-      try {
-        if (!isFeed) {
-          await fbWalkSet("uc_fb_walk_target", "");
-          clog("info", `Facebook walk: ${entity} captured, back to feed`, "facebook");
-          await sleep(jitter(4e3));
-          location.href = "https://www.facebook.com/";
-          return true;
-        }
-        if (!isFeed || forcedRecovery) return false;
-        const n = Number(await fbWalkGet("uc_fb_walk_n", 0)) + 1;
-        await fbWalkSet("uc_fb_walk_n", n);
-        if (n % FB_WALK_EVERY !== 0) return false;
-        const resp = await send({ type: "getTargets", platform: "facebook" }) || [];
-        const pool = (Array.isArray(resp) ? resp : resp.targets || []).map((t) => typeof t === "string" ? { username: t } : t).filter((t) => t && /^[A-Za-z0-9.]{5,40}$/.test(t.username || "") && !FB_RESERVED_PATHS.has(String(t.username).toLowerCase()));
-        let seen = String(await fbWalkGet("uc_fb_walk_seen", "")).split(",").filter(Boolean);
-        let next = pool.map((t) => t.username).find((u) => !seen.includes(u));
-        if (!next) {
-          seen = [];
-          next = pool.length ? pool[0].username : null;
-        }
-        if (!next) return false;
-        seen.push(next);
-        await fbWalkSet("uc_fb_walk_seen", seen.slice(-300).join(","));
-        await fbWalkSet("uc_fb_walk_target", next);
-        clog("info", `Facebook walk \u2192 visiting ${next} for its profile`, "facebook");
-        await sleep(jitter(3e3));
-        location.href = "https://www.facebook.com/" + encodeURIComponent(next);
-        return true;
-      } catch (e) {
-        return false;
-      }
-    }
-    function facebookHandleFromLocation() {
-      try {
-        if (/^\/profile\.php/i.test(location.pathname)) {
-          return new URLSearchParams(location.search).get("id") || "profile.php";
-        }
-        const m = location.pathname.match(/^\/([^/?#]+)/);
-        return m ? m[1] : "feed";
-      } catch (e) {
-        return "feed";
-      }
-    }
-    function scrapeFacebookProfile(entity, person) {
-      if (!entity || entity === "feed") return null;
-      const path = location.pathname;
-      const isProfilePath = /\/profile\.php/i.test(path) || /^\/[A-Za-z0-9.]+\/?$/.test(path);
-      if (!isProfilePath) return null;
-      const body = document.body ? document.body.innerText || "" : "";
-      const name = textOf2("h1") || null;
-      const followers = compactCount((body.match(/([\d,.]+\s*[KMB]?)\s+followers/i) || [])[1]);
-      const friends = compactCount((body.match(/([\d,.]+\s*[KMB]?)\s+friends/i) || [])[1]);
-      const avatar = [...document.querySelectorAll("image, img")].map((im) => im.href && im.href.baseVal || im.currentSrc || im.src).find((u) => u && /fbcdn\.net/.test(u) && !/emoji|rsrc\.php|static/i.test(u)) || null;
-      return {
-        platform_user_id: entity,
-        username: entity,
-        display_name: name,
-        followers_count: followers,
-        friends_count: friends,
-        is_person: Boolean(person),
-        profile_pic_url: avatar,
-        metadata: { source: "facebook_dom_profile", url: location.href, limited: !name && !person }
-      };
-    }
-    function facebookPostIdFromHref(href) {
-      const s = String(href || "").replace(/^https?:\/\/(?:www\.)?facebook\.com/i, "").split("#")[0];
-      const patterns = [
-        /\/posts\/(pfbid[\w]+|\d{6,})/i,
-        /\/photos\/(?:[^/?#]+\/)?(?:a\.\d+\/)?(?:\d+\/)?(pfbid[\w]+|\d{6,})/i,
-        /\/videos\/(pfbid[\w]+|\d{6,})/i,
-        /[?&]story_fbid=(pfbid[\w]+|\d{6,})/i,
-        /\/permalink\.php\?(?:[^#]*&)?story_fbid=(pfbid[\w]+|\d{6,})/i,
-        /\/share\/(?:p|v|r)\/([^/?#]+)/i
-      ];
-      for (const re of patterns) {
-        const m = s.match(re);
-        if (m && m[1]) return m[1];
-      }
-      return "";
-    }
-    function facebookAuthorFromArticle(art, fallback) {
-      try {
-        const link = [...art.querySelectorAll("a[href]")].map((a) => {
-          const raw = a.getAttribute("href") || "";
-          let url;
-          try {
-            url = new URL(raw, location.origin);
-          } catch (e) {
-            return null;
-          }
-          if (!/(^|\.)facebook\.com$/i.test(url.hostname)) return null;
-          const path = url.pathname || "";
-          if (/^\/profile\.php$/i.test(path)) {
-            return url.searchParams.get("id");
-          }
-          if (/^\/people\//i.test(path)) {
-            const parts = path.split("/").filter(Boolean);
-            return parts[parts.length - 1] || null;
-          }
-          return (path.match(/^\/([A-Za-z0-9.]{5,80})(?:\/|$)/) || [])[1] || null;
-        }).find((name) => name && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story|permalink|profile|sharer|login|policies|active|reel|photo|video|videos|posts)$/i.test(name));
-        return link || fallback || null;
-      } catch (e) {
-        return fallback || null;
-      }
-    }
-    function harvestFacebookPosts(entity) {
-      const byId = /* @__PURE__ */ new Map();
-      document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]').forEach((art) => {
-        try {
-          if (art.closest && art.closest('[aria-label*="Stories" i]')) return;
-          const text = String(art.innerText || "").replace(/\s+/g, " ").trim();
-          if (text.length < 30) return;
-          if (/^(what['’]?s on your mind|create story|add to your post|stories|reels)\b/i.test(text)) return;
-          if (postEngagementExceedsLimit(art)) return;
-          const hrefs = [...art.querySelectorAll("a[href]")].map((a) => a.getAttribute("href") || "").filter((h) => !/\/stories\//i.test(h));
-          const linkId = hrefs.map(facebookPostIdFromHref).find(Boolean);
-          const pid = linkId || "fbdom_" + urlId(`${entity}|${location.pathname}|${text.slice(0, 800)}`);
-          if (byId.has(pid)) return;
-          byId.set(pid, {
-            platform_post_id: pid,
-            author_username: facebookAuthorFromArticle(art, entity !== "feed" ? entity : null),
-            caption: text.slice(0, 2200),
-            media_type: "post",
-            hashtags: (text.match(/#[\w.]+/g) || []).map((s) => s.slice(1)),
-            mentions: (text.match(/@[\w.]+/g) || []).map((s) => s.slice(1)),
-            metadata: {
-              source: linkId ? "facebook_dom_article" : "facebook_dom_article_fallback",
-              url: hrefs.find((href) => facebookPostIdFromHref(href)) || location.href,
-              synthetic_id: !linkId
-            }
-          });
-        } catch (e) {
-        }
-      });
-      return [...byId.values()].slice(0, 50);
-    }
-    function facebookProgressKey() {
-      return "uc_facebook_zero_progress_" + location.pathname.replace(/[^A-Za-z0-9_/-]/g, "_").slice(0, 180);
-    }
-    function facebookBumpZeroProgress() {
-      const key = facebookProgressKey();
-      const value = lsNum(key) + 1;
-      lsSet(key, String(value));
-      return value;
-    }
-    function facebookClearZeroProgress() {
-      lsSet(facebookProgressKey(), "0");
-    }
-    async function facebookReportPageHealth(status, reason, counts) {
-      return send({
-        type: "pageHealth",
-        platform: "facebook",
-        label: "Facebook",
-        status,
-        reason,
-        url: location.href,
-        title: document.title || "",
-        sample: status === "healthy" ? null : compactSample(visiblePageText()),
-        content_counts: {
-          ...pageContentCounts(),
-          ...counts || {}
-        }
-      }).catch(() => null);
-    }
-    const facebook = {
-      id: "facebook",
-      host: "www.facebook.com",
-      label: "Facebook",
-      entity() {
-        const h = facebookHandleFromLocation();
-        return h && !/^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|pages|business|privacy)$/i.test(h) ? h : "feed";
-      },
-      // Download MEDIA only from a REAL PERSON's profile (user: not pages, not groups).
-      // Heuristic: a profile URL showing friend UI ("Add friend"/"Friends"/"Mutual"),
-      // without page UI ("follow this Page"/"Send message" to a Page). Conservative —
-      // when unsure we DON'T download (avoids page/group media).
-      _isPerson() {
-        const path = location.pathname;
-        if (/\/(groups|watch|marketplace|reels|events|gaming|pages)\b/.test(path) || /^\/(home)?$/.test(path)) return false;
-        const isProfilePath = /\/profile\.php/.test(path) || /^\/[A-Za-z0-9.]+\/?$/.test(path);
-        if (!isProfilePath) return false;
-        const txt = (document.body.innerText || "").slice(0, 2e4);
-        const personSig = /\bAdd friend\b|\bFriends\b|\bMutual friends?\b/i.test(txt);
-        const pageSig = /people follow this|Like this Page|\bThis Page\b|·\s*Follower/i.test(txt);
-        return personSig && !pageSig;
-      },
-      async runCycle() {
-        const entity = this.entity();
-        const isFeed = entity === "feed" || /^\/(home)?\/?$/.test(location.pathname);
-        const person = this._isPerson();
-        if (!person && !isFeed) {
-          clog("info", "skip non-person Facebook surface " + entity, "facebook");
-          await sleep(jitter(2500));
-          const pageProfile = !this._isPerson() ? scrapeFacebookProfile(entity, false) : null;
-          if (pageProfile && pageProfile.display_name) {
-            sendSideEffect({ type: "profile", platform: "facebook", profile: pageProfile }, "facebook", `Facebook ${entity} non-person profile write`);
-          }
-          await facebookReportPageHealth("healthy", "facebook_non_person_skipped", { entity, person: false });
-          if (!await facebookMaybeWalk(entity, isFeed, false)) {
-            clog("info", `Facebook: non-person surface ${entity}, returning to feed`, "facebook");
-            await sleep(jitter(3e3));
-            location.href = "https://www.facebook.com/";
-          }
-          return { targets: 1, saved: 0, discovered: 0 };
-        }
-        const forcedRecovery = forcedRecoveryMode("facebook");
-        const mediaRevisit = await maybeStartBrowserMediaRevisit("facebook", facebookLoggedInOwner());
-        if (mediaRevisit && mediaRevisit.navigating) return { targets: 1, saved: 0, discovered: 0 };
-        clog("info", `cycle start on ${entity} (person profile: ${person})`, "facebook");
-        await reportBrowserRecoveryProbe("facebook", entity, { entity, person });
-        if (isFeed && window.scrollY > 0) {
-          const populatedArticles = [...document.querySelectorAll('[role="article"], [data-pagelet*="FeedUnit"]')].filter((el) => (el.innerText || "").trim().length >= 30).length;
-          if (populatedArticles === 0) {
-            window.scrollTo(0, 0);
-            await sleep(jitter(1500));
-          }
-        }
-        await autoScroll(forcedRecovery ? 4 : 7, 1400, forcedRecovery ? 900 : 1800, {
-          maxPauseMs: forcedRecovery ? 1500 : 3500
-        });
-        let saved = 0;
-        const profile = scrapeFacebookProfile(entity, person);
-        const sink = harvestDom2(entity, { imgRe: /fbcdn\.net/, junkRe: /rsrc\.php|emoji|static|\/s\d+x\d+\/|profile|sprite/, platform: "facebook" });
-        const activeMediaRevisit = await currentBrowserMediaRevisit("facebook");
-        markBrowserMediaRevisitItems("facebook", sink, activeMediaRevisit);
-        const posts = harvestFacebookPosts(entity);
-        if (person) posts.forEach((p) => {
-          if (!p.author_username) p.author_username = entity;
-        });
-        const fu = collectPermalinkAuthors2(
-          /^\/([A-Za-z0-9.]{5,40})(?:\/(posts|photos|videos))?(?:[/?]|$)/,
-          /^(home|watch|marketplace|groups|friends|notifications|messages|reels|events|gaming|bookmarks|stories|pages|story\.php|permalink\.php|profile\.php|sharer|login|policies)$/
-        );
-        const ingestResponse = await send({
-          type: "ingest",
-          platform: "facebook",
-          username: entity,
-          items: sink.items,
-          record_empty: true,
-          probe_reason: sink.items.length ? "media_candidates_found" : "no_dom_media_candidates",
-          probe_meta: { posts: posts.length, users: fu.length, person }
-        }, { timeoutMs: forcedRecovery ? 3e4 : 45e3 });
-        if (sink.items.length) saved = sink.items.length;
-        if (activeMediaRevisit) {
-          await finishBrowserMediaRevisit("facebook", activeMediaRevisit, ingestResponse, sink.items.length, entity);
-        }
-        if (profile) {
-          sendSideEffect(
-            { type: "profile", platform: "facebook", profile },
-            "facebook",
-            `Facebook ${entity} profile write`,
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-          clog("info", `Facebook ${entity}: profile captured (person=${person})`, "facebook");
-        }
-        if (posts.length) {
-          sendSideEffect(
-            { type: "posts", platform: "facebook", username: entity, posts },
-            "facebook",
-            `Facebook ${entity} post write`,
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-        }
-        if (fu.length) {
-          sendSideEffect(
-            { type: "users", platform: "facebook", context: "seen", users: fu },
-            "facebook",
-            "Facebook seen-user write",
-            { timeoutMs: forcedRecovery ? 12e3 : 25e3 }
-          );
-        }
-        const progressCounts = {
-          entity,
-          person,
-          posts: posts.length,
-          media_candidates: sink.items.length,
-          users: fu.length,
-          profile: profile ? 1 : 0
-        };
-        if (posts.length || sink.items.length || fu.length || profile) {
-          facebookClearZeroProgress();
-          await facebookReportPageHealth("healthy", "facebook_content_progress", progressCounts);
-        } else {
-          const zeroProgressStreak = facebookBumpZeroProgress();
-          progressCounts.zero_progress_streak = zeroProgressStreak;
-          await facebookReportPageHealth("zero_content", "facebook_content_zero_progress", progressCounts);
-          if (zeroProgressStreak >= 2 && !forcedRecovery) {
-            clog("warn", `Facebook ${entity}: no posts/media/users after ${zeroProgressStreak} passes; reloading tab`, "facebook");
-            scheduleOneShotReload(this, "zero content");
-          }
-        }
-        await facebookMaybeWalk(entity, isFeed, forcedRecovery);
-        return { targets: 1, saved, discovered: 0 };
-      }
-    };
+    setOneShotReloadHook((p, reason) => scheduleOneShotReload(p, reason));
     const pinterest = {
       id: "pinterest",
       host: "pinterest.com",

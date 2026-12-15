@@ -55,10 +55,12 @@ import {
   makeSink,
   maybeSweepFollowGraph,
   pageContentCounts,
+  parseEmbeddedState,
   postEngagementExceedsLimit,
   send,
   sendSideEffect,
   sleep,
+  textOf,
   urlId,
   videoUrlsFromElement,
   visiblePageText,
@@ -158,15 +160,7 @@ export function tiktokStructuredState(state, defaultAuthor) {
   return { posts, commentsByPost };
 }
 
-export function parseEmbeddedState(ids) {
-  for (const id of ids) {
-    const el = document.getElementById(id);
-    if (el && el.textContent) {
-      try { return JSON.parse(el.textContent); } catch (e) {}
-    }
-  }
-  return null;
-}
+
 
 // TikTok moved video data from embedded state to API calls (2026-11).
 // This function fetches the following feed API and extracts posts/comments.

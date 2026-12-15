@@ -46,6 +46,7 @@ import {
   makeSink,
   markBrowserMediaRevisitItems,
   maybeStartBrowserMediaRevisit,
+  parseEmbeddedState,
   postEngagementExceedsLimit,
   reportBrowserRecoveryProbe,
   send,

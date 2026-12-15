@@ -919,3 +919,5 @@ export function collectIgDetailDomMedia(sink, username, activeMediaRevisit = nul
   }).items.forEach((item) => sink.add(item));
 }
 
+
+import { collectPermalinkAuthors, harvestDom, harvestPermalinkPosts } from "./dom.js";

@@ -613,6 +613,12 @@ export function setXProfileHeaderCaptureHook(fn: () => void): void {
   _xProfileHeaderCaptureHook = fn;
 }
 
+
+export let _oneShotReloadHook: ((p: any, reason: string) => void) | null = null;
+export function setOneShotReloadHook(fn: (p: any, reason: string) => void): void {
+  _oneShotReloadHook = fn;
+}
+
 export async function attemptRecoverablePageInteraction(platformId, shell) {
   if (!PAGE_RECOVERY_ENABLED.has(platformId) || !shell) return false;
   if (platformId === "x" && shell.reason === "failed_script_url") {
@@ -1527,4 +1533,73 @@ export function deferBrowserMediaRevisitForForcedRecovery(platform) {
   if (!ONE_SHOT_RUNNING) return false;
   if (!BROWSER_MEDIA_REVISIT_PLATFORMS.has(platform)) return false;
   return /browser_content_stale|manual|stale/i.test(ONE_SHOT_REASON || "");
+}
+
+export function parseEmbeddedState(ids) {
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el && el.textContent) {
+      try { return JSON.parse(el.textContent); } catch (e) {}
+    }
+  }
+  return null;
+}
+
+export function textOf(sel, root = document) {
+  try {
+    const el = root.querySelector(sel);
+    return el ? (el.innerText || el.textContent || "").trim() : null;
+  } catch (e) { return null; }
+}
+
+export function instagramVerifiedBadge(root) {
+  if (!root || !root.querySelectorAll) return false;
+  const elements = [root, ...root.querySelectorAll("svg[aria-label], [title], header, a")];
+  return elements.some((element) => [
+    element.getAttribute && element.getAttribute("aria-label"),
+    element.getAttribute && element.getAttribute("title"),
+    element.textContent,
+  ].some((label) => {
+    const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
+    if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
+    return /\bverified\b/.test(normalized) || /\bsponsored\b/.test(normalized) || /\bsuggested for you\b/.test(normalized);
+  }));
+}
+
+export function threadsVerifiedBadge(root) {
+  if (!root || !root.querySelectorAll) return false;
+  const authorLink = root.matches && root.matches('a[href*="/@"]')
+    ? root : root.querySelector('a[href*="/@"]');
+  if (!authorLink) return false;
+  const authorRegion = authorLink.closest("header") || authorLink.parentElement;
+  if (!authorRegion) return false;
+  const elements = [authorRegion, ...authorRegion.querySelectorAll("[aria-label],[title]")];
+  return elements.some((element) => [
+    element.getAttribute && element.getAttribute("aria-label"),
+    element.getAttribute && element.getAttribute("title"),
+  ].some((label) => {
+    const normalized = String(label || "").normalize("NFKC").trim().toLowerCase();
+    if (/\bnot\b.{0,16}\bverified\b|\b(?:un|non)[\s-]*verified\b/.test(normalized)) return false;
+    return /\bverified\b/.test(normalized);
+  }));
+}
+
+export function xVerifiedBadge(root) {
+  if (!root || root.nodeType === 9) return false;
+  const nameRegion = root.matches && root.matches('[data-testid="User-Name"],[data-testid="UserName"]')
+    ? root
+    : root.querySelector && root.querySelector('[data-testid="User-Name"],[data-testid="UserName"]');
+  if (!nameRegion) return false;
+  return Boolean(nameRegion.querySelector(
+    '[data-testid="icon-verified"], [aria-label="Verified account"], [aria-label="Verified"]'
+  ));
+}
+
+export function allowForYouFeedPass(platform) {
+  try {
+    return lsGet("uc_allow_for_you_feed", "0") === "1"
+      || lsGet("uc_" + platform + "_allow_for_you_feed", "0") === "1";
+  } catch (e) {
+    return false;
+  }
 }
