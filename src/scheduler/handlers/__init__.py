@@ -31,6 +31,7 @@ from .realtime_feed_alert import RealtimeFeedAlertHandler
 from .recon_seed import ReconSeedHandler
 from .reconcile_identities import ReconcileIdentitiesHandler
 from .status_delta import StatusDeltaHandler
+from .wa_pairing_alert import WaPairingAlertHandler
 from .wa_staging_merge import WhatsappStagingMergeHandler
 from .watchdog_stale_alert import WatchdogStaleAlertHandler
 from .host_memory_alert import HostMemoryAlertHandler
@@ -47,6 +48,7 @@ HANDLERS: list[PeriodicHandler] = [
     ProfileProbeFeederHandler(),
     BuildGraphEdgesHandler(),
     BridgeUnpairedAlertHandler(),
+    WaPairingAlertHandler(),
     RealtimeFeedAlertHandler(),
     WatchdogStaleAlertHandler(),
     PostgresIdleTxnAlertHandler(),
@@ -73,6 +75,7 @@ __all__ = [
     "ProfileProbeFeederHandler",
     "BuildGraphEdgesHandler",
     "BridgeUnpairedAlertHandler",
+    "WaPairingAlertHandler",
     "RealtimeFeedAlertHandler",
     "WatchdogStaleAlertHandler",
     "PostgresIdleTxnAlertHandler",
