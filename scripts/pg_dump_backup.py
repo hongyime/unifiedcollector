@@ -35,6 +35,7 @@ import argparse
 import asyncio
 import contextlib
 import datetime as _dt
+import hashlib
 import json
 import logging
 import os
@@ -194,6 +195,14 @@ def _pg_dump_args(host: str, port: int, user: str, database: str, compression: i
 def _run_pg_dump(args: list[str], env: dict[str, str]) -> tuple[int, str]:
     proc = subprocess.run(args, env=env, capture_output=True, text=True)
     return proc.returncode, (proc.stderr or "").strip()
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _verify(dump_path: pathlib.Path, env: dict[str, str]) -> tuple[bool, str]:
@@ -373,9 +382,12 @@ async def main_async(dry_run: bool) -> int:
 
             dest_tmp.rename(dest)
             row_counts_after = await _sample_row_counts(pool)
+            sha256 = _sha256_file(dest)
 
             manifest_data = {
                 "dump": dest.name,
+                "sha256": sha256,
+                "completed": True,
                 "size_bytes": size_bytes,
                 "size_mb": round(size_bytes / 1_000_000, 1),
                 "duration_seconds": round(elapsed, 1),
