@@ -23,6 +23,16 @@ def _control_chat_id() -> str:
             or os.getenv("TELEGRAM_CHAT_ID", "").strip())
 
 
+def _control_thread_id() -> int | None:
+    """Optional forum topic that contains all control-room commands."""
+    raw = os.getenv("CONTROL_TELEGRAM_THREAD_ID", "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        logger.warning("invalid control telegram thread id: %r", raw)
+        return None
+
+
 def _executor_signature(key: str, action: str, target: str) -> str | None:
     secret = os.getenv("CONTROL_EXECUTOR_SECRET", "")
     if not secret:
@@ -118,6 +128,16 @@ def _command_argument(text: str) -> str | None:
 
 def _command_arguments(text: str) -> list[str]:
     return (text or "").strip().split()[1:]
+
+
+def _control_help() -> str:
+    return (
+        "<b>Control desk</b>\n"
+        "<b>Check</b> <code>/health</code> <code>/coverage</code> <code>/lanes</code> <code>/rates</code> <code>/accounts</code>\n"
+        "<b>Inspect</b> <code>/feed-status</code> <code>/feed-deliveries [source]</code> <code>/chats telegram</code> <code>/messages telegram &lt;chat-id&gt;</code>\n"
+        "<b>Change</b> <code>/pause-source &lt;source&gt;</code> <code>/resume-source &lt;source&gt;</code> <code>/schedule &lt;source&gt; &lt;hours&gt; [on|off]</code>\n"
+        "<i>Long or sensitive results are delivered by private DM.</i>"
+    )
 
 
 def _format_lane_status(payload: dict) -> str:
@@ -895,10 +915,16 @@ async def _handle_command(pool, message: dict) -> None:
     chat_id = chat.get("id")
     actor_id = actor.get("id")
     command = _command_name(str(message.get("text") or ""))
-    if command not in {"accounts", "actions", "add-target", "capabilities", "chats", "coverage", "disable-telegram", "dlq", "enable-telegram", "feed-deliveries", "feed-status", "graph", "health", "interactions", "lane-details", "lanes", "link-status", "links", "media", "media-get", "members", "messages", "messaging-coverage", "pause-source", "posts", "profiles", "rates", "resume-source", "schedule", "schedules", "seen-targets", "source-controls", "source-recovery", "stories", "targets", "verified", "wa-user", "wa-users"} or str(chat_id) != _control_chat_id() or not isinstance(actor_id, int):
+    if command not in {"accounts", "actions", "add-target", "capabilities", "chats", "coverage", "disable-telegram", "dlq", "enable-telegram", "feed-deliveries", "feed-status", "graph", "health", "help", "interactions", "lane-details", "lanes", "link-status", "links", "media", "media-get", "members", "messages", "messaging-coverage", "pause-source", "posts", "profiles", "rates", "resume-source", "schedule", "schedules", "seen-targets", "source-controls", "source-recovery", "stories", "targets", "verified", "wa-user", "wa-users"} or str(chat_id) != _control_chat_id() or not isinstance(actor_id, int):
+        return
+    control_thread = _control_thread_id()
+    if control_thread is not None and message.get("message_thread_id") != control_thread:
         return
     if not await _is_current_chat_admin(chat_id, actor_id):
         await asyncio.to_thread(telegram.send_message_to, chat_id, "Current chat admins only.")
+        return
+    if command == "help":
+        await asyncio.to_thread(telegram.send_message_to, chat_id, _control_help())
         return
     if command in {"pause-source", "resume-source"}:
         source = _command_argument(str(message.get("text") or "")).lower()

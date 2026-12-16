@@ -126,8 +126,14 @@ def telegram_stub(monkeypatch):
 
     sent: dict[str, list[dict]] = {"send": [], "send_photo": [], "send_video": []}
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
-        sent["send"].append({"text": text, "parse_mode": parse_mode})
+    async def fake_send(text: str, parse_mode: str = "HTML", thread_id=None,
+                        disable_notification: bool = False) -> bool:
+        sent["send"].append({
+            "text": text,
+            "parse_mode": parse_mode,
+            "thread_id": thread_id,
+            "disable_notification": disable_notification,
+        })
         return True
 
     async def fake_send_photo(url_or_path: str, caption: str = "",
@@ -1064,6 +1070,7 @@ async def test_source_counter_summary_sends_short_per_source_status(
     assert "Instagram: media delivered 2" in text
     assert "Threads: deferred 1" in text
     assert "caption" not in text.lower()
+    assert telegram_stub["send"][0]["disable_notification"] is True
     assert realtime_feed.SOURCE_COUNTER_WINDOW_KEY not in fake_redis.hashes
     assert fake_redis.hashes[realtime_feed.SOURCE_COUNTER_TOTALS_KEY]["instagram:sent"] == "2"
 
@@ -1478,10 +1485,11 @@ def test_source_thread_id_map_and_fallback(monkeypatch):
 
     monkeypatch.setenv(
         "REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON",
-        '{"youtube": 111, "system-alerts": 999, "bad": "x"}',
+        '{"youtube": 111, "briefing": 222, "system-alerts": 999, "bad": "x"}',
     )
     assert realtime_feed.source_thread_id({"source": "YouTube"}) == 111
-    assert realtime_feed.source_thread_id({"source": "unknown"}) == 999
+    assert realtime_feed.source_thread_id({"source": "unknown"}) == 222
+    assert realtime_feed.topic_thread_id("briefing") == 222
     monkeypatch.delenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", raising=False)
     assert realtime_feed.source_thread_id({"source": "youtube"}) is None
 

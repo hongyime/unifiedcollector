@@ -45,12 +45,20 @@ async def notify_collection_summary(source: str, stats: dict) -> bool:
     )
 
 
+def _topic_thread(topic: str) -> int | None:
+    """Named forum topic from the realtime source map; None keeps env default."""
+    from src.notifications.realtime_feed import topic_thread_id
+    return topic_thread_id(topic)
+
+
 async def notify_error(source: str, error) -> bool:
     """Posted when a source's collection run fails."""
     msg = _esc(str(error)[:500])
     return await telegram.send(
         f"❌ <b>{_display_source(source)} collection failed</b>\n"
-        f"Error: <code>{msg}</code>"
+        f"Error: <code>{msg}</code>\n"
+        f"Next: inspect the source, then retry.",
+        thread_id=_topic_thread("alerts"),
     )
 
 
@@ -637,13 +645,9 @@ def _backfill_phase(src: str, snap: dict) -> str:
 async def notify_status(snapshot: dict) -> bool:
     """Recurring heartbeat, built by the scheduler's _build_status().
 
-    Emits one Telegram message per logical section (header, current-hour
-    totals, per-source activity, rate limits, vault, backups, freshness,
-    extension hooks, browser ingest, per-platform media follow-ups, X health,
-    backfill state, dead/degraded) via telegram.send_many, so each category
-    reads as a standalone update in the group chat instead of one huge
-    concatenated post. The DB-unreachable early-exit branch is still a single
-    send() call.
+    Emits up to three muted Briefing messages: activity, collector health, and
+    platform state. Telegram still splits a pathological oversize message at
+    its safe text limit rather than dropping operational detail.
 
     Accurate keys (all optional, tolerated if missing):
       ok (bool), media_items (int), media_items_estimate (bool), media_24h (int),
@@ -653,7 +657,8 @@ async def notify_status(snapshot: dict) -> bool:
     if snapshot.get("error"):
         return await telegram.send(
             f"⚠️ <b>UnifiedCollector status</b>\nDB unreachable: "
-            f"<code>{_esc(snapshot['error'])[:300]}</code>"
+            f"<code>{_esc(snapshot['error'])[:300]}</code>",
+            thread_id=_topic_thread("alerts"),
         )
 
     section_builders = (
@@ -677,13 +682,23 @@ async def notify_status(snapshot: dict) -> bool:
         _section_backfill_state,
         _section_dead_degraded,
     )
-    messages: list[str] = []
+    sections: list[str] = []
     for build in section_builders:
         section = build(snapshot)
         if not section:
             continue
-        messages.append("\n".join(section))
-    return await telegram.send_many(messages)
+        sections.append("\n".join(section))
+    messages = [
+        "\n\n".join(sections[:4]),
+        "\n\n".join(sections[4:14]),
+        "\n\n".join(sections[14:]),
+    ]
+    from src.notifications.realtime_feed import topic_thread_id
+    return await telegram.send_many(
+        [message for message in messages if message],
+        thread_id=topic_thread_id("briefing"),
+        disable_notification=True,
+    )
 
 
 def _section_header(snapshot: dict) -> list[str]:
@@ -1147,7 +1162,8 @@ async def notify_status_delta(snapshot: dict) -> bool:
     if snapshot.get("error"):
         return await telegram.send(
             f"⚠️ <b>UnifiedCollector 15-min status</b>\n"
-            f"DB unreachable: <code>{_esc(snapshot['error'])[:300]}</code>"
+            f"DB unreachable: <code>{_esc(snapshot['error'])[:300]}</code>",
+            thread_id=_topic_thread("alerts"),
         )
 
     totals = snapshot.get("totals") or {}

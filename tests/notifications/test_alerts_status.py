@@ -55,7 +55,7 @@ async def test_notify_status_splits_rate_limit_from_auth_events(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str) -> bool:
+    async def fake_send(text: str, **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -268,7 +268,7 @@ async def test_notify_status_splits_rate_limit_from_auth_events(monkeypatch):
     })
 
     assert ok is True
-    assert len(sent) >= 3, f"expected multiple section messages, got {len(sent)}"
+    assert 1 <= len(sent) <= 3, f"expected up to three briefings, got {len(sent)}"
     msg = "\n".join(sent)
     assert "This is the partial clock-hour window" in msg
     assert "Recorded rate-limit events this hour: 1." in msg
@@ -332,7 +332,7 @@ async def test_notify_status_emits_multiple_categorised_messages(monkeypatch):
         sent.append(text)
         return True
 
-    async def fake_send_many(messages: list[str]) -> bool:
+    async def fake_send_many(messages: list[str], **kwargs) -> bool:
         send_many_calls.append(list(messages))
         # Forward each non-empty entry through the patched send() so downstream
         # per-message assertions still see the individual pieces.
@@ -359,12 +359,11 @@ async def test_notify_status_emits_multiple_categorised_messages(monkeypatch):
     })
 
     assert ok is True
-    # send_many called exactly once, with a list of at least three separate
-    # category messages (header + rate-limits + current-hour + backups + ...).
+    # send_many called exactly once with at most three grouped briefings.
     assert len(send_many_calls) == 1
     messages = send_many_calls[0]
-    assert len(messages) >= 3, f"expected >=3 category messages, got {len(messages)}: {messages!r}"
-    # Every emitted section starts with a bold header so it stands alone.
+    assert 1 <= len(messages) <= 3, f"expected <=3 briefings, got {len(messages)}: {messages!r}"
+    # Every briefing begins with a bold section header.
     assert all("<b>" in m for m in messages if m), messages
     # And the fan-out actually reaches send() once per section.
     assert len(sent) == len([m for m in messages if m])
@@ -377,7 +376,7 @@ async def test_notify_status_omits_empty_sections(monkeypatch):
 
     send_many_calls: list[list[str]] = []
 
-    async def fake_send_many(messages: list[str]) -> bool:
+    async def fake_send_many(messages: list[str], **kwargs) -> bool:
         send_many_calls.append(list(messages))
         return True
 
@@ -392,11 +391,11 @@ async def test_notify_status_omits_empty_sections(monkeypatch):
     assert ok is True
     assert len(send_many_calls) == 1
     messages = send_many_calls[0]
-    # Header (always) + Rate limits fallback (always) = exactly 2 messages.
-    assert len(messages) == 2, f"expected exactly 2 sections, got {len(messages)}: {messages!r}"
+    # The always-on header and rate-limit fallback share one briefing.
+    assert len(messages) == 1, f"expected one briefing, got {len(messages)}: {messages!r}"
     assert "UnifiedCollector hourly status" in messages[0]
-    assert "<b>Rate limits, cooldowns, and sessions</b>" in messages[1]
-    assert "No recorded rate-limit events" in messages[1]
+    assert "<b>Rate limits, cooldowns, and sessions</b>" in messages[0]
+    assert "No recorded rate-limit events" in messages[0]
 
 
 @pytest.mark.asyncio
@@ -404,18 +403,19 @@ async def test_notify_status_error_snapshot_uses_single_send(monkeypatch):
     """The DB-unreachable early-exit branch must still be a single send()."""
     from src.notifications import alerts
 
-    sent: list[str] = []
+    sent: list[dict] = []
     send_many_called = False
 
-    async def fake_send(text: str) -> bool:
-        sent.append(text)
+    async def fake_send(text: str, **kwargs) -> bool:
+        sent.append({"text": text, "kwargs": kwargs})
         return True
 
-    async def fake_send_many(_messages):
+    async def fake_send_many(_messages, **kwargs):
         nonlocal send_many_called
         send_many_called = True
         return True
 
+    monkeypatch.setenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", '{"alerts": 777}')
     monkeypatch.setattr(alerts.telegram, "send", fake_send)
     monkeypatch.setattr(alerts.telegram, "send_many", fake_send_many)
 
@@ -424,8 +424,29 @@ async def test_notify_status_error_snapshot_uses_single_send(monkeypatch):
     assert ok is True
     assert send_many_called is False
     assert len(sent) == 1
-    assert "DB unreachable" in sent[0]
-    assert "connection refused" in sent[0]
+    assert "DB unreachable" in sent[0]["text"]
+    assert "connection refused" in sent[0]["text"]
+    assert sent[0]["kwargs"]["thread_id"] == 777
+
+
+@pytest.mark.asyncio
+async def test_notify_error_routes_to_alerts_topic(monkeypatch):
+    from src.notifications import alerts
+
+    sent: list[dict] = []
+
+    async def fake_send(text: str, **kwargs) -> bool:
+        sent.append({"text": text, "kwargs": kwargs})
+        return True
+
+    monkeypatch.setenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", '{"alerts": 777}')
+    monkeypatch.setattr(alerts.telegram, "send", fake_send)
+
+    ok = await alerts.notify_error("instagram", "boom")
+
+    assert ok is True
+    assert sent[0]["kwargs"]["thread_id"] == 777
+    assert "Next: inspect the source, then retry." in sent[0]["text"]
 
 
 def test_section_builders_are_callable_and_pure():
