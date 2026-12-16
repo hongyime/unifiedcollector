@@ -1028,6 +1028,16 @@ class InstagramCollector(BaseCollector):
         import time as _time
 
         self._intentional_idle_reason = None
+        from src.core.quota_broker import get_default_broker
+
+        quota = get_default_broker().try_acquire("instagram")
+        if not quota.allowed:
+            self.record_subfeed_outcome("quota", "error", f"deferred:{quota.reason}")
+            logger.info(
+                "instagram: quota broker deferred cycle (%s, retry_after=%s)",
+                quota.reason, quota.retry_after_seconds,
+            )
+            return
         recovery = await get_active_recovery(self.pool, self.SOURCE_NAME)
         if recovery:
             # A restriction permits only a future passive following-feed DOM
