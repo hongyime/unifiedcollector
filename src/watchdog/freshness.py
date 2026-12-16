@@ -10,6 +10,7 @@ source and restarts the owning container(s) when a source goes stale, via the
 Docker socket. Idempotent, cooldown-guarded, no image rebuild (runs the existing
 collector image with the source bind-mounted).
 """
+import json
 import logging
 import os
 import sys
@@ -66,11 +67,61 @@ def _run_healthcheck() -> None:
     sys.exit(0)
 
 
+def _health_samples_path() -> Path:
+    return Path(os.getenv("WATCHDOG_HEALTH_SAMPLES_PATH", "/tmp/watchdog_health_samples.jsonl"))
+
+
+def build_health_report(samples, window_start: float, window_end: float) -> dict:
+    """Per-service uptime/coverage/restarts over a window (pure; T04 report)."""
+    from src.watchdog.health_samples import uptime as _uptime
+
+    grouped: dict[str, list] = {}
+    for sample in samples:
+        grouped.setdefault(sample.service, []).append(sample)
+    return {
+        "window_start": window_start,
+        "window_end": window_end,
+        "services": {
+            service: _uptime(grouped[service], window_start, window_end)
+            for service in sorted(grouped)
+        },
+    }
+
+
+def _run_health_report() -> None:
+    """Print the JSON uptime report for --hours=N (default 24) and exit."""
+    from src.watchdog.health_samples import HealthSample
+
+    hours = 24.0
+    for arg in sys.argv:
+        if arg.startswith("--hours="):
+            try:
+                hours = float(arg.split("=", 1)[1])
+            except ValueError:
+                pass
+    samples = []
+    path = _health_samples_path()
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                samples.append(HealthSample.from_dict(json.loads(line)))
+            except Exception:
+                continue
+    end = time.time()
+    print(json.dumps(build_health_report(samples, end - hours * 3600, end), indent=2, sort_keys=True))
+    sys.exit(0)
+
+
 # Keep the Docker healthcheck path tiny. Under host load, importing the async DB
 # and HTTP stacks can exceed the 10s healthcheck timeout even when the watchdog
 # heartbeat is fresh.
 if "--healthcheck" in sys.argv:
     _run_healthcheck()
+if "--health-report" in sys.argv:
+    _run_health_report()
 
 import asyncio
 from datetime import datetime, timezone
@@ -79,6 +130,7 @@ import aiohttp
 import asyncpg
 from src.core.source_freshness import GITHUB_PROGRESS_QUERY, STRAVA_PROGRESS_QUERY
 from src.core.source_states import SourceState, set_source_state
+from src.watchdog.health_samples import HealthSample, state_from_docker
 
 # Realtime sources hold a persistent connection (MTProto / Baileys WS / Matrix
 # sync). When they go stale past threshold, the connection itself is what's
@@ -554,6 +606,92 @@ async def _sweep_container_liveness(now: float) -> None:
                 log.error("liveness: %s start -> HTTP %d (unexpected)", name, status)
         except Exception as e:
             log.error("liveness: %s start failed: %s", name, e)
+
+
+# ── Health-sample recording (T04) ──────────────────────────────────────────
+# 60s cadence is independent of the freshness tick (INTERVAL=300s): container
+# state at minute resolution turns "logs froze sometime" into an outage
+# window with start/end. A paused container samples as unhealthy.
+HEALTH_SAMPLE_INTERVAL = max(10, int(os.getenv("WATCHDOG_HEALTH_SAMPLE_INTERVAL_SECONDS", "60")))
+HEALTH_SAMPLES_RETENTION_DAYS = int(os.getenv("WATCHDOG_HEALTH_SAMPLES_RETENTION_DAYS", "30"))
+HEALTH_SAMPLES_PRUNE_BYTES = 20 * 1024 * 1024
+
+
+async def _inspect_container(name: str) -> dict:
+    connector = aiohttp.UnixConnector(path=DOCKER_SOCK)
+    async with aiohttp.ClientSession(connector=connector) as s:
+        async with s.get(f"http://docker/containers/{name}/json") as r:
+            r.raise_for_status()
+            return await r.json()
+
+
+def _prune_health_samples(path: Path, now: float) -> None:
+    try:
+        if not path.is_file() or path.stat().st_size <= HEALTH_SAMPLES_PRUNE_BYTES:
+            return
+        cutoff = now - HEALTH_SAMPLES_RETENTION_DAYS * 86400
+        kept = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                if float(json.loads(line)["ts"]) >= cutoff:
+                    kept.append(line)
+            except Exception:
+                continue
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as e:
+        log.debug("health-sample prune skipped: %s", e)
+
+
+async def _record_health_samples(samples_path: Path | None = None, *, now: float | None = None, list_containers=None, inspect_container=None) -> int:
+    path = samples_path or _health_samples_path()
+    ts = time.time() if now is None else now
+    lister = list_containers or _list_project_containers
+    inspector = inspect_container or _inspect_container
+    containers = await lister()
+    lines: list[str] = []
+    for c in containers:
+        name = _extract_project_name(c.get("Names") or [])
+        if not name:
+            continue
+        service = (c.get("Labels") or {}).get("com.docker.compose.service")
+        if service not in EXPECTED_COMPOSE_SERVICES:
+            continue
+        try:
+            info = await inspector(name)
+        except Exception as e:
+            log.debug("health sample inspect skipped for %s: %s", name, e)
+            continue
+        state_obj = info.get("State") or {}
+        health = (state_obj.get("Health") or {}).get("Status")
+        try:
+            restarts = int(info.get("RestartCount") or 0)
+        except (TypeError, ValueError):
+            restarts = 0
+        sample = HealthSample(
+            service=service,
+            state=state_from_docker(str(state_obj.get("State") or ""), str(health) if health else None),
+            ts=float(ts),
+            restarts=restarts,
+        )
+        lines.append(json.dumps(sample.to_dict()))
+    if lines:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("".join(f"{line}\n" for line in lines))
+        _prune_health_samples(path, ts)
+    return len(lines)
+
+
+async def _health_sample_loop() -> None:
+    while True:
+        try:
+            written = await _record_health_samples()
+            log.debug("health samples recorded: %d", written)
+        except Exception as e:
+            log.debug("health sample tick failed: %s", e)
+        await asyncio.sleep(HEALTH_SAMPLE_INTERVAL)
 
 
 def _row_get(row, key: str, default=None):
@@ -1036,6 +1174,7 @@ async def _mark_degraded_dlq(db: asyncpg.Connection, source: str, n: int, oldest
 async def main() -> None:
     log.info("freshness watchdog started (interval=%ds, cooldown=%ds)", INTERVAL, COOLDOWN)
     _touch_heartbeat()  # write immediately so healthcheck has a file before first tick
+    asyncio.create_task(_health_sample_loop())
     while True:
         try:
             if _cutover_pause_active():

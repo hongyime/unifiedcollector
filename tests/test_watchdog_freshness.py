@@ -1025,3 +1025,75 @@ def test_headless_watchdog_uses_canonical_lowrisk_progress_queries(monkeypatch):
     assert freshness.CHECKS["github"][2] == ["unifiedcollector_collector_github"]
     assert freshness.CHECKS["strava"][2] == ["unifiedcollector_collector_strava"]
     assert freshness.CHECKS["search"][2] == ["unifiedcollector_collector_search"]
+
+
+# ── T04: 60s health-sample recording ──────────────────────────────────────
+
+def _health_fake_containers():
+    return [
+        {"Names": ["/unifiedcollector_collector_profiles"],
+         "Labels": {"com.docker.compose.service": "collector_profiles"}},
+        {"Names": ["/unifiedcollector_dashboard"],
+         "Labels": {"com.docker.compose.service": "dashboard"}},
+        {"Names": ["/someone_else"],
+         "Labels": {"com.docker.compose.service": "not_in_project"}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_health_samples_record_paused_container_as_outage_window(tmp_path):
+    import src.watchdog.freshness as freshness
+    from src.watchdog.health_samples import HealthSample, uptime
+
+    states = {
+        "unifiedcollector_collector_profiles": {"State": {"State": "running"}, "RestartCount": 0},
+        "unifiedcollector_dashboard": {
+            "State": {"State": "running", "Health": {"Status": "healthy"}},
+            "RestartCount": 1,
+        },
+    }
+
+    async def fake_list():
+        return _health_fake_containers()
+
+    async def fake_inspect(name):
+        return states[name]
+
+    path = tmp_path / "samples.jsonl"
+    # profiles: healthy@0, paused@60, paused@120, healthy@180 (the Dec-15 incident shape)
+    for ts, profiles_state in [(0, "running"), (60, "paused"), (120, "paused"), (180, "running")]:
+        states["unifiedcollector_collector_profiles"]["State"]["State"] = profiles_state
+        written = await freshness._record_health_samples(
+            path, now=float(ts), list_containers=fake_list, inspect_container=fake_inspect,
+        )
+        assert written == 2  # non-project container excluded
+
+    samples = [HealthSample.from_dict(__import__("json").loads(line))
+               for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    profiles = [s for s in samples if s.service == "collector_profiles"]
+    assert [s.state for s in profiles] == ["healthy", "unhealthy", "unhealthy", "healthy"]
+
+    result = uptime(profiles, 0, 240)
+    assert result["known_seconds"] == 240
+    assert result["healthy_seconds"] == 120
+    assert result["uptime_ratio"] == 0.5
+
+    dashboard = [s for s in samples if s.service == "dashboard"]
+    dash_result = uptime(dashboard, 0, 240)
+    assert dash_result["uptime_ratio"] == 1.0
+    assert dash_result["restarts"] == 0
+
+
+def test_health_report_groups_by_service():
+    import src.watchdog.freshness as freshness
+    from src.watchdog.health_samples import HealthSample
+
+    samples = [
+        HealthSample(service="a", state="healthy", ts=0.0),
+        HealthSample(service="a", state="unhealthy", ts=50.0),
+        HealthSample(service="b", state="healthy", ts=0.0),
+    ]
+    report = freshness.build_health_report(samples, 0, 100)
+    assert report["services"]["a"]["uptime_ratio"] == 0.5
+    assert report["services"]["b"]["uptime_ratio"] == 1.0
+    assert set(report["services"]) == {"a", "b"}
