@@ -118,6 +118,32 @@ async def test_all_ready_never_alerts():
 
 
 @pytest.mark.asyncio
+async def test_bridge1_waiting_alerts_just_like_bridge2():
+    clock = [0.0]
+    handler = _handler(clock)
+    ctx = _make_ctx(threshold=1800)
+    states = [_awaiting("1"), _ready("2")]
+
+    send = await _run(handler, ctx, states)
+    send.assert_not_awaited()
+
+    clock[0] = 1800.0
+    send = await _run(handler, ctx, states)
+    send.assert_awaited_once()
+    assert "slot(s) 1 have needed a scan" in send.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_both_bridges_waiting_alert_names_both():
+    clock = [0.0]
+    handler = _handler(clock)
+    ctx = _make_ctx(threshold=0)
+    send = await _run(handler, ctx, [_awaiting("1"), _awaiting("2")])
+    send.assert_awaited_once()
+    assert "slot(s) 1, 2 have needed a scan" in send.await_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_unreachable_bridge_is_not_a_pairing_episode():
     clock = [0.0]
     handler = _handler(clock)
