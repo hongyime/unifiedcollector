@@ -1773,7 +1773,13 @@ class GithubCollector(BaseCollector):
                 "github shared spider bounded pass: nodes=%d edges=%d failed=%d cap=%d",
                 stats.nodes_visited, stats.edges_yielded, stats.nodes_failed, node_cap,
             )
+            self.record_subfeed_outcome(
+                "spider",
+                "error" if stats.nodes_failed else "success",
+                f"failed={stats.nodes_failed}",
+            )
         except Exception:
+            self.record_subfeed_outcome("spider", "error", "pass_failed")
             logger.warning("github shared spider pass failed; legacy queue remains active", exc_info=True)
 
     async def _github_spider_pending_count(self) -> int:
