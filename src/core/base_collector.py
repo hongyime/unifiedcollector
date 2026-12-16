@@ -243,6 +243,7 @@ class BaseCollector(ABC):
     def overall_run_status(self) -> str:
         return aggregate_overall_status(self.subfeed_outcomes)
 
+    @property
     def intentional_idle_reason(self) -> str | None:
         return self._intentional_idle_reason
 

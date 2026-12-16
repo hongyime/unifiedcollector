@@ -638,8 +638,10 @@ async def test_handle_flood_wait_records_and_sleeps(monkeypatch):
     await coll._handle_flood_wait(worker, err)
 
     coll.account_pool.record_flood_wait.assert_called_once_with(worker.account.name, 12.0)
-    event_call = coll.pool.conn.execute.await_args
-    assert "INSERT INTO rate_limit_events" in event_call.args[0]
+    event_call = next(
+        c for c in coll.pool.conn.execute.await_args_list
+        if "INSERT INTO rate_limit_events" in c.args[0]
+    )
     assert event_call.args[1:7] == (
         "telegram",
         worker.account.name,
@@ -669,7 +671,10 @@ async def test_handle_flood_wait_caps_sleep_at_300(monkeypatch):
     await coll._handle_flood_wait(worker, _FakeFloodWait(seconds=9_999))
     assert sleeps == [300]
     coll.account_pool.record_flood_wait.assert_called_once_with(worker.account.name, 9999.0)
-    event_call = coll.pool.conn.execute.await_args
+    event_call = next(
+        c for c in coll.pool.conn.execute.await_args_list
+        if "INSERT INTO rate_limit_events" in c.args[0]
+    )
     assert event_call.args[5] == 9999
 
 
@@ -689,7 +694,10 @@ async def test_handle_flood_wait_can_pin_without_sleep(monkeypatch):
     assert sleeps == []
     assert worker.state == SessionState.FLOOD_WAIT
     coll.account_pool.record_flood_wait.assert_called_once_with(worker.account.name, 77.0)
-    event_call = coll.pool.conn.execute.await_args
+    event_call = next(
+        c for c in coll.pool.conn.execute.await_args_list
+        if "INSERT INTO rate_limit_events" in c.args[0]
+    )
     assert event_call.args[5] == 77
 
 
