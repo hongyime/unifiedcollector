@@ -57,9 +57,14 @@ async def test_handler_records_cdp_unavailable(monkeypatch, tmp_path):
 
 
 def test_handler_interval_gate(monkeypatch, tmp_path):
+    import src.scheduler.handlers.browser_maintenance as mod
+
     handler = BrowserMaintenanceHandler()
     ctx = _ctx(None)
+    # _last_run starts at 0.0, so the gate compares against monotonic() — on a
+    # freshly booted CI runner monotonic can be < the interval and the first
+    # should_run would read False. Pin the baseline explicitly instead.
+    handler._last_run = mod._time.monotonic() - 10_000
     assert asyncio.run(handler.should_run(ctx)) is True
-    import src.scheduler.handlers.browser_maintenance as mod
     handler._last_run = mod._time.monotonic()  # interval not elapsed
     assert asyncio.run(handler.should_run(ctx)) is False

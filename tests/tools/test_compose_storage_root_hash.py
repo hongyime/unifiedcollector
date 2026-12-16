@@ -47,7 +47,9 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # 2026-12-16: T02 pool-budget trims (whatsapp 20->10, dashboard 16->6,
 # spiderfoot/website 6->4; Sigma 154->130 so Sigma+reserve(30)<=160).
 # Env-only pool values, reviewed in the same commit.
-FROZEN_COMPOSE_SHA256 = "1099794cce579b91686f9048757dfe80661cf844c3b0d68aa81f6e62e7749096"
+# 2026-12-16: Wave A watchdog health-sample volume/env (../tmp mount +
+# WATCHDOG_HEALTH_SAMPLES_PATH). Reviewed in the same commit.
+FROZEN_COMPOSE_SHA256 = "bf8c0bbd4c0450f514612a264c89d0de802b22717ae830ed07b1b7bd6fadb18a"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

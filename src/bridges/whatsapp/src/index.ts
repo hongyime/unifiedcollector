@@ -8,7 +8,7 @@
 // sessions/whatsapp/<account>). syncFullHistory defaults ON so historical
 // messages backfill on first connect (the old bridge left it off -> 0/0 sync).
 
-import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { fetchLatestBaileysVersion, downloadMediaMessage } from '@whiskeysockets/baileys';
 import { takeMedia } from './media_cache';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -31,6 +31,12 @@ const MAX_MEDIA_HANDOFF_BYTES = Math.min(
 import { registerContactsHandler } from './event_handlers/contacts';
 import { publishGroupSnapshot, publishGroupSnapshotForGroup, registerGroupsHandler } from './event_handlers/groups';
 import { probeNumber } from './device_intel';
+import {
+    ConnectionCloseClassifier,
+    decisionFromConnectionUpdate,
+    isQrRefsExpired,
+    RAPID_515_BACKOFF_MS,
+} from './connection_close';
 
 process.on('uncaughtException', (err) => {
     console.error('[FATAL] Uncaught exception:', err);
@@ -143,8 +149,6 @@ const FRESH_QR_MIN_INTERVAL_MS = Number(process.env.WHATSAPP_FRESH_QR_MIN_INTERV
 // QR pairing is operator-driven and time-sensitive. If Baileys closes an
 // unpaired socket after "QR refs attempts ended", reconnect quickly so the
 // dashboard does not sit in a no-QR gap for half a minute.
-const UNPAIRED_QR_RECONNECT_MS = Number(process.env.WHATSAPP_UNPAIRED_QR_RECONNECT_MS || 5_000);
-const UNPAIRED_QR_IDLE_RECONNECT_MS = Number(process.env.WHATSAPP_UNPAIRED_QR_IDLE_RECONNECT_MS || 60_000);
 const QR_VIEW_ACTIVE_MS = Number(process.env.WHATSAPP_QR_VIEW_ACTIVE_MS || 120_000);
 const QR_STABILITY_MS = Number(process.env.WHATSAPP_QR_STABILITY_MS || 45_000);
 const AUTH_SCAN_FILE_LIMIT = Number(process.env.WHATSAPP_AUTH_SCAN_FILE_LIMIT || 1000);
@@ -154,15 +158,12 @@ let reconnectTimer: NodeJS.Timeout | null = null;
 let socketEpoch = 0;
 let saveCredsTimer: NodeJS.Timeout | null = null;
 let saveCredsPending: (() => Promise<void>) | null = null;
-const POST_PAIR_515_GRACE_MS = Number(process.env.WHATSAPP_POST_PAIR_515_GRACE_MS || 90_000);
 const LID_BACKFILL_MIN_INTERVAL_MS = Number(process.env.WHATSAPP_LID_BACKFILL_MIN_INTERVAL_MS || 24 * 60 * 60 * 1000);
 const CONTACTS_RESYNC_MIN_INTERVAL_MS = Number(
     process.env.WHATSAPP_CONTACTS_RESYNC_MIN_INTERVAL_MS || 24 * 60 * 60 * 1000,
 );
 
-let stream515: number[] = [];
-const MAX_RAPID_515 = 3;
-const WINDOW_515_MS = 60_000;
+const closeClassifier = new ConnectionCloseClassifier();
 let lastQrLogAt = 0;
 
 type AuthStateSummary = {
@@ -182,10 +183,6 @@ type AuthStateSummary = {
 let cachedAuthStateSummary: AuthStateSummary | null = null;
 let cachedAuthStateSummaryAt = 0;
 let authStateRefreshTimer: NodeJS.Timeout | null = null;
-
-function isQrRefsExpired(reason: string | null | undefined): boolean {
-    return String(reason || '').toLowerCase().includes('qr refs attempts ended');
-}
 
 function qrViewerActive(): boolean {
     return Date.now() - lastQrEndpointAt < QR_VIEW_ACTIVE_MS;
@@ -1282,77 +1279,67 @@ async function connectToWhatsApp(): Promise<void> {
                 details: { statusCode },
             }).catch(() => {});
 
-            if (statusCode === DisconnectReason.loggedOut) {
-                logger.error('Logged out -- clearing auth, awaiting QR re-pair');
-                clearAuthState('logged_out');
-                scheduleReconnect('logged_out', 5000);
-            } else if (statusCode === DisconnectReason.badSession) {
-                logger.error('Bad session -- clearing auth, reconnecting');
-                clearAuthState('bad_session');
-                scheduleReconnect('bad_session', 5000);
-            } else if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
-                const now = Date.now();
-                stream515.push(now);
-                stream515 = stream515.filter((t) => now - t < WINDOW_515_MS);
-                const hasRegisteredAuth = Boolean(socketRegistered || sock.authState.creds.registered);
-                const isLikelyPairingRestart = qrWasRecent && !serviceHealthy;
-                if (stream515.length >= MAX_RAPID_515) {
-                    stream515 = [];
-                    if (hasRegisteredAuth || isLikelyPairingRestart) {
-                        logger.error(
-                            `${MAX_RAPID_515} stream errors in window -- preserving WhatsApp auth and backing off`
-                        );
-                        connectionState = isLikelyPairingRestart ? 'pairing_restart_backoff' : 'rapid_515_backoff';
-                        pairingRecoveryUntil = Date.now() + 15000;
-                        scheduleReconnect(
-                            isLikelyPairingRestart ? 'rapid_515_pairing' : 'rapid_515_registered',
-                            15000
-                        );
-                    } else {
-                        logger.error(`${MAX_RAPID_515} stream errors in window before registration -- clearing unpaired auth`);
-                        clearAuthState('rapid_515_unregistered');
-                        scheduleReconnect('rapid_515_unregistered', 5000);
-                    }
-                } else {
-                    if (hasRegisteredAuth && qrWasRecent) {
-                        schedulePairingRecovery(
-                            'post_pair_restart_required',
-                            POST_PAIR_515_GRACE_MS,
-                            sock,
-                            epoch
-                        );
-                    } else if (isLikelyPairingRestart) {
-                        schedulePairingRecovery(
-                            'post_qr_restart_required',
-                            Math.max(5000, UNPAIRED_QR_RECONNECT_MS),
-                            sock,
-                            epoch
-                        );
-                    } else {
-                        logger.info(`Status ${statusCode}: restart required, reconnecting`);
-                        scheduleReconnect('restart_required', 500);
-                    }
+            const decision = decisionFromConnectionUpdate(closeClassifier, { lastDisconnect }, {
+                registered: Boolean(socketRegistered || sock.authState.creds.registered),
+                qrRecent: qrWasRecent,
+                serviceHealthy,
+                now: Date.now(),
+                retryCount,
+                qrViewerActive: qrViewerActive(),
+            });
+            switch (decision.kind) {
+                case 'logged_out':
+                    logger.error('Logged out -- clearing auth, awaiting QR re-pair');
+                    clearAuthState('logged_out');
+                    scheduleReconnect('logged_out', 5000);
+                    break;
+                case 'bad_session':
+                    logger.error('Bad session -- clearing auth, reconnecting');
+                    clearAuthState('bad_session');
+                    scheduleReconnect('bad_session', 5000);
+                    break;
+                case 'rapid_515_pairing_backoff':
+                case 'rapid_515_registered_backoff': {
+                    const pairing = decision.kind === 'rapid_515_pairing_backoff';
+                    logger.error('stream errors in window -- preserving WhatsApp auth and backing off');
+                    connectionState = pairing ? 'pairing_restart_backoff' : 'rapid_515_backoff';
+                    pairingRecoveryUntil = Date.now() + RAPID_515_BACKOFF_MS;
+                    scheduleReconnect(pairing ? 'rapid_515_pairing' : 'rapid_515_registered', RAPID_515_BACKOFF_MS);
+                    break;
                 }
-            } else if (statusCode === DisconnectReason.connectionReplaced) {
-                logger.error('Connection replaced by another session -- stopping');
-                process.exit(1);
-            } else if (qrExpiredBeforeScan) {
-                retryCount = 0;
-                connectionState = 'refreshing_qr';
-                const delay = Math.max(
-                    1000,
-                    qrViewerActive() ? UNPAIRED_QR_RECONNECT_MS : UNPAIRED_QR_IDLE_RECONNECT_MS,
-                );
-                logger.info(
-                    `QR expired before scan; refreshing QR in ${Math.round(delay / 1000)}s`
-                    + (qrViewerActive() ? '' : ' (dashboard QR page idle)')
-                );
-                scheduleReconnect('qr_refs_expired', delay);
-            } else {
-                retryCount++;
-                const delay = Math.min(2000 * Math.pow(1.5, retryCount), 60000);
-                logger.warn(`Closed (status ${statusCode}); retry ${retryCount} in ${Math.round(delay / 1000)}s`);
-                scheduleReconnect('connection_closed', delay);
+                case 'rapid_515_unregistered':
+                    logger.error('stream errors in window before registration -- clearing unpaired auth');
+                    clearAuthState('rapid_515_unregistered');
+                    scheduleReconnect('rapid_515_unregistered', 5000);
+                    break;
+                case 'post_pair_pairing_recovery':
+                    schedulePairingRecovery('post_pair_restart_required', decision.graceMs, sock, epoch);
+                    break;
+                case 'post_qr_pairing_recovery':
+                    schedulePairingRecovery('post_qr_restart_required', decision.graceMs, sock, epoch);
+                    break;
+                case 'restart_required':
+                    logger.info(`Status ${statusCode}: restart required, reconnecting`);
+                    scheduleReconnect('restart_required', 500);
+                    break;
+                case 'connection_replaced':
+                    logger.error('Connection replaced by another session -- stopping');
+                    process.exit(1);
+                    break;
+                case 'qr_refs_expired':
+                    retryCount = 0;
+                    connectionState = 'refreshing_qr';
+                    logger.info(
+                        `QR expired before scan; refreshing QR in ${Math.round(decision.delayMs / 1000)}s`
+                        + (qrViewerActive() ? '' : ' (dashboard QR page idle)')
+                    );
+                    scheduleReconnect('qr_refs_expired', decision.delayMs);
+                    break;
+                case 'generic':
+                    retryCount = decision.retryCount;
+                    logger.warn(`Closed (status ${statusCode}); retry ${retryCount} in ${Math.round(decision.delayMs / 1000)}s`);
+                    scheduleReconnect('connection_closed', decision.delayMs);
+                    break;
             }
         }
     });

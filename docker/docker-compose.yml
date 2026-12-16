@@ -588,8 +588,14 @@ services:
       WATCHDOG_DECISION_BUTTONS_ENABLED: "${WATCHDOG_DECISION_BUTTONS_ENABLED:-1}"
       WATCHDOG_DECISION_GRACE_SECONDS: "${WATCHDOG_DECISION_GRACE_SECONDS:-600}"
       CUTOVER_PAUSE_FILE: /var/lib/unifiedcollector/cutover.pause
+      # T04 health samples (60s JSONL, 30d retention) persist on the host tmp
+      # mount shared with scheduler/dashboard browser-maintenance status.
+      WATCHDOG_HEALTH_SAMPLES_PATH: /app/tmp/watchdog_health_samples.jsonl
+      WATCHDOG_HEALTH_SAMPLE_INTERVAL_SECONDS: "60"
+      WATCHDOG_HEALTH_SAMPLES_RETENTION_DAYS: "30"
     volumes:
       - ../src:/app/src
+      - ../tmp:/app/tmp
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/unifiedcollector:/var/lib/unifiedcollector:ro
     # Load ../.env so the Telegram notifier (NOTIFY_TELEGRAM_BOT_TOKEN /
