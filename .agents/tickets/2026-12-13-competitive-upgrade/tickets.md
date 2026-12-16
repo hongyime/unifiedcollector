@@ -151,6 +151,13 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - **T10 DONE:** FloodWait waits were already pool-enforced; source_health now mirrors error class + next-retry blocker on every FloodWait.
 - **T13 DONE:** provenance migration + _store_observations writers (all rows) + summarize_run_modules in report/log. Applies at deploy via schema_init before spiderfoot recreate.
 - **T15 DONE:** src/core/vault_sweep.py read-only sweep + CLI (hash-limit and orphan-scan caps), fixture exact-ID tests.
+- **T08 DONE (on-demand):** tests/extension/test_e2e_contract.py gated by UC_E2E=1; verified live here end-to-end (rejections, dedupe, restart checkpoint). CI skips it by design.
+- **T14 DONE:** sha256+completed in backup manifest; pg_restore_drill.py passes live (17s, checksum+smoke counts+media verified, drill DB dropped).
+- **T16 DONE:** per-feature mapper + CI junitxml/artifact steps; fixture hand-counted test green.
+- **T18 DONE (collector side):** src/export/analyzer_feed.py v1 JSONL + tombstones + lag; analyzer consumer is separate unifiedanalyzer work.
+- **T17 DONE:** quota broker + GitHub/Instagram adopters (pass-through until configured).
+- **T09 DONE:** measurement script + report (docs/research/2026-12-16-extraction-measurement.md); streamed adopt-for-direct-media verdict with overhead caveat.
+- **T19 PARTIAL:** harness + baseline (640.7MiB split) + isolation probe PASS; verdict NO-GO until the 7-day run executes (freshness/conns not measured). Report: docs/research/2026-12-16-single-runtime-spike.md.
 
 ## Graph check (2026-12-13)
 - [x] Every ticket has acceptance + files + dependency line

@@ -1753,6 +1753,17 @@ class GithubCollector(BaseCollector):
             logger.info("github shared spider enabled but no explicit seeds are configured")
             return
 
+        from src.core.quota_broker import get_default_broker
+
+        quota = get_default_broker().try_acquire("github")
+        if not quota.allowed:
+            self.record_subfeed_outcome("spider", "error", f"quota_deferred:{quota.reason}")
+            logger.info(
+                "github shared spider deferred by quota broker (%s, retry_after=%s)",
+                quota.reason, quota.retry_after_seconds,
+            )
+            return
+
         spider = self.make_spider_discover(
             max_hops=bounded_limit("GITHUB_SHARED_SPIDER_DEPTH", 1, maximum=2)
         )
