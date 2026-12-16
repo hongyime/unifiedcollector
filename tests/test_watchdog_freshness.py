@@ -1046,9 +1046,9 @@ async def test_health_samples_record_paused_container_as_outage_window(tmp_path)
     from src.watchdog.health_samples import HealthSample, uptime
 
     states = {
-        "unifiedcollector_collector_profiles": {"State": {"State": "running"}, "RestartCount": 0},
+        "unifiedcollector_collector_profiles": {"State": {"Status": "running"}, "RestartCount": 0},
         "unifiedcollector_dashboard": {
-            "State": {"State": "running", "Health": {"Status": "healthy"}},
+            "State": {"Status": "running", "Health": {"Status": "healthy"}},
             "RestartCount": 1,
         },
     }
@@ -1062,7 +1062,7 @@ async def test_health_samples_record_paused_container_as_outage_window(tmp_path)
     path = tmp_path / "samples.jsonl"
     # profiles: healthy@0, paused@60, paused@120, healthy@180 (the Dec-15 incident shape)
     for ts, profiles_state in [(0, "running"), (60, "paused"), (120, "paused"), (180, "running")]:
-        states["unifiedcollector_collector_profiles"]["State"]["State"] = profiles_state
+        states["unifiedcollector_collector_profiles"]["State"]["Status"] = profiles_state
         written = await freshness._record_health_samples(
             path, now=float(ts), list_containers=fake_list, inspect_container=fake_inspect,
         )
