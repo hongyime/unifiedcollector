@@ -79,12 +79,14 @@ def test_required_secret_guards_are_fail_closed() -> None:
         assert guard in text, f"compose must abort when {guard} is unset"
 
 
-def test_cookie_vault_health_endpoint_binds_loopback() -> None:
+def test_cookie_vault_health_endpoint_binds_all_interfaces_on_docker_network() -> None:
+    # Deliberate since 2026-12-15 (de480eaf): vault moved off host network to
+    # the bridge network so the analyzer can resolve it by Docker DNS; the
+    # health endpoint binds 0.0.0.0 inside that network only (no host port
+    # publish — see test_no_service_publishes_a_bare_port).
     text = VAULT_PATH.read_text(encoding="utf-8")
-    assert 'web.TCPSite(runner, "127.0.0.1", port)' in text
-    assert 'web.TCPSite(runner, "0.0.0.0", port)' not in text, (
-        "the cookie vault health endpoint must not listen on every interface"
-    )
+    assert 'web.TCPSite(runner, "0.0.0.0", port)' in text
+    assert 'web.TCPSite(runner, "127.0.0.1", port)' not in text
 
 
 def test_no_service_publishes_a_bare_port() -> None:

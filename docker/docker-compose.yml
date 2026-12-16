@@ -592,6 +592,7 @@ services:
       # mount shared with scheduler/dashboard browser-maintenance status.
       WATCHDOG_HEALTH_SAMPLES_PATH: /app/tmp/watchdog_health_samples.jsonl
       WATCHDOG_HEALTH_SAMPLE_INTERVAL_SECONDS: "60"
+      WATCHDOG_HEALTH_SAMPLES_RETENTION_DAYS: "30"
     volumes:
       - ../src:/app/src
       - ../tmp:/app/tmp

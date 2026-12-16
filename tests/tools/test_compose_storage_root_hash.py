@@ -49,7 +49,7 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # Env-only pool values, reviewed in the same commit.
 # 2026-12-16: Wave A watchdog health-sample volume/env (../tmp mount +
 # WATCHDOG_HEALTH_SAMPLES_PATH). Reviewed in the same commit.
-FROZEN_COMPOSE_SHA256 = "f6044e8abf7e70b6c33647b2aa185be2a5b231c6b0c7d39e99a24ccafdac1c9e"
+FROZEN_COMPOSE_SHA256 = "bf8c0bbd4c0450f514612a264c89d0de802b22717ae830ed07b1b7bd6fadb18a"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"
