@@ -15,7 +15,7 @@ import os
 import random
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
@@ -2022,12 +2022,40 @@ class TelegramCollector(
                 "wait_seconds": wait_seconds,
             },
         )
+        await self._record_flood_wait_health(worker.account.name, int(wait_seconds))
         if sleep:
             # Sleep at least until the flood-wait elapses (capped to 5min so we
             # don't block the worker on truly long bans — those are surfaced by
             # is_available() and the next cycle skips this acct).
             await asyncio.sleep(min(wait_seconds, 300))
             worker.state = SessionState.CONNECTED
+
+    async def _record_flood_wait_health(self, account_name: str, wait_seconds: int) -> None:
+        """Mirror the FloodWait class + next-retry instant into source_health.
+
+        The account pool already enforces the server-provided wait (no reuse
+        before cooldown expiry); this records it where operators already
+        look — source_health.last_error/blocker — without touching status.
+        """
+        if self.pool is None:
+            return
+        until = datetime.now(timezone.utc) + timedelta(seconds=wait_seconds)
+        detail = f"FloodWaitError {wait_seconds}s account={account_name}"
+        blocker = f"flood_wait until {until.isoformat()}"
+        try:
+            async with self.pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO source_health (source, status, last_error, blocker, crash_count, updated_at)
+                    VALUES ('telegram', 'running', $1, $2, 0, NOW())
+                    ON CONFLICT (source) DO UPDATE
+                    SET last_error = $1, blocker = $2, updated_at = NOW()
+                    """,
+                    detail,
+                    blocker,
+                )
+        except Exception:
+            logger.debug("source_health flood_wait record failed", exc_info=True)
 
     def _worker_can_resolve(self, worker: "TelegramWorker") -> bool:
         account_name = worker.account.name

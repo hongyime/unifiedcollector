@@ -3206,12 +3206,18 @@ class YoutubeCollector(BaseCollector):
                         status="failed",
                         error="bot_wall_or_invalid_cookies",
                     )
+                    self.record_subfeed_outcome("transcripts", "error", "bot_wall_or_invalid_cookies")
                     return
                 logger.info("YouTube transcript: no VTT for %s (skipping)", platform_video_id)
                 await self._mark_transcript_attempt(
                     video_uuid,
                     status="unavailable" if proc.returncode == 0 else "failed",
                     error="no_vtt_returned",
+                )
+                self.record_subfeed_outcome(
+                    "transcripts",
+                    "empty_valid" if proc.returncode == 0 else "error",
+                    "no_vtt_returned",
                 )
                 return
             vtt_path = vtt_files[0]
@@ -3231,11 +3237,13 @@ class YoutubeCollector(BaseCollector):
             except Exception as e:
                 logger.warning("YouTube transcript: cannot read %s: %s", vtt_path, e)
                 await self._mark_transcript_attempt(video_uuid, status="failed", error=_safe_log_text(e))
+                self.record_subfeed_outcome("transcripts", "error", _safe_log_text(e))
                 return
             content = self._vtt_to_text(vtt_text)
             if not content:
                 logger.info("YouTube transcript: empty after parse for %s", platform_video_id)
                 await self._mark_transcript_attempt(video_uuid, status="empty", error="empty_after_parse")
+                self.record_subfeed_outcome("transcripts", "empty_valid", "empty_after_parse")
                 return
             is_generated = "auto" in vtt_path.name.lower() or "-orig" in vtt_path.name.lower()
             async with self.pool.acquire() as conn:
@@ -3247,6 +3255,7 @@ class YoutubeCollector(BaseCollector):
                     video_uuid, lang[:10], is_generated, content, datetime.now(timezone.utc),
                 )
             await self._mark_transcript_attempt(video_uuid, status="stored")
+            self.record_subfeed_outcome("transcripts", "success")
             logger.info("YouTube transcript saved for %s (%s, %d chars, generated=%s)", platform_video_id, lang, len(content), is_generated)
 
     @staticmethod

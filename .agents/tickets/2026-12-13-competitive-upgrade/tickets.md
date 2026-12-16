@@ -147,6 +147,10 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - **T04 DONE:** 60s sampler task in watchdog (paused records unhealthy), JSONL to host tmp mount, 30d prune, `--health-report` CLI.
 - **T11 DONE:** connection-close classifier extracted to `connection_close.ts` (behavior-preserving), FakeSocket seam test emits deterministic 408/401/500/515; npm test 17/17.
 - **T12 DONE:** `WaPairingAlertHandler` probes bridge health, alerts once per needs_scan episode after threshold (default 30m); collector already records no success while a bridge is not ready (verified at the health-gate sites).
+- **T05 DONE:** SubfeedOutcome aggregation in BaseCollector (partial ≠ complete), YouTube transcripts + GitHub spider adopters wired, fixture tests.
+- **T10 DONE:** FloodWait waits were already pool-enforced; source_health now mirrors error class + next-retry blocker on every FloodWait.
+- **T13 DONE:** provenance migration + _store_observations writers (all rows) + summarize_run_modules in report/log. Applies at deploy via schema_init before spiderfoot recreate.
+- **T15 DONE:** src/core/vault_sweep.py read-only sweep + CLI (hash-limit and orphan-scan caps), fixture exact-ID tests.
 
 ## Graph check (2026-12-13)
 - [x] Every ticket has acceptance + files + dependency line

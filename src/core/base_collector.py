@@ -9,6 +9,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import MutableSet
+from dataclasses import dataclass
 from pathlib import Path
 
 from .checkpoint import CheckpointManager
@@ -102,6 +103,31 @@ def _unlink_duplicate_media_file(file_path: str | os.PathLike[str] | None) -> No
             path.unlink()
     except Exception:
         pass
+
+
+SUBFEED_SUCCESS = "success"
+SUBFEED_EMPTY_VALID = "empty_valid"
+SUBFEED_ERROR = "error"
+_SUBFEED_STATUSES = frozenset({SUBFEED_SUCCESS, SUBFEED_EMPTY_VALID, SUBFEED_ERROR})
+
+
+@dataclass(frozen=True)
+class SubfeedOutcome:
+    """One named subfeed's outcome for a run (T05: primary ≠ secondary)."""
+
+    name: str
+    status: str
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if self.status not in _SUBFEED_STATUSES:
+            raise ValueError(f"invalid subfeed status: {self.status!r}")
+
+
+def aggregate_overall_status(outcomes) -> str:
+    """'partial' when any recorded subfeed errored, else 'complete'."""
+    values = outcomes.values() if isinstance(outcomes, dict) else outcomes
+    return "partial" if any(o.status == SUBFEED_ERROR for o in values) else "complete"
 
 
 class BaseCollector(ABC):
@@ -203,6 +229,20 @@ class BaseCollector(ABC):
         except Exception:
             logger.debug("source_health heartbeat failed for %s", self.SOURCE_NAME, exc_info=True)
 
+    def record_subfeed_outcome(self, name: str, status: str, detail: str = "") -> None:
+        """Record one subfeed's outcome for this run (latest per name wins)."""
+        outcomes = getattr(self, "_subfeed_outcomes", None)
+        if outcomes is None:
+            outcomes = self._subfeed_outcomes = {}
+        outcomes[name] = SubfeedOutcome(name=name, status=status, detail=str(detail)[:200])
+
+    @property
+    def subfeed_outcomes(self) -> dict:
+        return dict(getattr(self, "_subfeed_outcomes", {}) or {})
+
+    def overall_run_status(self) -> str:
+        return aggregate_overall_status(self.subfeed_outcomes)
+
     @property
     def intentional_idle_reason(self) -> str | None:
         return self._intentional_idle_reason
@@ -300,6 +340,7 @@ class BaseCollector(ABC):
         """Entry point with all safety checks."""
         self._intentional_idle_reason = None
         self._upstream_check_succeeded = False
+        self._subfeed_outcomes = {}
         if self.pool is not None:
             from .source_controls import is_manually_paused
             pause_reason = await is_manually_paused(self.pool, self.SOURCE_NAME)
@@ -386,6 +427,18 @@ class BaseCollector(ABC):
             raise
         else:
             await self._notify_run_summary(self._progress_count - progress_before)
+            if self.subfeed_outcomes:
+                detail = ", ".join(
+                    f"{name}={outcome.status}" + (f"({outcome.detail})" if outcome.detail else "")
+                    for name, outcome in sorted(self.subfeed_outcomes.items())
+                )
+                if self.overall_run_status() == "partial":
+                    logger.warning(
+                        "%s run PARTIAL (collected=%d): %s",
+                        self.SOURCE_NAME, self._progress_count - progress_before, detail,
+                    )
+                else:
+                    logger.info("%s run complete: %s", self.SOURCE_NAME, detail)
             # Proactive reconciler sweep — re-download media_items whose file is
             # missing (drives refill independent of what collect() re-encountered).
             # Runs before finalize so _missing_seen reflects the true gap.
@@ -409,9 +462,14 @@ class BaseCollector(ABC):
             return
         try:
             from src.notifications import alerts
-            await alerts.notify_collection_summary(
-                self.SOURCE_NAME, {"collected": collected}
-            )
+            payload: dict = {"collected": collected}
+            if self.subfeed_outcomes:
+                payload["overall_status"] = self.overall_run_status()
+                payload["subfeeds"] = {
+                    name: {"status": outcome.status, "detail": outcome.detail}
+                    for name, outcome in sorted(self.subfeed_outcomes.items())
+                }
+            await alerts.notify_collection_summary(self.SOURCE_NAME, payload)
         except Exception:
             logger.debug("notify_collection_summary failed", exc_info=True)
 
