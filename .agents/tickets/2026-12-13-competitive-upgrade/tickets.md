@@ -19,7 +19,7 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - Do: set per-service pool maxima so Σ maxima + documented reserve (migrations/health/operator) ≤ 160; document owner per pool in compose comments.
 - Acceptance: `pytest tests/test_pool_budget.py -q` passes (fails if any service uncapped or Σ+reserve > 160); 24h post-change peak from T01 sampler < 160 with zero connection-exhaustion errors.
 - Done when: acceptance passes AND no existing test breaks
-- **OPEN — budget arithmetic fails (2026-12-16):** inventory Sigma=154 + reserve 30 = 184 > 160 (`within_budget=false`, boundary Sigma<=130 per `test_pool_budget_status_boundary`). Observed 24h peak 82/200 shows practical headroom, but acceptance needs maxima trimmed >=24 (candidates: whatsapp 20, telegram 16, dashboard 16 — telegram 16 was a Dec-11 health-timeout fix, retest) + `tests/test_pool_budget.py` + post-change 24h peak <160. Spec'd in specs-t03-t19.md (effort M).
+- **OPEN — budget arithmetic fails (2026-12-16):** inventory Sigma=154 + reserve 30 = 184 > 160 (`within_budget=false`, boundary Sigma<=130 per `test_budget_status_boundary`). Observed 24h peak 82/200 shows practical headroom, but acceptance needs maxima trimmed >=24 (candidates: whatsapp 20, telegram 16, dashboard 16 — telegram 16 was a Dec-11 health-timeout fix, retest) + `tests/test_pool_budget.py` + post-change 24h peak <160. Spec'd in specs-t03-t19.md (effort M).
 
 ## T03: D3 — health-sample schema + pure uptime calculation
 - Depends on: none
