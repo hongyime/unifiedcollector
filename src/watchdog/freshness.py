@@ -664,6 +664,9 @@ async def _record_health_samples(samples_path: Path | None = None, *, now: float
             log.debug("health sample inspect skipped for %s: %s", name, e)
             continue
         state_obj = info.get("State") or {}
+        # Inspect payloads carry the state name in State.Status (the list
+        # endpoint's flat "State" string does not exist here).
+        docker_state = state_obj.get("Status") or state_obj.get("State") or ""
         health = (state_obj.get("Health") or {}).get("Status")
         try:
             restarts = int(info.get("RestartCount") or 0)
@@ -671,7 +674,7 @@ async def _record_health_samples(samples_path: Path | None = None, *, now: float
             restarts = 0
         sample = HealthSample(
             service=service,
-            state=state_from_docker(str(state_obj.get("State") or ""), str(health) if health else None),
+            state=state_from_docker(str(docker_state), str(health) if health else None),
             ts=float(ts),
             restarts=restarts,
         )
