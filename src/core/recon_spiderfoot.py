@@ -399,6 +399,11 @@ async def _store_observations(conn, observations: list[dict[str, Any]]) -> int:
                 "platform_user_id": _scope.get("platform_user_id"),
                 "username": _d.get("target_value") if _d.get("target_type") == "username" else None,
                 "target_type": _d.get("target_type"),
+                "scope_label": (
+                    "authorized"
+                    if (_scope.get("platform") or _scope.get("platform_user_id"))
+                    else "unknown"
+                ),
             }
     except Exception:
         logger.debug("recon observation enrichment lookup failed", exc_info=True)
@@ -413,17 +418,34 @@ async def _store_observations(conn, observations: list[dict[str, Any]]) -> int:
         for _k, _v in _ctx.items():
             if _v and not _raw.get(_k):
                 _raw[_k] = _v
+    def _provenance(row: dict[str, Any]) -> tuple[str, str, str, str]:
+        module = str(row["module"])
+        source = str(
+            row.get("source")
+            or ("ghunt" if module == GHUNT_MODULE else "maigret" if module == MAIGRET_MODULE else "spiderfoot")
+        )
+        method = str(row.get("method") or module)
+        evidence_ref = str(row.get("evidence_ref") or row.get("value") or "")[:500]
+        ctx = _targets.get(str(row["target_id"])) or {}
+        scope_label = str(row.get("scope_label") or ctx.get("scope_label") or "unknown")
+        return source, method, evidence_ref, scope_label
+
     await conn.executemany(
         """
         INSERT INTO recon_observations (
             target_id, module, observation_type, value, value_hash, confidence, raw_json,
+            source, run_at, method, evidence_ref, scope_label,
             first_seen_at, last_seen_at
         )
-        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, NOW(), NOW())
+        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8, NOW(), $9, $10, $11, NOW(), NOW())
         ON CONFLICT (target_id, module, observation_type, value_hash) DO UPDATE SET
             confidence = GREATEST(recon_observations.confidence, EXCLUDED.confidence),
             value = EXCLUDED.value,
             raw_json = EXCLUDED.raw_json,
+            source = EXCLUDED.source,
+            method = EXCLUDED.method,
+            evidence_ref = EXCLUDED.evidence_ref,
+            scope_label = EXCLUDED.scope_label,
             last_seen_at = NOW()
         """,
         [
@@ -435,6 +457,7 @@ async def _store_observations(conn, observations: list[dict[str, Any]]) -> int:
                 hashlib.sha256(str(row["value"]).encode("utf-8")).hexdigest(),
                 row["confidence"],
                 json.dumps(row["raw_json"]),
+                *_provenance(row),
             )
             for row in observations
         ],
@@ -1219,6 +1242,41 @@ def normalize_spiderfoot_payload(payload: Any) -> list[dict[str, Any]]:
         data = payload.get("data") or payload.get("events") or []
         return [item for item in data if isinstance(item, dict)]
     return []
+
+
+def summarize_run_modules(report: dict[str, Any]) -> dict[str, Any]:
+    """Per-module succeeded/failed/skipped summary for a run report (T13).
+
+    SpiderFoot runs as one CLI scan, so per-module granularity is the
+    scan-level outcome applied to the effective module list; GHunt/Maigret
+    engine paths report their single engine module. Metered (paid or
+    uncertain-charge) modules are labeled from policy.
+    """
+    status = str(report.get("status") or "")
+    modules = [str(m) for m in (report.get("modules") or [])]
+    engine = str(report.get("engine") or "")
+    if engine and engine not in modules:
+        modules = [engine, *modules]
+    if status == "completed":
+        state = "succeeded"
+    elif status in {"skipped", "dry_run", "blocked", "idle"}:
+        state = "skipped"
+    else:
+        state = "failed"
+    try:
+        metered = set(load_policy().get("paid_or_uncertain_modules_excluded") or [])
+    except Exception:
+        metered = set()
+    grouped: dict[str, list[str]] = {"succeeded": [], "failed": [], "skipped": []}
+    by_module: dict[str, dict[str, Any]] = {}
+    for module in modules:
+        by_module[module] = {"status": state, "metered": module in metered}
+        grouped[state].append(module)
+    return {
+        "modules": by_module,
+        **grouped,
+        "counts": {key: len(values) for key, values in grouped.items()},
+    }
 
 
 async def run_spiderfoot_once(

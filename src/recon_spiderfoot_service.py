@@ -48,7 +48,15 @@ def format_report(report: dict) -> str:
         module_text = " modules=" + ",".join(str(item) for item in modules[:8])
     error_text = " error=present" if report.get("error") else ""
     target_text = f" target_type={target_type}" if target_type else ""
-    return f"spiderfoot status={status}{target_text} observations={observations}{module_text}{dry_run}{error_text}"
+    summary = report.get("module_summary") if isinstance(report.get("module_summary"), dict) else {}
+    counts = summary.get("counts") if isinstance(summary.get("counts"), dict) else {}
+    summary_text = ""
+    if counts:
+        summary_text = (
+            f" modules_ok={counts.get('succeeded', 0)}"
+            f" failed={counts.get('failed', 0)} skipped={counts.get('skipped', 0)}"
+        )
+    return f"spiderfoot status={status}{target_text} observations={observations}{module_text}{summary_text}{dry_run}{error_text}"
 
 
 def _redact_report(report: dict) -> dict:
@@ -212,6 +220,10 @@ async def _run_schema_init() -> dict:
 async def _run_once(recon_spiderfoot, pool, args, worker_id: int | str | None = None) -> dict:
     async with pool.acquire() as conn:
         report = await recon_spiderfoot.run_spiderfoot_once(conn, dry_run=args.dry_run, worker_label=worker_id)
+    try:
+        report["module_summary"] = recon_spiderfoot.summarize_run_modules(report)
+    except Exception:
+        logging.getLogger(__name__).debug("recon module summary failed", exc_info=True)
     if args.json:
         print(json.dumps(_redact_report(report), indent=2, sort_keys=True, default=str), flush=True)
     else:
