@@ -11,18 +11,19 @@ Current-state notes verified against the live tree/DB on 2026-12-16; paths below
 | A | T11 → T12, T03 → T04 | Both would have surfaced the 2026-12-15/16 incidents (WA bridge-2 `awaiting_scan` invisible for days; Docker-paused `collector_profiles` and dead collector Chrome left no outage record) |
 | B | T05, T10, T13, T15 | T05 unblocks T09/T16/T17; T10 independent and small; T13 builds directly on the Dec-15 recon identity enrichment; T15 unblocks T19 |
 | C | T08, T14, T16, T18, T17, T09, T19 | Deps land in A/B; T19 last (needs T04 + T15, plus a 7-day spike) |
-| Anytime | T02 guard slice | Effort S, numbers already verified (Sigma=154, peak 82/200) |
+| Anytime | T02 caps + guard | Ticket still OPEN: Sigma+reserve=184 > 160 (effort M: per-service peaks, trim >=24, guard test, post-change 24h peak) |
 
-Dependencies already satisfied: T01 (done), T02 numbers (done), T06 (done), T07 (done).
+Dependencies already satisfied: T01 (done), T06 (done), T07 (done). T02 is still open (numbers measured, budget arithmetic fails — see its spec); T19 keeps T02 as a remaining dependency.
 
 ---
 
-## T02 remainder — pool-budget guard test (effort S, no deps)
+## T02 — apply connection budget caps, Sigma+reserve <= 160 (effort M, deps T01 done) [Anytime]
 
-- Current: `tests/test_pool_budget.py` does not exist; numbers verified 2026-12-16 (no cap changes needed).
-- Spec: test inventories every service's configured pool max from compose/env defaults (reuse `scripts/pool_inventory.py` logic), asserts Sigma-maxima + documented reserve (migrations/health/operator) <= 160 and every service capped. Fixture inventory for the arithmetic case.
-- Acceptance: ticket T02 acceptance as written; test fails if a new service is added uncapped (assert against live compose parse, not only fixture).
-- Decision: none. Ride along with any wave.
+- Current (2026-12-16, `pool_inventory.py --inventory-only`): Sigma-max=154 over 26 services, reserve=30 -> 184 > 160, `within_budget=false` (boundary Sigma<=130, see `test_budget_status_boundary`). Observed 24h peak 82/200 means practice is comfortable; maxima arithmetic is what fails, so this ticket is OPEN, not no-change.
+- Breakdown (explicit maxima are the trim candidates): collector_whatsapp 20, collector_telegram 16, dashboard 16, collector_spiderfoot 6, collector_website 6, eleven default-5 services (library default), rest <=4. Telegram 16 was raised Dec-11 to fix health-report timeouts (pool starvation) — trimming it back needs a health-timeout retest, not a blind cut.
+- First slice: (1) measure per-service peaks (`pool_inventory.py --samples N --interval 60` per-application breakdown, or pg_stat_activity by application_name) over a representative window; (2) trim explicit maxima in compose/env so Sigma <= 130 (need >=24: e.g. whatsapp 20->12, dashboard 16->12, telegram 16->12 contingent on the Dec-11 retest), defaults untouched unless peaks justify; (3) recreate affected services, verify healths + zero exhaustion errors; (4) guard test `tests/test_pool_budget.py` asserting Sigma+reserve<=160 against the live compose parse (fails on any new uncapped service) + fixture arithmetic case; (5) post-change 24h sampler peak <160 (ticket acceptance; pre-change peak 82 already satisfies the spirit, but run it on the new caps).
+- Files: `docker/docker-compose.yml` + `docker/env/*` pool envs, `tests/test_pool_budget.py` (new). `docker/postgres/postgres.conf` untouched (no raise justified).
+- Decision on record: recommendation is trim-to-fit over shrinking the reserve; the alternative (formally accept reserve <30 with written rationale for migrations/health/operator headroom) is Bryan's call if trims regress telegram/dashboard health.
 
 ## T03 — health-sample schema + pure uptime calculation (effort S, no deps) [Wave A]
 
@@ -72,7 +73,7 @@ Dependencies already satisfied: T01 (done), T02 numbers (done), T06 (done), T07 
 ## T13 — recon provenance schema + run summary (effort M, deps none) [Wave B]
 
 - Current: `recon_observations` columns are only `id, target_id, module, observation_type, value, confidence, raw_json, first_seen_at, last_seen_at, value_hash` — no provenance (source/run-ts/method/scope label). Dec-15 enrichment already puts `platform`/`platform_user_id` in `raw_json`/scope (verified 100%/62.6% coverage post-fix, 2026-12-16).
-- First slice: migration adding provenance columns (source, run_at, method, scope_label) with backfill = `unknown` for old rows; writers in `src/recon_spiderfoot_service.py` + `src/collectors/exposure/` populate them; run summary (per-module succeeded/failed/skipped) emitted at run end. Metered-API modules stay disabled-by-default and labeled.
+- First slice: migration adding provenance columns (source, run_at, method, evidence_ref, scope_label) with backfill = `unknown` for old rows; writers in `src/recon_spiderfoot_service.py` + `src/collectors/exposure/` populate them; run summary (per-module succeeded/failed/skipped) emitted at run end. Metered-API modules stay disabled-by-default and labeled.
 - Files: new migration under `src/db/migrations/`, `src/recon_spiderfoot_service.py`, `src/collectors/exposure/`, `tests/test_recon.py`.
 - Acceptance (ticket): offline fixture (1 ok / 1 failed / 1 skipped) -> provenance on 100% of new results, summary counts match; missing-URL and cross-source-duplicate cases handled.
 
@@ -108,7 +109,7 @@ Dependencies already satisfied: T01 (done), T02 numbers (done), T06 (done), T07 
 - Current: `src/export/` does not exist. The Dec-15 analyzer contract proposal (resolve entities by `(platform, platform_user_id)` + create entities for genuinely new social_users) is written up in STATE; collector side now emits platform/puid at 100%/62.6% (2026-12-16). Consumer lives in unifiedanalyzer (separate repo) — out of scope here except the fixture replay test.
 - First slice: versioned read-only JSONL export per table: PK + updated_at (+ tombstone for deletes), from existing `updated_at` columns; migration only if a ledger table proves necessary. Export lag as a report field.
 - Files: new `src/export/analyzer_feed.py` (or `src/core/` if review rejects a new dir — flag in PR), migration only if needed, `tests/` export tests.
-- Acceptance (ticket): fixture insert/update/delete -> exactly those PKs exported with tombstones; re-export dedupes to identical PK set; lag measured on fixture and stated.
+- Acceptance (ticket): fixture insert/update/delete -> exactly those PKs exported with tombstones; re-export dedupes to identical PK set; export lag measured on fixture <1h and stated as report field.
 
 ## T17 — cross-collector quota broker (effort M–L, deps T05) [Wave C]
 
@@ -122,7 +123,7 @@ Dependencies already satisfied: T01 (done), T02 numbers (done), T06 (done), T07 
 - First slice: measurement script under `scripts/` capturing per-source MiB/bytes/temp-disk on a small permitted fixture set; then spike streaming on ONE source chosen by the measurement (state choice in PR). GPL-2.0 gallery-dl = patterns only, no code copy.
 - Acceptance (ticket): two deterministic fixture runs -> identical normalized metadata + hashes, bounded temp bytes, before/after MiB table; "keep current" no-op is a valid documented outcome (adopt only if spike passes).
 
-## T19 — single-runtime consolidation SPIKE, no cutover (effort L, deps T01/T02/T06 done; needs T04, T15) [Wave C, last]
+## T19 — single-runtime consolidation SPIKE, no cutover (effort L, deps T01/T06 done; T02 open — caps+guard pending; needs T04, T15) [Wave C, last]
 
 - Current: profile probes already consolidated into `collector_profiles` (T06); the remaining split is the per-source native collectors. `collector_profiles` pause incident (2026-12-15/16) is direct evidence for stall-isolation measurement design.
 - Spec: parallel-run probes + website/search in one supervised process with per-source sub-process isolation, fixture/staging targets only, 7 days. Measure RSS, stall isolation (kill one source -> siblings unaffected), freshness vs baseline, DB conn count.
