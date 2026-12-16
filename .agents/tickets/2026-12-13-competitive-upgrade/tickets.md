@@ -1,6 +1,7 @@
 # Tickets: unifiedcollector competitive upgrade (all proposal items)
 
 Source: `docs/research/03-unifiedcollector-competitive-upgrade-proposal-2026-12-13.md` (Bryan approved "all items" 2026-12-13) | Created: 2026-12-13
+Specs (2026-12-16): implementation-ready specs + wave order for T03–T05/T08–T19 in `specs-t03-t19.md` (same directory). T01 closed; T02 open (Sigma+reserve=184 > 160 — see its section).
 Session size: one focused session, < ~400 changed lines per ticket. Tests land in the same ticket as the unit.
 Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12, C3→T13, D1→T01+T02, D2→T14, D3→T03+T04, N1→T15, N2→T18, N3→T17, X1→T19, eval-prereq junitxml→T16. Globals for every ticket: read-only invariant untouched (`tests/test_readonly_guard.py` stays green); no paid/metered dependency introduced; full suite (`pytest tests/ -q` excl. verify_clean_boot/verify_production) exit 0.
 
@@ -10,6 +11,7 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - Do: sample `pg_stat_activity` count + per-`application_name` breakdown every 60s for one representative 24h window into a local JSONL; inventory every service's configured pool max (compose/env defaults) into the same report. Report only — change no limits.
 - Acceptance: `python scripts/pool_inventory.py --report /tmp/pool.jsonl` runs; report contains peak count, per-service maxima, and Σ-maxima; test asserts Σ-maxima + reserve computation against a fixture inventory. (Harvest-day snapshot for reference: 62/200.)
 - Done when: acceptance passes AND no existing test breaks
+- **DONE 2026-12-16:** `scripts/pool_inventory.py` (Σ=154 over 26 services, wave 1) + `scripts/pool_sampler.py` 24h run finished: `SUMMARY samples=288 peak=82 avg=66.8 window=86400s` (01:51 Dec15 → 01:47 Dec16 UTC, 5-min interval). Peak 82/200 = 41%.
 
 ## T02: D1 — apply connection budget caps (Σ ≤ 160/200)
 - Depends on: T01
@@ -17,6 +19,7 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - Do: set per-service pool maxima so Σ maxima + documented reserve (migrations/health/operator) ≤ 160; document owner per pool in compose comments.
 - Acceptance: `pytest tests/test_pool_budget.py -q` passes (fails if any service uncapped or Σ+reserve > 160); 24h post-change peak from T01 sampler < 160 with zero connection-exhaustion errors.
 - Done when: acceptance passes AND no existing test breaks
+- **OPEN — budget arithmetic fails (2026-12-16):** inventory Sigma=154 + reserve 30 = 184 > 160 (`within_budget=false`, boundary Sigma<=130 per `test_budget_status_boundary`). Observed 24h peak 82/200 shows practical headroom, but acceptance needs maxima trimmed >=24 (candidates: whatsapp 20, telegram 16, dashboard 16 — telegram 16 was a Dec-11 health-timeout fix, retest) + `tests/test_pool_budget.py` + post-change 24h peak <160. Spec'd in specs-t03-t19.md (effort M).
 
 ## T03: D3 — health-sample schema + pure uptime calculation
 - Depends on: none
