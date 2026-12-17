@@ -19,7 +19,7 @@ async def test_notify_status_delta_happy_path(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, parse_mode: str = "HTML", **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -66,7 +66,7 @@ async def test_notify_status_delta_flags_new_cooldowns(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, parse_mode: str = "HTML", **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -97,7 +97,7 @@ async def test_notify_status_delta_reports_new_dead(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, parse_mode: str = "HTML", **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -142,7 +142,7 @@ async def test_notify_status_delta_empty_tick(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, parse_mode: str = "HTML", **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -344,7 +344,7 @@ async def test_existing_notify_status_still_uses_send_many(monkeypatch):
 
     calls: dict[str, int] = {"send": 0, "send_many": 0}
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, parse_mode: str = "HTML", **kwargs) -> bool:
         calls["send"] += 1
         return True
 

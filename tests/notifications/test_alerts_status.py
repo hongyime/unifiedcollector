@@ -1,6 +1,19 @@
 import pytest
 
 
+def test_message_grammar_helpers(monkeypatch):
+    from src.notifications.message_grammar import capped, more, open_line, title
+
+    monkeypatch.delenv("DASHBOARD_URL", raising=False)
+    assert title("Collector", "healthy", symbol="●") == "● <b>Collector · healthy</b>"
+    assert more(12, 5) == "…and 7 more"
+    assert more(5, 5) == ""
+    assert capped([1, 2, 3], str, 2) == ["1", "2", "…and 1 more"]
+    assert open_line() == "Open dashboard: http://localhost:8700"
+    monkeypatch.setenv("DASHBOARD_URL", "https://collector.example")
+    assert open_line("operations") == "Open operations: https://collector.example"
+
+
 def test_format_backup_status_reports_first_dump_refreshing():
     from src.notifications.alerts import _format_backup_status
 
@@ -270,6 +283,10 @@ async def test_notify_status_splits_rate_limit_from_auth_events(monkeypatch):
     assert ok is True
     assert 1 <= len(sent) <= 3, f"expected up to three briefings, got {len(sent)}"
     msg = "\n".join(sent)
+    assert "<b>Collector · attention needed</b>" in msg
+    assert "Attention: " in msg
+    assert "Next: inspect the flagged sources" in msg
+    assert "Open dashboard: http://localhost:8700" in msg
     assert "This is the partial clock-hour window" in msg
     assert "Recorded rate-limit events this hour: 1." in msg
     assert "Recorded login/access or other HTTP errors this hour: 1." in msg
@@ -393,9 +410,11 @@ async def test_notify_status_omits_empty_sections(monkeypatch):
     messages = send_many_calls[0]
     # The always-on header and rate-limit fallback share one briefing.
     assert len(messages) == 1, f"expected one briefing, got {len(messages)}: {messages!r}"
-    assert "UnifiedCollector hourly status" in messages[0]
+    assert "Collector · healthy" in messages[0]
+    assert "Hourly status ·" in messages[0]
     assert "<b>Rate limits, cooldowns, and sessions</b>" in messages[0]
     assert "No recorded rate-limit events" in messages[0]
+    assert messages[0].endswith("Open dashboard: http://localhost:8700")
 
 
 @pytest.mark.asyncio

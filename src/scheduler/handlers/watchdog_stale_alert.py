@@ -73,14 +73,27 @@ class WatchdogStaleAlertHandler:
         self._last_alert = _time.monotonic()
         try:
             from src.notifications import telegram as tg
-            lines = ["⚠️ <b>Watchdog still-stale escalation</b>"]
+            from src.notifications.message_grammar import (
+                SYMBOL_ATTENTION,
+                more,
+                open_line,
+                title,
+            )
+            lines = [title("Watchdog", "sources still stale", symbol=SYMBOL_ATTENTION)]
+            noun = "source" if len(stale) == 1 else "sources"
+            lines.append(
+                f"Attention: {len(stale):,} {noun} degraded or stale beyond {threshold_hours}h."
+            )
             for r in stale[:10]:
                 lines.append(
                     f"• <code>{r['source']}</code>: {r['status']} "
                     f"(age {r['age_hours']:.1f}h)"
                 )
-            if len(stale) > 10:
-                lines.append(f"… and {len(stale) - 10} more.")
+            suffix = more(len(stale), min(len(stale), 10))
+            if suffix:
+                lines.append(suffix)
+            lines.append("Next: inspect the listed sources.")
+            lines.append(open_line())
             await tg.send("\n".join(lines))
             logger.info("watchdog_stale escalation alert sent (n=%d)", len(stale))
         except Exception:

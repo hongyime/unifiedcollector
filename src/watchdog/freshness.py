@@ -314,6 +314,25 @@ async def _notify(text: str) -> None:
         log.debug("notify failed: %s", e)
 
 
+def _watchdog_message(
+    state: str,
+    facts: list[str],
+    *,
+    attention: str | None = None,
+    next_step: str | None = None,
+) -> str:
+    from src.notifications.message_grammar import SYMBOL_ATTENTION, open_line, title
+
+    lines = [title("Watchdog", state, symbol=SYMBOL_ATTENTION)]
+    lines.extend(fact for fact in facts if fact)
+    if attention:
+        lines.append(f"Attention: {attention}")
+    if next_step:
+        lines.append(f"Next: {next_step}")
+    lines.append(open_line())
+    return "\n".join(lines)
+
+
 async def _mark_degraded(
     db: asyncpg.Connection,
     source: str,
@@ -852,11 +871,15 @@ async def _tick(db: asyncpg.Connection) -> None:
                     _pending_decision_cards.pop(f"{src}|{','.join(containers)}", None)
                     if now - _last_telegram_media_live_alert.get(src, 0) >= max(COOLDOWN, 3600):
                         _last_telegram_media_live_alert[src] = now
-                        await _notify(
-                            f"⚠️ <b>watchdog: telegram messages stale</b>\n"
-                            f"newest message {age:.0f}s ago (&gt; {thresh}s), but media "
-                            f"is fresh ({media_age:.0f}s ago). No restart — backfill is active."
-                        )
+                        await _notify(_watchdog_message(
+                            "Telegram stale",
+                            [
+                                f"Source: {src}",
+                                f"Newest message: {age:.0f}s ago (threshold {thresh}s)",
+                                f"Media: fresh, {media_age:.0f}s ago",
+                            ],
+                            attention="No restart while media backfill is active.",
+                        ))
                     continue
 
             cooldown = await _active_source_cooldown(db, src, now)
@@ -888,13 +911,16 @@ async def _tick(db: asyncpg.Connection) -> None:
                 )
                 if now - _last_cooldown_stale_alert.get(src, 0) >= max(COOLDOWN, 3600):
                     _last_cooldown_stale_alert[src] = now
-                    await _notify(
-                        f"⚠️ <b>watchdog: {src} stale but cooling down</b>\n"
-                        f"newest row {age:.0f}s ago (&gt; {thresh}s). "
-                        f"Active HTTP 429 cooldown has {seconds // 60}m left"
-                        + (f" after streak {streak}" if streak else "")
-                        + "; not restarting during cooldown."
-                    )
+                    await _notify(_watchdog_message(
+                        "source cooling down",
+                        [
+                            f"Source: {src}",
+                            f"Newest row: {age:.0f}s ago (threshold {thresh}s)",
+                            f"Cooldown: {seconds // 60}m left"
+                            + (f", streak {streak}" if streak else ""),
+                        ],
+                        attention="stale but cooling down - not restarting during cooldown.",
+                    ))
                 continue
 
             # --- Decision-button grace window --------------------------------
@@ -926,11 +952,14 @@ async def _tick(db: asyncpg.Connection) -> None:
                         try:
                             token = await _cb.create_watchdog_card(db, src, containers, age, thresh, grace)
                             keyboard = _cb.build_watchdog_keyboard(token, containers)
-                            text = (
-                                f"⚠️ <b>watchdog: {src} stale</b>\n"
-                                f"newest row {age:.0f}s ago (&gt; {thresh}s).\n"
-                                f"Containers: <code>{', '.join(containers)}</code>\n"
-                                f"Auto-restart in {grace}s unless you press below."
+                            text = _watchdog_message(
+                                "source stale",
+                                [
+                                    f"Source: {src}",
+                                    f"Newest row: {age:.0f}s ago (threshold {thresh}s)",
+                                    f"Containers: <code>{', '.join(containers)}</code>",
+                                ],
+                                attention=f"auto-restart in {grace}s unless you press below.",
                             )
                             resp = await asyncio.to_thread(
                                 telegram_module().send_with_keyboard_sync, text, keyboard,
@@ -995,11 +1024,15 @@ async def _tick(db: asyncpg.Connection) -> None:
             # stuck stale (cooldown suppressing repeat restarts) is still visible.
             await _mark_degraded(db, src, age, restarted_any)
             if restarted_any:
-                await _notify(
-                    f"⚠️ <b>watchdog: {src} stale</b>\n"
-                    f"newest row {age:.0f}s ago (&gt; {thresh}s) — restarted "
-                    + ", ".join(containers)
-                )
+                await _notify(_watchdog_message(
+                    "source restarted",
+                    [
+                        f"Source: {src}",
+                        f"Newest row: {age:.0f}s ago (threshold {thresh}s)",
+                        f"Restarted: {', '.join(containers)}",
+                    ],
+                    attention="Check the source if it stays stale after the restart.",
+                ))
         else:
             await _mark_running_if_stale_watchdog(db, src)
             await set_source_state(db, src, SourceState.HEALTHY)
@@ -1071,12 +1104,18 @@ async def _browser_source_tick(db: asyncpg.Connection) -> None:
             await _mark_degraded_browser_source(db, source, detail)
             if now - _last_browser_source_alert.get(source, 0) >= BROWSER_SOURCE_ALERT_COOLDOWN:
                 _last_browser_source_alert[source] = now
-                await _notify(
-                    f"⚠️ <b>watchdog: {source} browser collection stalled</b>\n"
-                    f"{detail}\n"
-                    "Container restart will not fix this path. Reload the UnifiedCollector Chrome "
-                    "extension, refresh/reopen the platform tab, then press Scrape now on Social Tabs."
-                )
+                await _notify(_watchdog_message(
+                    "browser collection stalled",
+                    [
+                        f"Source: {source}",
+                        f"Detail: {detail}",
+                    ],
+                    attention="Container restart will not fix this path.",
+                    next_step=(
+                        "reload the UnifiedCollector Chrome extension, refresh/reopen the "
+                        "platform tab, then press Scrape now on Social Tabs."
+                    ),
+                ))
         else:
             await _mark_running_if_browser_watchdog(db, source)
             # Hybrid browser-managed sources can be live even when their older
@@ -1126,10 +1165,15 @@ async def _dlq_tick(db: asyncpg.Connection) -> None:
             await _mark_degraded_dlq(db, src, n, oldest)
             if now - _last_dlq_alert.get(src, 0) >= DLQ_ALERT_COOLDOWN:
                 _last_dlq_alert[src] = now
-                await _notify(
-                    f"⚠️ <b>watchdog: {src} DLQ piling up</b>\n"
-                    f"{n} pending, oldest {oldest / 3600:.1f}h — media/ingest failing, not draining"
-                )
+                await _notify(_watchdog_message(
+                    "DLQ backlog",
+                    [
+                        f"Source: {src}",
+                        f"Pending: {n:,}",
+                        f"Oldest pending: {oldest / 3600:.1f}h",
+                    ],
+                    attention="media/ingest is failing faster than the queue drains.",
+                ))
         else:
             await _mark_running_if_dlq_watchdog(db, src)
             log.info("%s DLQ ok (%d pending, oldest %.0fs)", src, n, oldest)

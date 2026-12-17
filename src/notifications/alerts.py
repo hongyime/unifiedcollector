@@ -7,6 +7,15 @@ import logging
 from datetime import datetime, timezone
 
 from . import telegram
+from .message_grammar import (
+    SYMBOL_ATTENTION,
+    SYMBOL_FAILURE,
+    SYMBOL_HEALTHY,
+    capped,
+    more,
+    open_line,
+    title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -502,9 +511,12 @@ def _format_operational_event(row: dict) -> str:
 def _format_operational_events(rows: list[dict]) -> list[str]:
     active = [row for row in rows if not row.get("resolved_by_success")]
     resolved = [row for row in rows if row.get("resolved_by_success")]
+    shown_active = min(len(active), 5)
     lines = [_format_operational_event(row) for row in active[:5]]
+    if len(active) > shown_active:
+        lines.append(more(len(active), shown_active))
 
-    remaining_slots = max(0, 5 - len(lines))
+    remaining_slots = max(0, 5 - shown_active)
     if remaining_slots and resolved:
         newest_age = min(
             int(row.get("age_seconds") or 0)
@@ -656,8 +668,10 @@ async def notify_status(snapshot: dict) -> bool:
     """
     if snapshot.get("error"):
         return await telegram.send(
-            f"⚠️ <b>UnifiedCollector status</b>\nDB unreachable: "
-            f"<code>{_esc(snapshot['error'])[:300]}</code>",
+            f"{title('Collector', 'DB unreachable', symbol=SYMBOL_FAILURE)}\n"
+            f"DB error: <code>{_esc(snapshot['error'])[:300]}</code>\n"
+            f"Next: check Postgres and the collector network, then retry.\n"
+            f"{open_line()}",
             thread_id=_topic_thread("alerts"),
         )
 
@@ -681,6 +695,7 @@ async def notify_status(snapshot: dict) -> bool:
         _section_browser_api_freshness,
         _section_backfill_state,
         _section_dead_degraded,
+        _section_footer,
     )
     sections: list[str] = []
     for build in section_builders:
@@ -702,11 +717,54 @@ async def notify_status(snapshot: dict) -> bool:
 
 
 def _section_header(snapshot: dict) -> list[str]:
-    head = "✅" if snapshot.get("ok", True) else "⚠️"
+    ok = bool(snapshot.get("ok", True))
     return [
-        f"{head} <b>UnifiedCollector hourly status</b>",
-        f"<i>{_now()} · current hour since {_current_hour_window()}</i>",
+        title(
+            "Collector",
+            "healthy" if ok else "attention needed",
+            symbol=SYMBOL_HEALTHY if ok else SYMBOL_ATTENTION,
+        ),
+        f"<i>Hourly status · {_now()} · current hour since {_current_hour_window()}</i>",
     ]
+
+
+def _status_attention(snapshot: dict) -> list[str]:
+    items: list[str] = []
+    dead = list(snapshot.get("dead_sources") or [])
+    stale = list(snapshot.get("stale_sources") or [])
+    degraded = list(snapshot.get("degraded_sources") or [])
+    cooldowns = len(snapshot.get("active_rate_limits") or [])
+    access_errors = len(snapshot.get("access_events") or [])
+    if dead:
+        items.append(f"{len(dead):,} dead {_plural(len(dead), 'source')}")
+    if stale:
+        items.append(f"{len(stale):,} stale {_plural(len(stale), 'source')}")
+    if degraded:
+        items.append(f"{len(degraded):,} degraded {_plural(len(degraded), 'source')}")
+    if cooldowns:
+        items.append(f"{cooldowns:,} active {_plural(cooldowns, 'cooldown')}")
+    if access_errors:
+        items.append(f"{access_errors:,} login/access {_plural(access_errors, 'error')} this hour")
+    backups = snapshot.get("backups") or {}
+    backup_state = str(backups.get("status") or "")
+    if backup_state in {"stale", "missing", "error"}:
+        items.append(f"DB backup {backup_state}")
+    vault = snapshot.get("vault") or {}
+    if vault and not (vault.get("available") and vault.get("writable")):
+        items.append("vault not writable")
+    shown = items[:5]
+    suffix = more(len(items), len(shown))
+    return shown + ([suffix] if suffix else [])
+
+
+def _section_footer(snapshot: dict) -> list[str]:
+    items = _status_attention(snapshot)
+    lines: list[str] = []
+    if items:
+        lines.append("Attention: " + "; ".join(items) + ".")
+        lines.append("Next: inspect the flagged sources, then retry the failing ones.")
+    lines.append(open_line())
+    return lines
 
 
 def _section_current_hour(snapshot: dict) -> list[str] | None:
@@ -739,10 +797,10 @@ def _section_top_activity(snapshot: dict) -> list[str] | None:
     hourly = snapshot.get("hourly_ingestion") or {}
     if not (hourly.get("totals") or {}):
         return None
-    top = [_format_hourly_source(row) for row in (hourly.get("sources") or [])[:6]]
-    if not top:
+    sources = hourly.get("sources") or []
+    if not sources:
         return None
-    return ["<b>Top activity this hour</b>", *top]
+    return ["<b>Top activity this hour</b>", *capped(sources, _format_hourly_source, 6)]
 
 
 def _section_previous_hour(snapshot: dict) -> list[str] | None:
@@ -766,7 +824,7 @@ def _section_previous_hour(snapshot: dict) -> list[str] | None:
         f"{prev_429:,} rate-limit {_plural(prev_429, 'event')} and "
         f"{prev_access:,} login/access or other HTTP {_plural(prev_access, 'error')}."
     )
-    previous_top = [_format_hourly_source(row) for row in (previous.get("sources") or [])[:4]]
+    previous_top = capped(previous.get("sources") or [], _format_hourly_source, 4)
     if previous_top:
         lines.extend(previous_top)
     return lines
@@ -780,15 +838,15 @@ def _section_rate_limits(snapshot: dict) -> list[str]:
     quota_usage = snapshot.get("quota_usage") or []
     lines = ["<b>Rate limits, cooldowns, and sessions</b>"]
     if active_limits:
-        lines.extend(_format_cooldown(r) for r in active_limits[:4])
+        lines.extend(capped(active_limits, _format_cooldown, 4))
     if recent_limits:
-        lines.extend(_format_rate_limit_event(r) for r in recent_limits[:5])
+        lines.extend(capped(recent_limits, _format_rate_limit_event, 5))
     if access_events:
         lines.append("Login/access or other HTTP errors this hour:")
-        lines.extend(_format_access_event(r) for r in access_events[:5])
+        lines.extend(capped(access_events, _format_access_event, 5))
     if quota_usage:
         lines.append("Quota/request counters:")
-        lines.extend(_format_quota_usage(r) for r in quota_usage[:6])
+        lines.extend(capped(quota_usage, _format_quota_usage, 6))
     if not active_limits and not recent_limits and not access_events and not quota_usage:
         lines.append("No recorded rate-limit events, active cooldowns, or login/session failures this hour.")
     return lines
@@ -873,7 +931,7 @@ def _section_extension_hooks(snapshot: dict) -> list[str] | None:
     if not hooks:
         return None
     lines = ["<b>Chrome extension hooks</b>"]
-    lines.extend(_format_extension_hook(row) for row in hooks[:4])
+    lines.extend(capped(hooks, _format_extension_hook, 4))
     return lines
 
 
@@ -952,7 +1010,7 @@ def _section_browser_ingest(snapshot: dict) -> list[str] | None:
             if age is not None:
                 detail += f"; checked {_humanize_age(int(age or 0))} ago"
             lines.append("• " + detail + ".")
-    lines.extend(_format_browser_ingest_event(row) for row in browser_ingest[:6])
+    lines.extend(capped(browser_ingest, _format_browser_ingest_event, 6))
     return lines
 
 
@@ -961,7 +1019,7 @@ def _section_browser_content_gaps(snapshot: dict) -> list[str] | None:
     if not browser_content_gaps:
         return None
     lines = ["<b>Browser content gaps</b>"]
-    lines.extend(_format_browser_content_gap(row) for row in browser_content_gaps[:5])
+    lines.extend(capped(browser_content_gaps, _format_browser_content_gap, 5))
     return lines
 
 
@@ -1066,7 +1124,7 @@ def _section_dead_degraded(snapshot: dict) -> list[str] | None:
         details = snapshot.get("degraded_details") or []
         if details:
             lines.append("Why degraded:")
-            lines.extend(_format_degraded_source(row) for row in details[:5])
+            lines.extend(capped(details, _format_degraded_source, 5))
     return lines
 
 
@@ -1218,4 +1276,4 @@ async def notify_status_delta(snapshot: dict) -> bool:
 
     lines.append(_extension_summary_line(extension_hooks))
 
-    return await telegram.send("\n".join(lines))
+    return await telegram.send("\n".join(lines), thread_id=_topic_thread("briefing"))

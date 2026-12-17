@@ -544,8 +544,10 @@ async def test_browser_source_tick_marks_stalled_browser_source(monkeypatch):
     assert degraded == [("facebook", "Chrome extension heartbeat is 7200s old (> 3600s)")]
     assert cleared == []
     assert notified
-    assert "facebook browser collection stalled" in notified[0]
+    assert "browser collection stalled" in notified[0]
+    assert "Source: facebook" in notified[0]
     assert "Container restart will not fix" in notified[0]
+    assert notified[0].endswith("Open dashboard: http://localhost:8700")
 
 
 def test_default_browser_source_watch_includes_hybrid_sources(monkeypatch):
