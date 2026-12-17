@@ -199,3 +199,35 @@ async def test_send_many_empty_list_is_true_noop(monkeypatch):
 
     assert await telegram.send_many([]) is True
     assert await telegram.send_many([None, "", None]) is True
+
+
+def test_decision_card_prefers_review_topic(monkeypatch):
+    import json
+    from src.notifications import telegram
+
+    payloads: list[dict] = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok": true, "result": {"message_id": 1}}'
+
+    def fake_urlopen(req, timeout=15):
+        payloads.append(json.loads(req.data))
+        return FakeResponse()
+
+    monkeypatch.setenv("NOTIFY_TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    monkeypatch.delenv("NOTIFY_TELEGRAM_THREAD_ID", raising=False)
+    monkeypatch.setenv("CONTROL_TELEGRAM_THREAD_ID", "404119")
+    monkeypatch.setenv("REVIEW_TELEGRAM_THREAD_ID", "404121")
+    monkeypatch.setattr(telegram.urllib.request, "urlopen", fake_urlopen)
+
+    telegram.send_with_keyboard_sync("card", [[{"text": "ok", "callback_data": "x"}]])
+
+    assert payloads[0]["message_thread_id"] == 404121

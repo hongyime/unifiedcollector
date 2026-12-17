@@ -603,8 +603,9 @@ def send_with_keyboard_sync(text: str, keyboard: list[list[dict]],
         "disable_web_page_preview": True,
         "reply_markup": {"inline_keyboard": keyboard},
     }
-    control_thread = os.getenv("CONTROL_TELEGRAM_THREAD_ID", "").strip()
-    _apply_thread(payload, thread_id if thread_id is not None else control_thread, thread)
+    card_thread = (os.getenv("REVIEW_TELEGRAM_THREAD_ID", "").strip()
+                   or os.getenv("CONTROL_TELEGRAM_THREAD_ID", "").strip())
+    _apply_thread(payload, thread_id if thread_id is not None else card_thread, thread)
     url = f"{_API}/bot{token}/sendMessage"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
