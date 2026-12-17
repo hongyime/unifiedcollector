@@ -1238,6 +1238,8 @@ services:
     env_file:
       - ./env/common.env
       - ./env/telegram_notify.env
+      # Topic map for hourly/delta/error routing (briefing + alerts).
+      - ./env/realtime_feed.env
     healthcheck:
       test: ["CMD", "python", "-m", "src.core.health"]
       interval: 60s
