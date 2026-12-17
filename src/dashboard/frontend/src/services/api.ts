@@ -61,6 +61,7 @@ import type {
   WaChatDetail,
   TelegramChat,
   TelegramMessage,
+  RealtimeDeliveryResponse,
 } from "./types";
 
 function getToken(): string | null {
@@ -139,6 +140,8 @@ export const api = {
   },
   mediaStats: () => get<MediaStats[]>("/media/stats"),
   realtimeFeedStatus: () => get<RealtimeFeedStatus>("/media/realtime-feed/status"),
+  realtimeFeedDeliveries: (limit = 40) =>
+    get<RealtimeDeliveryResponse>(`/media/realtime-feed/deliveries?limit=${limit}`),
   hourlyIngestion: (hours = 12) => get<HourlyIngestionRow[]>(`/ingestion/hourly?hours=${hours}`),
   rateLimits: (hours = 24, limit = 100) =>
     get<RateLimitSummary>(`/rate-limits/recent?hours=${hours}&limit=${limit}`),

@@ -1235,8 +1235,31 @@ export interface TelegramAccountRow {
   name: string;
   phone: string | null;
   status: string | null;
+  owner_bot?: string | null;
+  created_at?: string | null;
   last_connected_at: string | null;
   last_error: string | null;
+}
+
+export interface RealtimeDelivery {
+  id: string;
+  media_item_id: string | null;
+  source: string;
+  content_id: string;
+  status: string;
+  reason: string | null;
+  file_size: number | null;
+  content_type: string | null;
+  target_name: string | null;
+  queued_at: string | null;
+  sent_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface RealtimeDeliveryResponse {
+  available: boolean;
+  items: RealtimeDelivery[];
 }
 
 // Telegram: rich chats+messages detail page (dashboard /telegram/chats). Keyed

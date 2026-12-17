@@ -22,6 +22,7 @@ const ReconPage = lazy(() => import("./features/recon/ReconPage").then(({ ReconP
 const MediaBrowserPage = lazy(() => import("./features/media/MediaBrowserPage").then(({ MediaBrowserPage }) => ({ default: MediaBrowserPage })));
 const WhatsAppLinkPage = lazy(() => import("./features/whatsapp/WhatsAppLinkPage").then(({ WhatsAppLinkPage }) => ({ default: WhatsAppLinkPage })));
 const LoginPage = lazy(() => import("./features/auth/LoginPage").then(({ LoginPage }) => ({ default: LoginPage })));
+const TelegramPage = lazy(() => import("./features/telegram/TelegramPage").then(({ TelegramPage }) => ({ default: TelegramPage })));
 
 function deferred(Page: ComponentType<any>, props: Record<string, unknown> = {}) {
   return <Suspense fallback={<div className="p-6 text-text-muted">Loading…</div>}><Page {...props} /></Suspense>;
@@ -51,6 +52,7 @@ const router = createBrowserRouter([
       { path: "schedules", element: deferred(SchedulesPage) },
       { path: "runs", element: deferred(RunsPage) },
       { path: "media", element: deferred(MediaPage) },
+      { path: "telegram", element: deferred(TelegramPage) },
       { path: "browse", element: deferred(MediaBrowserPage) },
       { path: "whatsapp/link", element: deferred(WhatsAppLinkPage) },
       { path: "dlq", element: deferred(DLQPage) },

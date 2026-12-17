@@ -1,19 +1,21 @@
 @import "tailwindcss";
 
 @theme {
-  --color-background: #0a0a0a;
-  --color-surface: #141418;
-  --color-border: #282830;
-  --color-hover: #212128;
-  --color-surface-2: #1c1c22;
-  --color-border-strong: #34343d;
-  --color-text-primary: #ffffff;
-  --color-text-secondary: #a0a0a0;
-  --color-text-muted: #606060;
-  --color-success: #22c55e;
-  --color-error: #ef4444;
-  --color-warning: #f59e0b;
-  --color-info: #3b82f6;
+  --color-background: #0f141a;
+  --color-surface: #17212b;
+  --color-border: #314252;
+  --color-hover: #203040;
+  --color-surface-2: #1c2a36;
+  --color-border-strong: #526474;
+  --color-text-primary: #f4f8fa;
+  --color-text-secondary: #c0ccd6;
+  --color-text-muted: #9aa9b8;
+  --color-success: #6dcc8a;
+  --color-error: #ff8585;
+  --color-warning: #f4c95d;
+  --color-info: #52b8e8;
+  --color-accent: #52b8e8;
+  --color-focus: #79d4ff;
   --font-sans: "Inter", "system-ui", sans-serif;
   --font-mono: "JetBrains Mono", monospace;
 }
@@ -31,5 +33,5 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.3); }
 
 /* Browser surfaces carry the design too: theme selection + focus. */
-::selection { background: rgba(59,130,246,0.32); color: #fff; }
-:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
+::selection { background: rgba(82,184,232,0.32); color: #fff; }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }

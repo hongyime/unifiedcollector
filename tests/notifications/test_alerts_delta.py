@@ -123,7 +123,7 @@ async def test_notify_status_delta_handles_db_error(monkeypatch):
 
     sent: list[str] = []
 
-    async def fake_send(text: str, parse_mode: str = "HTML") -> bool:
+    async def fake_send(text: str, **kwargs) -> bool:
         sent.append(text)
         return True
 
@@ -348,7 +348,7 @@ async def test_existing_notify_status_still_uses_send_many(monkeypatch):
         calls["send"] += 1
         return True
 
-    async def fake_send_many(messages: list[str]) -> bool:
+    async def fake_send_many(messages: list[str], **kwargs) -> bool:
         calls["send_many"] += 1
         return True
 

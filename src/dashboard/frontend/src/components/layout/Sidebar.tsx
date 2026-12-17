@@ -14,6 +14,7 @@ import {
   QrCode,
   Radar,
   ShieldAlert,
+  Send,
 } from "lucide-react";
 
 // Slimmed 2026-12-14 (Phase 1 F4): ops pages only. Per-platform
@@ -27,6 +28,7 @@ const groups = [
       { to: "/coverage", label: "Coverage", icon: ShieldAlert },
       { to: "/browse", label: "All media", icon: ImageIcon },
       { to: "/media", label: "Media", icon: ImageIcon },
+      { to: "/telegram", label: "Telegram", icon: Send },
     ],
   },
   {

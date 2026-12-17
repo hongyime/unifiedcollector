@@ -79,6 +79,53 @@ async def test_send_splits_long_messages(monkeypatch):
     assert all(p["parse_mode"] == "HTML" for p in sent)
 
 
+def test_control_room_reply_uses_configured_topic(monkeypatch):
+    from src.notifications import telegram
+
+    sent: dict = {}
+    monkeypatch.setenv("CONTROL_TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setenv("CONTROL_TELEGRAM_THREAD_ID", "456")
+    monkeypatch.setattr(telegram, "_bot_post", lambda _method, payload: sent.update(payload) or {"ok": True})
+
+    telegram.send_message_to(123, "ready")
+
+    assert sent["message_thread_id"] == 456
+
+
+def test_control_room_reply_does_not_put_private_dm_in_forum(monkeypatch):
+    from src.notifications import telegram
+
+    sent: dict = {}
+    monkeypatch.setenv("CONTROL_TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setenv("CONTROL_TELEGRAM_THREAD_ID", "456")
+    monkeypatch.setattr(telegram, "_bot_post", lambda _method, payload: sent.update(payload) or {"ok": True})
+
+    telegram.send_message_to(999, "private")
+
+    assert "message_thread_id" not in sent
+
+
+def test_get_updates_requests_commands_and_callbacks(monkeypatch):
+    from src.notifications import telegram
+
+    captured: dict = {}
+    monkeypatch.setattr(telegram, "_bot_get", lambda _method, params, timeout: captured.update(params) or {"ok": True})
+
+    telegram.get_updates()
+
+    assert set(__import__("json").loads(captured["allowed_updates"])) == {"message", "callback_query"}
+
+
+def test_control_help_groups_commands_by_operator_task():
+    from src.notifications.collector_bot import _control_help
+
+    message = _control_help()
+
+    assert "<b>Check</b>" in message
+    assert "<b>Inspect</b>" in message
+    assert "<b>Change</b>" in message
+
+
 
 
 @pytest.mark.asyncio

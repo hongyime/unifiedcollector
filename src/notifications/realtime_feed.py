@@ -137,14 +137,19 @@ def _source_thread_map() -> dict[str, int]:
 
 
 def source_thread_id(payload: dict) -> int | None:
-    """Topic id for payload source; system-alerts fallback; None = env default."""
+    """Topic id for payload source; Briefing fallback; None = env default."""
     thread_map = _source_thread_map()
     if not thread_map:
         return None
     source = str(payload.get("source") or "").strip().lower()
     if source in thread_map:
         return thread_map[source]
-    return thread_map.get("system-alerts")
+    return thread_map.get("briefing") or thread_map.get("system-alerts")
+
+
+def topic_thread_id(topic: str) -> int | None:
+    """Return a named operational topic without changing legacy maps."""
+    return _source_thread_map().get(str(topic).strip().lower())
 
 
 def _queue_key() -> str:
@@ -760,7 +765,7 @@ def format_caption(payload: dict, *, max_len: int | None = None) -> str:
     author = payload.get("author") or "?"
     body = (payload.get("caption") or "").strip()
     source_url = payload.get("source_url") or ""
-    header = f"<b>{html.escape(platform)}</b> — <b>{html.escape(author)}</b>"
+    header = f"📡 <b>{html.escape(platform)}</b> · <b>{html.escape(author)}</b>"
     source_part = _source_anchor(str(source_url), max_len=max(160, limit // 3))
     parts = [header]
     if body:
@@ -891,7 +896,9 @@ async def _flush_deferred_summary(client) -> None:
             f"<b>Realtime feed</b>\n"
             f"Deferred {deferred_n:,} posts "
             f"({_int('REALTIME_POST_FEED_MAX_PER_MINUTE', 12, min_value=1)}/min cap). "
-            f"Queued for retry."
+            f"Queued for retry.",
+            thread_id=topic_thread_id("briefing"),
+            disable_notification=True,
         )
     except Exception:
         logger.debug("realtime_feed burst summary send failed", exc_info=True)
@@ -950,7 +957,11 @@ async def _flush_source_counter_summary(client) -> None:
         return
     try:
         from src.notifications import telegram
-        await telegram.send("<b>Realtime media</b>\n" + "\n".join(lines))
+        await telegram.send(
+            "<b>Realtime media</b>\n" + "\n".join(lines),
+            thread_id=topic_thread_id("briefing"),
+            disable_notification=True,
+        )
     except Exception:
         logger.debug("realtime_feed source summary send failed", exc_info=True)
 

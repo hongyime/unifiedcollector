@@ -131,7 +131,8 @@ def _split_text(text: str, *, limit: int | None = None) -> list[str]:
     return parts or [""]
 
 
-async def send(text: str, parse_mode: str = "HTML", thread_id=None) -> bool:
+async def send(text: str, parse_mode: str = "HTML", thread_id=None,
+               disable_notification: bool = False) -> bool:
     """Send a message to the configured chat. No-op (False) if unconfigured."""
     token, chat_id, thread = _config()
     if not token or not chat_id:
@@ -143,6 +144,8 @@ async def send(text: str, parse_mode: str = "HTML", thread_id=None) -> bool:
         "parse_mode": parse_mode,
         "disable_web_page_preview": True,
     }
+    if disable_notification:
+        base_payload["disable_notification"] = True
     _apply_thread(base_payload, thread_id, thread)
 
     parts = _split_text(text)
@@ -158,7 +161,8 @@ async def send(text: str, parse_mode: str = "HTML", thread_id=None) -> bool:
         return False
 
 
-async def send_many(messages: list[str]) -> bool:
+async def send_many(messages: list[str], *, thread_id=None,
+                    disable_notification: bool = False) -> bool:
     """Send several Telegram messages back-to-back, one per non-empty entry.
 
     Each entry becomes its own standalone Telegram message via send(), so long
@@ -176,7 +180,15 @@ async def send_many(messages: list[str]) -> bool:
         if not first:
             await asyncio.sleep(0.2)
         first = False
-        ok = bool(await send(msg)) and ok
+        if thread_id is None and not disable_notification:
+            sent = await send(msg)
+        else:
+            sent = await send(
+                msg,
+                thread_id=thread_id,
+                disable_notification=disable_notification,
+            )
+        ok = bool(sent) and ok
     return ok
 
 
@@ -572,7 +584,7 @@ async def send_video(url_or_path: str, caption: str = "",
 # returns 409 Conflict).
 
 def send_with_keyboard_sync(text: str, keyboard: list[list[dict]],
-                            parse_mode: str = "HTML") -> dict:
+                            parse_mode: str = "HTML", thread_id=None) -> dict:
     """Send a message with an inline_keyboard and return the parsed Bot API response.
 
     Returns the full parsed JSON so the caller can read result.message_id. On
@@ -591,11 +603,8 @@ def send_with_keyboard_sync(text: str, keyboard: list[list[dict]],
         "disable_web_page_preview": True,
         "reply_markup": {"inline_keyboard": keyboard},
     }
-    if thread:
-        try:
-            payload["message_thread_id"] = int(thread)
-        except ValueError:
-            pass
+    control_thread = os.getenv("CONTROL_TELEGRAM_THREAD_ID", "").strip()
+    _apply_thread(payload, thread_id if thread_id is not None else control_thread, thread)
     url = f"{_API}/bot{token}/sendMessage"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -622,9 +631,9 @@ def send_with_keyboard_sync(text: str, keyboard: list[list[dict]],
 
 
 async def send_with_keyboard(text: str, keyboard: list[list[dict]],
-                             parse_mode: str = "HTML") -> dict:
+                             parse_mode: str = "HTML", thread_id=None) -> dict:
     """Async wrapper around send_with_keyboard_sync (asyncio.to_thread)."""
-    return await asyncio.to_thread(send_with_keyboard_sync, text, keyboard, parse_mode)
+    return await asyncio.to_thread(send_with_keyboard_sync, text, keyboard, parse_mode, thread_id)
 
 
 def _bot_post(method: str, payload: dict, *, timeout: int = 15) -> dict:
@@ -653,14 +662,20 @@ def _bot_post(method: str, payload: dict, *, timeout: int = 15) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-def send_message_to(chat_id: int, text: str, *, parse_mode: str = "HTML") -> dict:
+def send_message_to(chat_id: int, text: str, *, parse_mode: str = "HTML", thread_id=None) -> dict:
     """Send a short control-room response to one explicit chat or private DM."""
-    return _bot_post("sendMessage", {
+    payload = {
         "chat_id": chat_id,
         "text": text[:_MAX_TEXT_CHARS],
         "parse_mode": parse_mode,
         "disable_web_page_preview": True,
-    })
+    }
+    control_chat = os.getenv("CONTROL_TELEGRAM_CHAT_ID", "").strip()
+    control_thread = os.getenv("CONTROL_TELEGRAM_THREAD_ID", "").strip()
+    if str(chat_id) == control_chat and thread_id is None:
+        thread_id = control_thread
+    _apply_thread(payload, thread_id, "")
+    return _bot_post("sendMessage", payload)
 
 
 def _bot_get(method: str, params: dict | None = None, *, timeout: int = 35) -> dict:
@@ -711,9 +726,9 @@ def edit_message_text(chat_id, message_id: int, text: str,
 
 
 def get_updates(offset: int = 0, timeout: int = 25) -> dict:
-    """Long-poll getUpdates; requests callback_query updates only."""
+    """Long-poll control commands and callback queries."""
     params: dict = {
-        "allowed_updates": json.dumps(["callback_query"]),
+        "allowed_updates": json.dumps(["message", "callback_query"]),
         "timeout": timeout,
     }
     if offset:
