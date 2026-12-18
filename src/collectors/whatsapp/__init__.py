@@ -208,7 +208,8 @@ class WhatsappCollector(BaseCollector):
         self._broker_type = os.getenv("WHATSAPP_BROKER_TYPE", "") or os.getenv("BROKER_TYPE", "rabbitmq")
         self._rabbitmq_url = os.getenv("WHATSAPP_RABBITMQ_URL", "") or os.getenv("RABBITMQ_URL", "")
         self._redis_url = os.getenv("WHATSAPP_REDIS_URL", "") or os.getenv("REDIS_URL", "")
-        self._dedup_ttl = int(os.getenv("WHATSAPP_DEDUP_TTL_SECONDS", "") or os.getenv("COLLECTOR_DEDUP_TTL_SECONDS", "86400"))
+        # History sync replays full dumps on reconnect, so dedupe must outlive one day.
+        self._dedup_ttl = int(os.getenv("WHATSAPP_DEDUP_TTL_SECONDS", "") or os.getenv("COLLECTOR_DEDUP_TTL_SECONDS", "2592000"))
         # Mirrored from the env here so _process_broker_delivery can use it
         # (the closure-local copy in _consume_realtime stays for the other
         # consumers; both read the same var).
@@ -1275,6 +1276,9 @@ class WhatsappCollector(BaseCollector):
             except Exception:
                 pass
             return
+        batch_session = None
+        batch_size = 0
+        current_id = None
         try:
             # Two payload shapes arrive on this queue:
             #  - single live message (flat: message_id/chat_jid/...)
@@ -1286,9 +1290,10 @@ class WhatsappCollector(BaseCollector):
                 batch_session = body.get("session_name")
                 batch_account_wid = body.get("account_wid")
                 batch_msgs = body["messages"]
+                batch_size = len(batch_msgs)
                 batch_timeout = min(
                     max(self._handler_timeout, self._handler_timeout * len(batch_msgs) / 4),
-                    float(os.getenv("WA_CONSUMER_BATCH_TIMEOUT_MAX_SECONDS", "120")),
+                    float(os.getenv("WA_CONSUMER_BATCH_TIMEOUT_MAX_SECONDS", "600")),
                 )
                 async with asyncio.timeout(batch_timeout):
                     for m in batch_msgs:
@@ -1299,13 +1304,23 @@ class WhatsappCollector(BaseCollector):
                         if batch_account_wid and "account_wid" not in m:
                             m["account_wid"] = batch_account_wid
                         m["_history_sync"] = True
+                        current_id = m.get("message_id") or (m.get("key") or {}).get("id")
+                        started = time.monotonic()
                         await self._handle_message_event(m, targets)
+                        elapsed = time.monotonic() - started
+                        if elapsed > 5:
+                            logger.warning(
+                                "Slow WhatsApp message %s took %.1fs (batch session=%s size=%d)",
+                                current_id, elapsed, batch_session, batch_size,
+                            )
             else:
+                current_id = body.get("message_id") or (body.get("key") or {}).get("id")
                 async with asyncio.timeout(self._handler_timeout):
                     await self._handle_message_event(body, targets)
         except asyncio.TimeoutError:
             logger.warning(
-                "Message event handler timeout; requeueing",
+                "Message event handler timeout; requeueing (session=%s batch_size=%d stuck_at=%s)",
+                batch_session, batch_size, current_id,
             )
             try:
                 await message.nack(requeue=True)
@@ -1373,6 +1388,12 @@ class WhatsappCollector(BaseCollector):
         if targets and "*" not in targets and "all" not in targets and not any(t.lower() in chat_jid.lower() for t in targets):
             return
 
+        # READ-ONLY dedupe check before the raw archive so a requeued batch does
+        # not redo archive writes; the marker is still claimed only after every
+        # required effect completes (_mark_dedupe_complete).
+        if not retry_media and await self._is_duplicate(msg_id, chat_jid):
+            return
+
         await self._archive_raw_event(
             artifact_id=f"messages/{chat_jid}/{msg_id}",
             payload=stored_event,
@@ -1385,13 +1406,6 @@ class WhatsappCollector(BaseCollector):
                 "raw_payload_kind": "message",
             },
         )
-
-        # READ-ONLY dedupe check. The marker is claimed only by
-        # _mark_dedupe_complete after every required effect (message
-        # persistence plus media/outbox work) completes; claiming it here
-        # previously stranded markers over unpersisted messages on failure.
-        if not retry_media and await self._is_duplicate(msg_id, chat_jid):
-            return
 
         chat_name = event.get("chat_name") or event.get("pushName") or chat_jid.split("@")[0]
         session = event.get("session_name", self._session_names[0] if self._session_names else "default")

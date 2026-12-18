@@ -529,21 +529,15 @@ async def test_handle_message_event_persists_poll_definition(collector):
 
 
 @pytest.mark.asyncio
-async def test_handle_message_event_archives_raw_payload_before_duplicate(collector, monkeypatch):
+async def test_handle_message_event_skips_raw_archive_for_duplicate(collector, monkeypatch):
     monkeypatch.setenv("COLLECTOR_TIER1_RAW_PAYLOADS_ENABLED", "1")
     calls = []
-    thread_calls = []
 
     def fake_write_raw_payload(**kwargs):
         calls.append(kwargs)
         return MagicMock(ok=True)
 
-    async def fake_to_thread(func, *args, **kwargs):
-        thread_calls.append(func)
-        return func(*args, **kwargs)
-
     monkeypatch.setattr(wa_mod, "write_raw_payload", fake_write_raw_payload)
-    monkeypatch.setattr(wa_mod.asyncio, "to_thread", fake_to_thread)
     event = {
         "message_id": "m1",
         "chat_jid": "111@s.whatsapp.net",
@@ -554,12 +548,7 @@ async def test_handle_message_event_archives_raw_payload_before_duplicate(collec
 
     await collector._handle_message_event(event, [])
 
-    assert calls
-    assert thread_calls == [fake_write_raw_payload]
-    assert calls[0]["source"] == "whatsapp"
-    assert calls[0]["artifact_id"] == "messages/111@s.whatsapp.net/m1"
-    assert calls[0]["target_tables"] == ["whatsapp_messages"]
-    assert calls[0]["metadata"]["platform_message_id"] == "m1"
+    assert calls == []
     collector._test_conn.execute.assert_not_awaited()
 
 
