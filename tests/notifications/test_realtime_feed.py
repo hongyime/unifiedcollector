@@ -1488,8 +1488,12 @@ def test_source_thread_id_map_and_fallback(monkeypatch):
         '{"youtube": 111, "briefing": 222, "system-alerts": 999, "bad": "x"}',
     )
     assert realtime_feed.source_thread_id({"source": "YouTube"}) == 111
-    assert realtime_feed.source_thread_id({"source": "unknown"}) == 222
+    assert realtime_feed.source_thread_id({"source": "unknown"}) == 999
     assert realtime_feed.topic_thread_id("briefing") == 222
+    monkeypatch.setenv(
+        "REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", '{"briefing": 222}',
+    )
+    assert realtime_feed.source_thread_id({"source": "unknown"}) == 222
     monkeypatch.delenv("REALTIME_POST_FEED_SOURCE_THREAD_MAP_JSON", raising=False)
     assert realtime_feed.source_thread_id({"source": "youtube"}) is None
 

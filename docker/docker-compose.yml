@@ -249,6 +249,7 @@ services:
     command: python -m src.main worker --source youtube
     mem_limit: 1536m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "35"
       COLLECTOR_DRIVE_PATH: /media
@@ -319,6 +320,7 @@ services:
     command: python -m src.main worker --source tiktok
     mem_limit: 384m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "25"
       COLLECTOR_DRIVE_PATH: /media
@@ -382,6 +384,7 @@ services:
     command: python -m src.main worker --source github
     mem_limit: 1024m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "120"
       COLLECTOR_DRIVE_PATH: /media
@@ -447,6 +450,7 @@ services:
     command: python -m src.main worker --source search
     mem_limit: 2048m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "90"
       COLLECTOR_DRIVE_PATH: /media
@@ -509,6 +513,7 @@ services:
     command: python -m src.main worker --source strava
     mem_limit: 512m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "120"
       COLLECTOR_DRIVE_PATH: /media
@@ -626,6 +631,7 @@ services:
     command: python -m src.main worker --source website
     mem_limit: 384m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "45"
       COLLECTOR_HANG_TIMEOUT_SECONDS: "7200"
@@ -690,6 +696,7 @@ services:
     command: python -m src.main worker --source exposure
     mem_limit: 384m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
@@ -747,6 +754,7 @@ services:
     command: python -m src.main worker --source lemon8
     mem_limit: 512m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
@@ -799,6 +807,7 @@ services:
     command: python -m src.collectors.profile_only_runner
     mem_limit: 768m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "30"
       COLLECTOR_VAULT_ROOT: /vault
@@ -828,6 +837,7 @@ services:
     container_name: unifiedcollector_collector_facebook
     command: python -m src.core.extractor_fallback --source facebook
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_VAULT_ROOT: /vault
   collector_x:
@@ -835,6 +845,7 @@ services:
     container_name: unifiedcollector_collector_x
     command: python -m src.core.extractor_fallback --source x
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_VAULT_ROOT: /vault
   collector_threads:
@@ -842,6 +853,7 @@ services:
     container_name: unifiedcollector_collector_threads
     command: python -m src.core.extractor_fallback --source threads
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_VAULT_ROOT: /vault
 
@@ -852,6 +864,7 @@ services:
     command: python -m src.main worker --source telegram
     mem_limit: 384m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
@@ -942,6 +955,7 @@ services:
     command: python -m src.main worker --source beeper
     mem_limit: 768m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_HOST_PORT:-5433}/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
@@ -1017,6 +1031,7 @@ services:
     command: python -m src.main worker --source whatsapp
     mem_limit: 384m
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media
       COLLECTOR_VAULT_ROOT: /vault
@@ -1087,6 +1102,7 @@ services:
     command: python -m src.main worker --source instagram
     mem_limit: 1g
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_STARTUP_DELAY_SECONDS: "75"
       COLLECTOR_DRIVE_PATH: /media
@@ -1133,6 +1149,7 @@ services:
     ports:
       - "127.0.0.1:8765:8765"
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       BRIDGE_SHARED_SECRET: "${BRIDGE_SHARED_SECRET:?BRIDGE_SHARED_SECRET required}"
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@unifiedcollector_postgres:5432/unifiedcollector
       COLLECTOR_DRIVE_PATH: /media

@@ -52,7 +52,10 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 # 2026-12-17: scheduler env_file mount for the Telegram topic map
 # (./env/realtime_feed.env + comment). Env-only; no port/volume/command/
 # storage-root change. Audited in the following commit.
-FROZEN_COMPOSE_SHA256 = "1ce962c9f973890854b1ab3fd80821d2050ca64644ad4190ace92eb351476f99"
+# 2026-12-18: REDIS_PASSWORD wired into the 17 media-writing collectors and
+# browser_ingest so realtime per-source delivery can enqueue. Env-only; no
+# port/volume/command/storage-root change.
+FROZEN_COMPOSE_SHA256 = "64200f5d564974fa2fd462478a3e86ce65cf146f03fc01563a9f52093e1ebaa0"
 
 # The reconciled intended storage root (task 29).
 INTENDED_ROOT = "/media/sg-ultra/unifiedcollector"

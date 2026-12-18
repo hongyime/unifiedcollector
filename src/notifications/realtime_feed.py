@@ -137,14 +137,14 @@ def _source_thread_map() -> dict[str, int]:
 
 
 def source_thread_id(payload: dict) -> int | None:
-    """Topic id for payload source; Briefing fallback; None = env default."""
+    """Topic id for payload source; unknown sources go to system alerts."""
     thread_map = _source_thread_map()
     if not thread_map:
         return None
     source = str(payload.get("source") or "").strip().lower()
     if source in thread_map:
         return thread_map[source]
-    return thread_map.get("briefing") or thread_map.get("system-alerts")
+    return thread_map.get("system-alerts") or thread_map.get("briefing")
 
 
 def topic_thread_id(topic: str) -> int | None:

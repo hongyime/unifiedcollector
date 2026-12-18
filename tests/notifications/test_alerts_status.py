@@ -281,7 +281,7 @@ async def test_notify_status_splits_rate_limit_from_auth_events(monkeypatch):
     })
 
     assert ok is True
-    assert 1 <= len(sent) <= 3, f"expected up to three briefings, got {len(sent)}"
+    assert 2 <= len(sent) <= 10, f"expected ledger plus detail briefings, got {len(sent)}"
     msg = "\n".join(sent)
     assert "<b>Collector · attention needed</b>" in msg
     assert "Attention: " in msg
@@ -376,10 +376,11 @@ async def test_notify_status_emits_multiple_categorised_messages(monkeypatch):
     })
 
     assert ok is True
-    # send_many called exactly once with at most three grouped briefings.
     assert len(send_many_calls) == 1
     messages = send_many_calls[0]
-    assert 1 <= len(messages) <= 3, f"expected <=3 briefings, got {len(messages)}: {messages!r}"
+    assert 2 <= len(messages) <= 10, f"expected ledger + detail briefings, got {len(messages)}: {messages!r}"
+    assert messages[0].startswith("● <b>Collector · healthy</b>")
+    assert messages[0].endswith("Open dashboard: http://localhost:8700")
     # Every briefing begins with a bold section header.
     assert all("<b>" in m for m in messages if m), messages
     # And the fan-out actually reaches send() once per section.
@@ -408,13 +409,13 @@ async def test_notify_status_omits_empty_sections(monkeypatch):
     assert ok is True
     assert len(send_many_calls) == 1
     messages = send_many_calls[0]
-    # The always-on header and rate-limit fallback share one briefing.
-    assert len(messages) == 1, f"expected one briefing, got {len(messages)}: {messages!r}"
+    # Ledger first, then the always-on rate-limit section.
+    assert len(messages) == 2, f"expected ledger + rate limits, got {len(messages)}: {messages!r}"
     assert "Collector · healthy" in messages[0]
     assert "Hourly status ·" in messages[0]
-    assert "<b>Rate limits, cooldowns, and sessions</b>" in messages[0]
-    assert "No recorded rate-limit events" in messages[0]
     assert messages[0].endswith("Open dashboard: http://localhost:8700")
+    assert "<b>Rate limits, cooldowns, and sessions</b>" in messages[1]
+    assert "No recorded rate-limit events" in messages[1]
 
 
 @pytest.mark.asyncio

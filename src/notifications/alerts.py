@@ -657,9 +657,9 @@ def _backfill_phase(src: str, snap: dict) -> str:
 async def notify_status(snapshot: dict) -> bool:
     """Recurring heartbeat, built by the scheduler's _build_status().
 
-    Emits up to three muted Briefing messages: activity, collector health, and
-    platform state. Telegram still splits a pathological oversize message at
-    its safe text limit rather than dropping operational detail.
+    Emits one short ledger message (title, Attention/Next, destination link)
+    followed by one muted message per detail group, so each group stays small
+    and Telegram never has to split a pathological wall of text.
 
     Accurate keys (all optional, tolerated if missing):
       ok (bool), media_items (int), media_items_estimate (bool), media_24h (int),
@@ -675,42 +675,35 @@ async def notify_status(snapshot: dict) -> bool:
             thread_id=_topic_thread("alerts"),
         )
 
-    section_builders = (
-        _section_header,
-        _section_current_hour,
-        _section_top_activity,
-        _section_previous_hour,
-        _section_rate_limits,
-        _section_operational,
-        _section_vault,
-        _section_backups,
-        _section_realtime_freshness,
-        _section_extension_hooks,
-        _section_browser_ingest,
-        _section_browser_content_gaps,
-        _section_browser_media_diagnosis,
-        _section_browser_media_revisit,
-        _section_tiktok_media,
-        _section_x_health,
-        _section_browser_api_freshness,
-        _section_backfill_state,
-        _section_dead_degraded,
-        _section_footer,
+    detail_groups = (
+        (_section_current_hour, _section_top_activity, _section_previous_hour),
+        (_section_rate_limits,),
+        (_section_operational,),
+        (_section_vault,),
+        (_section_backups,),
+        (_section_realtime_freshness, _section_browser_api_freshness),
+        (_section_extension_hooks, _section_browser_ingest, _section_browser_content_gaps),
+        (
+            _section_browser_media_diagnosis,
+            _section_browser_media_revisit,
+            _section_tiktok_media,
+            _section_x_health,
+            _section_backfill_state,
+        ),
+        (_section_dead_degraded,),
     )
-    sections: list[str] = []
-    for build in section_builders:
-        section = build(snapshot)
-        if not section:
-            continue
-        sections.append("\n".join(section))
-    messages = [
-        "\n\n".join(sections[:4]),
-        "\n\n".join(sections[4:14]),
-        "\n\n".join(sections[14:]),
-    ]
+    messages = ["\n\n".join([*_section_header(snapshot), *_section_footer(snapshot)])]
+    for builders in detail_groups:
+        parts: list[str] = []
+        for build in builders:
+            section = build(snapshot)
+            if section:
+                parts.append("\n".join(section))
+        if parts:
+            messages.append("\n\n".join(parts))
     from src.notifications.realtime_feed import topic_thread_id
     return await telegram.send_many(
-        [message for message in messages if message],
+        messages,
         thread_id=topic_thread_id("briefing"),
         disable_notification=True,
     )
@@ -1074,6 +1067,12 @@ def _section_browser_api_freshness(snapshot: dict) -> list[str] | None:
     return lines
 
 
+def _joined_capped(entries: list[str], *, sep: str = ", ", limit: int = 8) -> str:
+    text = sep.join(entries[:limit])
+    suffix = more(len(entries), min(len(entries), limit))
+    return f"{text} ({suffix})" if suffix else text
+
+
 def _section_backfill_state(snapshot: dict) -> list[str] | None:
     seen = sorted(
         set(snapshot.get("source_ages") or {})
@@ -1101,13 +1100,15 @@ def _section_backfill_state(snapshot: dict) -> list[str] | None:
     qp = snapshot.get("queue_pending") or {}
     draining = [s for s in seen if phases[s] == "draining"]
     if draining:
-        lines.append("Still draining: " + ", ".join(
+        entries = [
             f"{_display_source(s)} ({_fmt_count(qp.get(s, 0))} queued)" if qp.get(s) else _display_source(s)
-            for s in draining))
+            for s in draining
+        ]
+        lines.append("Still draining: " + _joined_capped(entries))
     crawl = [s for s in seen if phases[s] == "crawl"]
     if crawl:
-        lines.append("Discovery crawl backlog: " + "; ".join(
-            f"{_display_source(s)} {_fmt_count(qp.get(s, 0))}" for s in crawl))
+        entries = [f"{_display_source(s)} {_fmt_count(qp.get(s, 0))}" for s in crawl]
+        lines.append("Discovery crawl backlog: " + _joined_capped(entries, sep="; "))
     return lines
 
 
