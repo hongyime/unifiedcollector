@@ -1,3 +1,14 @@
+# CURRENT CROSS-REPO DRAFT (2026-12-19): vault migration + runtime work
+Source of truth: `.agents/tickets/2026-12-19-vault-runtime/spec.md` and
+`tickets.md`. Bryan approved Windows-compatible exFAT 32 KiB staging migration
+and authorized execution,
+preserving only vault `unifiedcollector/` and `unifiedanalyzer/` trees; root
+extras may be discarded. Commit/push of the current dirty worktrees is the
+required first gate; no storage mutation has started.
+All vault consumers must remain stopped after restore. Runtime work is offline
+only until a separate restart authorization; evidence says a 10x end-to-end
+claim is not credible, though temporal/graph phase reductions may be large.
+
 # WHATSAPP BATCH TIMEOUT FIX (2026-12-18): history batches now make progress
 Root cause was not media: historical media is deferred instantly by the storage reserve gate. Per-message cost is raw-archive vault writes (measured 1.8-3.3s per ~90KB payload, serialized by Semaphore(1) over 4 consumers) plus DB round trips starved by host load (~34-37 on 6 cores, swap nearly full; Postgres showed client-read waits of seconds). A 99-message batch cannot finish in 120s, and the timeout requeued the whole batch while retries re-archived already-done messages before the dedupe check. Fixes: dedupe before raw archive (duplicates skip all work), WA_CONSUMER_BATCH_TIMEOUT_MAX_SECONDS default 120->600, WhatsApp dedupe TTL default 24h->30d (history sync replays full dumps on reconnect), and timeout/slow logs name session, batch size and stuck message id. Verified live: zero timeouts after restart, whatsapp_messages advanced 02:34:48 -> 04:11:03 UTC (96,390 rows), queue consuming. Media reserve stays 750GiB (=max(750GiB, 20% of vault)); the disk at 93% is the constraint - lowering it cannot resume history media anyway.
 
