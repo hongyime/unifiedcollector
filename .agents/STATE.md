@@ -3,8 +3,10 @@ Source of truth: `.agents/tickets/2026-12-19-vault-runtime/spec.md` and
 `tickets.md`. Bryan approved Windows-compatible exFAT 32 KiB staging migration
 and authorized execution,
 preserving only vault `unifiedcollector/` and `unifiedanalyzer/` trees; root
-extras may be discarded. Commit/push of the current dirty worktrees is the
-required first gate; no storage mutation has started.
+extras may be discarded. Prior dirty worktrees were committed/pushed. S1 passed:
+source is `/dev/sdf2`, stage capacity exceeds source allocation, analyzer/face
+worker and Samba were stopped, and open-file checks are clean; only analyzer
+Postgres remains up. S2 is copying the selected trees to the approved stage.
 All vault consumers must remain stopped after restore. Runtime work is offline
 only until a separate restart authorization; evidence says a 10x end-to-end
 claim is not credible, though temporal/graph phase reductions may be large.
