@@ -853,7 +853,7 @@ class BaseCollector(ABC):
                     sha256, source_url, json.dumps(metadata, default=str) if metadata is not None else None,
                     self.INGEST_PATH, kind, surface,
                 )
-            
+
                 # asyncpg returns the command tag, e.g. "INSERT 0 1" (stored) / "INSERT 0 0"
                 # (a unique conflict skipped it).
                 if status.endswith(" 1"):
@@ -886,7 +886,7 @@ class BaseCollector(ABC):
                             content_id,
                             exc_info=True,
                         )
-                
+
                     try:
                         timeout_ms = _media_db_consistency_timeout_ms()
                         async def record_consistency() -> None:
