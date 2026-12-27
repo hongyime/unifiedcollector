@@ -3,7 +3,6 @@
 import hashlib
 import threading
 from http.server import ThreadingHTTPServer
-from pathlib import Path
 
 from scripts.extraction_measure import (
     _FixtureHandler,
