@@ -142,7 +142,7 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 
 ## Status updates (2026-12-16)
 
-- **T02 DONE:** caps trimmed Sigma 154->130, guard test, post-change 24h sampler running (closes on completion).
+- **T02 DONE:** caps trimmed Sigma 154->130, guard test, post-change 24h sampler running (closes on completion). **Sampler result recovered 2026-12-28** from exited dashboard container fs: `SUMMARY samples=288 peak=77 avg=69.0 window=86400s` — peak <160, acceptance closed.
 - **T03 DONE:** `src/watchdog/health_samples.py` + canned-sequence tests (missing=unknown, recreation reset).
 - **T04 DONE:** 60s sampler task in watchdog (paused records unhealthy), JSONL to host tmp mount, 30d prune, `--health-report` CLI.
 - **T11 DONE:** connection-close classifier extracted to `connection_close.ts` (behavior-preserving), FakeSocket seam test emits deterministic 408/401/500/515; npm test 17/17.
@@ -157,7 +157,7 @@ Coverage map: A1→T05, A2→T09, B1→T06+T07, B2→T08, C1→T10, C2→T11+T12
 - **T18 DONE (collector side):** src/export/analyzer_feed.py v1 JSONL + tombstones + lag; analyzer consumer is separate unifiedanalyzer work.
 - **T17 DONE:** quota broker + GitHub/Instagram adopters (pass-through until configured).
 - **T09 DONE:** measurement script + report (docs/research/2026-12-16-extraction-measurement.md); streamed adopt-for-direct-media verdict with overhead caveat.
-- **T19 PARTIAL:** harness + baseline (640.7MiB split) + isolation probe PASS; verdict NO-GO until the 7-day run executes (freshness/conns not measured). Report: docs/research/2026-12-16-single-runtime-spike.md.
+- **T19 PARTIAL:** harness + baseline (640.7MiB split) + isolation probe PASS; verdict NO-GO until the 7-day run executes (freshness/conns not measured). Report: docs/research/2026-12-16-single-runtime-spike.md. **Update 2026-12-28:** daemon launched 2026-12-16 died with the host reboot 2026-12-22 (~day 6); metrics under `/tmp/opencode/t19-spike` were lost (/tmp cleared), so no verdict can be computed from surviving data. Relaunch requires services/DB up + Bryan go; remains NO-GO pending a fresh 7-day run.
 
 ## Graph check (2026-12-13)
 - [x] Every ticket has acceptance + files + dependency line
