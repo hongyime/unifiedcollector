@@ -108,7 +108,7 @@ coverage/
 # Real vault lives on the external HDD mount, never in the repo. See docs/.
 /Z:/
 
-# AI / editor dot directories (managed via sourcerepo)
+# AI / editor dot directories (managed via theprawnsource)
 .*
 !.github/
 !.agents/
@@ -142,4 +142,5 @@ coverage/
 skills/
 skills-lock.json
 docs/
-# End AI / editor dot directories (managed via sourcerepo)
+# End AI / editor dot directories (managed via theprawnsource)
+lefthook-local.yml
