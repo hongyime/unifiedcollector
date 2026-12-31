@@ -21,7 +21,7 @@ jobs:
       matrix:
         include: [{"name": "collector", "context": ".", "file": "docker/Dockerfile", "target": "production"}, {"name": "dashboard", "context": ".", "file": "docker/Dockerfile", "target": "dashboard"}, {"name": "spiderfoot", "context": ".", "file": "docker/Dockerfile.spiderfoot", "target": "production"}, {"name": "whatsapp", "context": "./src/bridges/whatsapp", "file": "src/bridges/whatsapp/Dockerfile", "target": "production"}]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify manifest retention rules
         run: node --test .github/scripts/ghcr-retention.test.cjs
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -75,7 +75,7 @@ jobs:
       matrix:
         include: [{"name": "collector"}, {"name": "dashboard"}, {"name": "spiderfoot"}, {"name": "whatsapp"}]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
