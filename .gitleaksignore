@@ -1,0 +1,18 @@
+# Historical false positives (committed .venv, test fixtures, public client key, env examples); fingerprints only, future commits still scanned.
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/cryptography/hazmat/bindings/_rust/openssl/hpke.pyi:generic-api-key:100
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/cryptography/hazmat/bindings/_rust/openssl/hpke.pyi:generic-api-key:76
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:29
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:30
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:35
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:36
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:41
+22f4932852541cfccc7e66d39284c1ef8d87d43c:githubtoolkit/.venv/Lib/site-packages/numpy/random/tests/test_generator_mt19937.py:generic-api-key:42
+77c0bf96bfd20aed241d1c5a51e8f18c32a3d830:.agents/STATE.md:generic-api-key:183
+81580ef1ad0237e3faeb315e56810f723e96afcb:.env.example:generic-api-key:143
+8c38459ef145a0cc3291bbc4e42063f937559bac:src/collectors/airbnb/__init__.py:generic-api-key:44
+b8d8b557becab983b9f961931c57ada84cbe70bc:tests/collectors/test_search.py:generic-api-key:229
+eac85a59efec995d4cae8e0c306874f779895a60:docker/env/lemon8.env.example:generic-api-key:28
+ee73e0ff592eb7f4fbdd336186f46a13182555ef:tests/collectors/test_search.py:generic-api-key:202
+ee73e0ff592eb7f4fbdd336186f46a13182555ef:tests/collectors/test_search.py:generic-api-key:313
+ee73e0ff592eb7f4fbdd336186f46a13182555ef:tests/collectors/test_search.py:generic-api-key:92
+ee73e0ff592eb7f4fbdd336186f46a13182555ef:tests/collectors/test_search.py:generic-api-key:99
